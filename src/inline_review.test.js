@@ -144,6 +144,10 @@ test('assistant response command selects exact problem and routes blocked and up
     await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
     attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath; text=fs.readFileSync(attachment,'utf8');
     assert.match(text,/使用新编号，保留旧已接收回复/); assert.match(text,/回复待更新/);
+    const deferred=await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root,true);
+    assert.match(deferred.preview,/Q2 · 回复待更新/);await deferred.verify();
+    f.document.isDirty=true;await assert.rejects(deferred.verify(),/未保存/);f.document.isDirty=false;
+    f.statusSession='newer';await assert.rejects(deferred.verify(),/审核状态已变化/);f.statusSession='batch';
     const count=f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length;
     f.document.isDirty=true; await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
     assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,count);assert(f.notices.some(message=>/未保存/.test(message)));

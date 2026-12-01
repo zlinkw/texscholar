@@ -610,17 +610,28 @@ function activate(context, vscode = require('vscode')) {
             if (!await doc.save()) throw new Error('论文文件保存失败，未开始备份；之前已保存的文件保留：' + name);
         }
     }
-    async function finishAction() {
-        const editor = vscode.window.activeTextEditor;
-        if (!vscode.workspace.isTrusted || editor?.document.uri.scheme !== 'file') throw new Error('请在受信任的本地论文文件夹打开 .tex。');
-        const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
-        if (!folder) throw new Error('请先打开论文文件夹。');
+    async function projectFolder(target) {
+        if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
+        const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
+        if (target?.repo) {
+            const folder = folders.find(item => require('./tools').samePath(item.uri.fsPath, target.repo));
+            if (!folder) throw new Error('审核项目已关闭，请重新打开。');
+            return folder;
+        }
+        if (folders.length === 1) return folders[0];
+        if (!folders.length) throw new Error('请先打开论文文件夹。');
+        return vscode.window.showWorkspaceFolderPick({placeHolder:'选择论文项目'});
+    }
+    async function finishAction(target, selectedFolder) {
+        const folder = selectedFolder || await projectFolder(target);
+        if (!folder) return;
         const files = await vscode.workspace.findFiles(new vscode.RelativePattern(folder.uri.fsPath,'**/*.tex'),'**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**');
         const owners = files.filter(file => /^% CODEX-REVIEW-DATA /m.test(fs.readFileSync(file.fsPath,'utf8')));
         const sidecar = path.join(folder.uri.fsPath, '.codex-review', 'state.json');
         const external = fs.existsSync(sidecar);
         if (external && owners.length || !external && owners.length !== 1) throw new Error('需先核对唯一的本地审核状态，不能猜测提交范围。');
         const state = external ? '.codex-review/state.json' : path.relative(folder.uri.fsPath,owners[0].fsPath).split(path.sep).join('/');
+        if (target?.owner && target.owner !== state) throw new Error('审核状态已变化，请重新打开审核页。');
         const versions = new Map(dirtyIn(folder).map(doc => [doc.uri.toString(),doc.version]));
         const dirty = dirtyIn(folder).map(doc => ({label:path.relative(folder.uri.fsPath,doc.uri.fsPath).split(path.sep).join('/'), picked:true})).filter(item => paperPath(item.label));
         const selected = dirty.length ? await vscode.window.showQuickPick(dirty, {canPickMany:true, title:'选择要保存的未保存文件', placeHolder:'已保存的源码修改和已接收成果仍按项目范围备份'}) : [];
@@ -635,26 +646,24 @@ function activate(context, vscode = require('vscode')) {
         if (result.skipped) return vscode.window.showInformationMessage(result.reason);
         vscode.window.showInformationMessage(`已接收成果 ${result.accepted_ids.join(', ') || '无'}；手动修改文件 ${result.manual_files.join(', ') || '无'}。源码已推送至私有 GitHub；已精简 ${result.removed_ids.length} 条已完结记录，删除 ${result.deleted_objects.length} 个无引用旧缓存；未决候选和批注保留。`);
     }
-    context.subscriptions.push(vscode.commands.registerCommand('localLatex.finishReview',async () => {
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.finishReview',async target => {
         if (busy) return vscode.window.showWarningMessage('Git 备份尚未结束。');
         busy = true;
-        try {await finishAction();} catch(error) {vscode.window.showErrorMessage(error.message);} finally {busy=false;}
+        try {await finishAction(target);} catch(error) {vscode.window.showErrorMessage(error.message);} finally {busy=false;}
     }));
-    context.subscriptions.push(vscode.commands.registerCommand('localLatex.exportCleanSource',async () => {
-        const editor = vscode.window.activeTextEditor;
-        if (!vscode.workspace.isTrusted || editor?.document.uri.scheme !== 'file') return vscode.window.showWarningMessage('请在受信任的论文文件夹打开源码。');
-        const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
-        if (!folder) return vscode.window.showWarningMessage('请先打开论文文件夹。');
-        if (vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && doc.isDirty && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()))
-            return vscode.window.showWarningMessage('论文中有未保存的编辑，请先核对并保存后再导出。');
-        const versions = new Map(vscode.workspace.textDocuments.filter(doc => doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()).map(doc => [doc.uri.toString(),doc.version]));
-        const root = folder.uri.fsPath;
-        const target = await vscode.window.showSaveDialog({title:'选择尚不存在的投稿源码目录',saveLabel:'创建导出目录',
-            defaultUri:vscode.Uri.file(path.join(path.dirname(root), path.basename(root) + '-submission'))});
-        if (!target) return;
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.exportCleanSource',async target => {
         try {
+            const folder = await projectFolder(target);
+            if (!folder) return;
+            if (vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && doc.isDirty && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()))
+                return vscode.window.showWarningMessage('论文中有未保存的编辑，请先核对并保存后再导出。');
+            const versions = new Map(vscode.workspace.textDocuments.filter(doc => doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()).map(doc => [doc.uri.toString(),doc.version]));
+            const root = folder.uri.fsPath;
+            const destination = await vscode.window.showSaveDialog({title:'选择尚不存在的投稿源码目录',saveLabel:'创建导出目录',
+                defaultUri:vscode.Uri.file(path.join(path.dirname(root), path.basename(root) + '-submission'))});
+            if (!destination) return;
             const python = vscode.workspace.getConfiguration('localLatex').get('pythonPath','python');
-            const result = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'export','--repo',root,'--destination',target.fsPath], root));
+            const result = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'export','--repo',root,'--destination',destination.fsPath], root));
             if (result.source_changed_during_export.length || vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString() && (doc.isDirty || versions.has(doc.uri.toString()) && versions.get(doc.uri.toString()) !== doc.version)))
                 return vscode.window.showWarningMessage(`导出期间论文发生变化；副本已生成在 ${result.exported}，请核对后重新导出到新目录。`);
             vscode.window.showInformationMessage(`已导出 ${result.files.length} 个论文源码和常见资源文件。请核对其他自定义依赖；工作稿和审核决定未改变。`);
@@ -662,12 +671,10 @@ function activate(context, vscode = require('vscode')) {
     }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.backupProject',async () => {
         if (busy) return vscode.window.showWarningMessage('Git 备份尚未结束。');
-        const editor = vscode.window.activeTextEditor;
-        if (!vscode.workspace.isTrusted || editor?.document.uri.scheme !== 'file') return vscode.window.showWarningMessage('请在受信任的本地论文文件夹打开 .tex。');
-        const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
-        if (!folder) return;
         busy = true;
         try {
+            const folder = await projectFolder();
+            if (!folder) return;
             const cfg = vscode.workspace.getConfiguration('localLatex');
             const root = fs.realpathSync(folder.uri.fsPath), git = cfg.get('gitPath','git');
             const actual = fs.realpathSync((await run(git,['--no-optional-locks','rev-parse','--show-toplevel'],root)).trim());
@@ -679,7 +686,7 @@ function activate(context, vscode = require('vscode')) {
                 if (!/\.tex$/i.test(name) || !fs.existsSync(file)) return false;
                 if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) throw new Error('备份不处理链接或特殊文件：' + name);
                 return fs.readFileSync(file).includes(Buffer.from('% CODEX-REVIEW-DATA '));
-            }))) return await finishAction();
+            }))) return await finishAction(undefined, folder);
             for (const doc of dirtyIn(folder)) {
                 const file = path.relative(root,doc.uri.fsPath).split(path.sep).join('/');
                 if (paperPath(file) && !entries.some(row => row.files.includes(file))) entries.push({status:'未保存', file, files:[file]});

@@ -79,10 +79,8 @@ async function chooseTask(context, vscode, readRoles) {
         if (JSON.stringify(updated) === JSON.stringify(roles)) return;
         roles = updated;
     }
-    if (task.id === 'response') {
-        await vscode.commands.executeCommand('localLatex.prepareResponseFromAssistant', folder.uri.fsPath);
-        return {handled:true};
-    }
+    const response = task.id === 'response' ? await vscode.commands.executeCommand('localLatex.prepareResponseFromAssistant', folder.uri.fsPath, true) : undefined;
+    if (task.id === 'response' && !response) return;
     const inProject = editor && current && current.uri.fsPath === folder.uri.fsPath && editor.document.languageId === 'latex';
     const hasSelection = inProject && !editor.selection.isEmpty;
     const scopes = [
@@ -92,16 +90,16 @@ async function chooseTask(context, vscode, readRoles) {
         {label:'稍后在 Codex 说明范围', id:'later'}
     ];
     if (task.id === 'selection' && !hasSelection) throw new Error('请先在当前论文的 LaTeX 编辑器中选中文字，再添加选区上下文。');
-    const scope = task.id === 'selection' ? scopes[0] : await vscode.window.showQuickPick(scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
-    if (!scope) return;
-    let readRequest;
-    if (scope.id === 'selection') readRequest = require('./writing').selectedScope(editor, folder);
-    else if (scope.id === 'file') {
+    const scope = response ? undefined : task.id === 'selection' ? scopes[0] : await vscode.window.showQuickPick(scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
+    if (!scope && !response) return;
+    let readRequest = response?.readRequest;
+    if (scope?.id === 'selection') readRequest = require('./writing').selectedScope(editor, folder);
+    else if (scope?.id === 'file') {
         if (editor.document.isDirty) throw new Error('当前文件有未保存的编辑，请先核对并保存，或稍后在聊天中说明范围。');
         const file = path.relative(folder.uri.fsPath, editor.document.uri.fsPath);
         if (!file || path.isAbsolute(file) || file.split(path.sep).includes('..')) throw new Error('当前文件不属于所选项目。');
         readRequest = {project:folder.uri.fsPath, files:[file.split(path.sep).join('/')]};
-    } else if (scope.id === 'chooseFile') {
+    } else if (scope?.id === 'chooseFile') {
         const files = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.tex'), EXCLUDE);
         if (!files.length) throw new Error('所选项目没有可选择的 LaTeX 文件。');
         const picked = await vscode.window.showQuickPick(files.map(uri => {const file=path.relative(folder.uri.fsPath, uri.fsPath).split(path.sep).join('/');
@@ -122,7 +120,7 @@ async function chooseTask(context, vscode, readRoles) {
     } else extra = await vscode.window.showInputBox({title:'填写自定义任务', prompt:'说明希望完成的任务',
         validateInput:value => value.trim() ? undefined : '请填写自定义任务。'});
     if (extra === undefined) return;
-    const goal = [task.goal, extra.trim()].filter(Boolean).join('\n');
+    const goal = [task.goal, response?.goal, extra.trim()].filter(Boolean).join('\n');
     if (!goal) return;
     const commands = await vscode.commands.getCommands(true);
     let keepCurrentChat = true;
@@ -136,7 +134,7 @@ async function chooseTask(context, vscode, readRoles) {
     const selectedScope = readRequest?.scopes?.[0];
     const range = selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
-        : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
+        : response ? '精确问题与阶段：\n' + response.preview : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
     const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),
         '目标：' + destination, '项目：' + folder.uri.fsPath, '文件角色：\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),
@@ -144,7 +142,7 @@ async function chooseTask(context, vscode, readRoles) {
     const answer = await vscode.window.showInformationMessage(preview,
         {modal:true}, '确认加入');
     if (answer !== '确认加入') return;
-    return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, keepCurrentChat, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
+    return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, keepCurrentChat, verify:response?.verify, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
 }
 function activate(context, vscode = require('vscode'), dependencies = {}) {
     let chain = Promise.resolve();
@@ -321,7 +319,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             if (!(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) throw new Error('请先打开含 .tex 的本地论文项目。');
             const selected = options.goal === undefined ? await chooseTask(context, vscode, dependencies.readRoles) : undefined;
             if (options.goal === undefined && !selected) return;
-            if (selected?.handled) return;
+            if (selected?.verify) await selected.verify();
             const goal = options.goal ?? selected.goal;
             if (!goal?.trim()) return;
             const commands = await vscode.commands.getCommands(true);
@@ -344,6 +342,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             let connected, connectionError;
             try {connected = await queued(true);}
             catch (error) {connectionError = error.message;}
+            if (selected?.verify) await selected.verify();
             const connection = connectionError ? 'MCP 尚未连接成功：' + JSON.stringify(connectionError) + '。请先诊断此问题，不覆盖其他服务或绕过安全检查；恢复连接后再执行论文任务。'
                 : connected.runtime.state === 'mismatch' ? '活动 MCP 版本不一致。请在插件通知中使用“保存文件并重载 VS Code”，随后核对实际 MCP 版本再继续。'
                 : connected.restart_required ? 'MCP 配置刚更新；首次连接或配置变化后需重启 Codex，再在新会话核对 texscholar。连接配置不等于当前会话已加载工具。' : undefined;

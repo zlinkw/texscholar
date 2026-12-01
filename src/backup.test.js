@@ -18,7 +18,7 @@ test('backup cancellation leaves selected dirty buffers and Git state untouched'
         window:{activeTextEditor:{document}, createOutputChannel:() => ({appendLine() {},dispose() {}}),
             showQuickPick:async () => undefined, showWarningMessage:async () => undefined,
             showErrorMessage:message => {throw Error(message);}},
-        workspace:{isTrusted:true, workspaceFolders:[], textDocuments:[document], getWorkspaceFolder:() => folder,
+        workspace:{isTrusted:true, workspaceFolders:[folder], textDocuments:[document], getWorkspaceFolder:() => folder,
             getConfiguration:() => ({get:(key,fallback) => key === 'gitPath' ? GIT : fallback}),
             onDidSaveTextDocument:disposed, onDidChangeWorkspaceFolders:disposed, onDidGrantWorkspaceTrust:disposed}};
     const before = await f.git(['status','--porcelain=v1']);
@@ -41,7 +41,7 @@ test('confirmed backup saves only chosen dirty files before reporting an invalid
         window:{activeTextEditor:{document:main}, createOutputChannel:() => ({appendLine() {},dispose() {}}),
             showQuickPick:async options => typeof options[0] === 'string' ? options[0] : options.filter(item => item.entry.file === 'main.tex'),
             showInputBox:async () => '', showWarningMessage:async () => '继续备份', showErrorMessage:message => {throw Error(message);}},
-        workspace:{isTrusted:true, workspaceFolders:[], textDocuments:[main,other], getWorkspaceFolder:() => folder,
+        workspace:{isTrusted:true, workspaceFolders:[folder], textDocuments:[main,other], getWorkspaceFolder:() => folder,
             getConfiguration:() => ({get:(key,fallback) => key === 'gitPath' ? GIT : fallback}),
             onDidSaveTextDocument:disposed, onDidChangeWorkspaceFolders:disposed, onDidGrantWorkspaceTrust:disposed}};
     require('./backup').activate({subscriptions}, vscode);
@@ -65,11 +65,28 @@ test('review checkpoint cancellation does not save its dirty document', async ()
     const vscode = {RelativePattern:class {}, commands:{registerCommand:(id,fn) => {handlers.set(id,fn); return disposed();}},
         window:{activeTextEditor:{document}, createOutputChannel:() => ({appendLine() {},dispose() {}}),
             showQuickPick:async () => undefined, showErrorMessage:message => {throw Error(message);}},
-        workspace:{isTrusted:true, workspaceFolders:[], textDocuments:[document], getWorkspaceFolder:() => folder,
+        workspace:{isTrusted:true, workspaceFolders:[folder], textDocuments:[document], getWorkspaceFolder:() => folder,
             findFiles:async () => [uri(source)], onDidSaveTextDocument:disposed, onDidChangeWorkspaceFolders:disposed, onDidGrantWorkspaceTrust:disposed}};
     require('./backup').activate({subscriptions}, vscode);
     try {await handlers.get('localLatex.finishReview')(); assert.equal(saves,0); assert.equal(fs.readFileSync(source,'utf8'),'Original sentence.\n');}
     finally {subscriptions.forEach(value => value.dispose());}
+});
+test('review backup and export select the intended workspace without a source editor', async () => {
+    const f=await fixture('workspace-review');fs.mkdirSync(path.join(f.root,'.codex-review'));fs.writeFileSync(path.join(f.root,'.codex-review','state.json'),'{}','utf8');
+    const handlers=new Map(),subscriptions=[],disposed=()=>({dispose(){}}), messages=[];
+    const uri=file=>({scheme:'file',fsPath:file,toString:()=>file});
+    const folder={name:'paper',uri:uri(f.root)}, other={name:'other',uri:uri(path.dirname(f.root))}; let choices=0;
+    const vscode={RelativePattern:class{},Uri:{file:uri},commands:{registerCommand:(id,fn)=>{handlers.set(id,fn);return disposed();}},
+        window:{activeTextEditor:undefined,createOutputChannel:()=>({appendLine(){},dispose(){}}),showWorkspaceFolderPick:async()=>{choices++;return folder;},
+            showQuickPick:async()=>undefined,showSaveDialog:async()=>undefined,showErrorMessage:text=>messages.push(text),showWarningMessage:text=>messages.push(text)},
+        workspace:{isTrusted:true,workspaceFolders:[other,folder],textDocuments:[],getWorkspaceFolder:()=>folder,findFiles:async()=>[uri(path.join(f.root,'main.tex'))],
+            onDidSaveTextDocument:disposed,onDidChangeWorkspaceFolders:disposed,onDidGrantWorkspaceTrust:disposed}};
+    require('./backup').activate({subscriptions},vscode);
+    try {
+        await handlers.get('localLatex.finishReview')({repo:f.root,owner:'wrong'});assert.match(messages.pop(),/审核状态已变化/);assert.equal(choices,0);
+        await handlers.get('localLatex.finishReview')({repo:f.root,owner:'.codex-review/state.json'});assert.equal(choices,0);
+        await handlers.get('localLatex.exportCleanSource')();assert.equal(choices,1);assert.equal(messages.length,0);
+    } finally {subscriptions.forEach(value=>value.dispose());}
 });
 async function fixture(label) {
     const parent = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,label+'-'));
