@@ -1229,7 +1229,13 @@ class Review:
             self.state = {"schema": 3 if self.sidecar else 2 if self.storage == "files" else 1, "session": uuid.uuid4().hex, "next": [int(n), value],
                           "rounds": [], "edits": {}, "submission": None}
         if self.storage == 'files':
-            saved_done = self.backup_status().get('saved_done') or {}
+            from auto_backup import ledger
+            ledger(self)  # Reject an unfinished automatic job from another session.
+            backup = self.backup_status()
+            if (backup.get('job') or backup.get('saved_job') or backup.get('saved_pending') or
+                    (backup.get('saved_status') or {}).get('status') in ('queued', 'running')):
+                raise Conflict('后台备份尚未结束，请先核对其检查点，再开始新批次。')
+            saved_done = backup.get('saved_done') or {}
             saved = saved_done.get('review') or {}
             if (saved.get('accepted') or saved.get('history')) and saved.get('session') == self.state['session'] and saved_done.get('commit'):
                 for ref in ('HEAD', 'origin/master'):
@@ -1285,6 +1291,14 @@ class Review:
             # Fixed-size batch identity keeps an old button/version from targeting
             # an identical candidate reissued as 1/a in a later batch.
             self.state.update(session=uuid.uuid4().hex, next=[1, 1], edits={}, rounds=[])
+            for block in self.state.get('blocks', {}).values():
+                dependencies = block.get('response_dependencies')
+                if isinstance(dependencies, list) and all(isinstance(id_, str) for id_ in dependencies):
+                    block.pop('response_dependencies')
+            self.state['auto_backup_projection'] = acc
+            self.state['auto_backup_base'] = acc
+            for field in ('auto_backup_requested', 'auto_backup_done', 'auto_backup_items', 'auto_backup_projection_error'):
+                self.state.pop(field, None)
             self.state.pop('response_exceptions', None)
             self.state.pop('option_migration_manifest', None)
             self.state.pop('option_migration_complete', None)

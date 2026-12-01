@@ -13,6 +13,45 @@ ROOT = Path(os.environ['SOURCE_REVIEW_FIXTURES']); ROOT.mkdir(parents=True, exis
 
 
 class NativeReview(unittest.TestCase):
+    def test_new_batch_clears_old_question_dependencies_without_binding_reused_id(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        (self.root/'reviewer.txt').write_text('Please explain reliability.\n',encoding='utf-8')
+        question={'id':'R1-Q1','file':'reviewer.txt','quote':'Please explain reliability.'}
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        def block(file, text, kind, questions=None):
+            r=review();source=r.read(file);start=source.index(text);end=source.index('\n',start)+1
+            spec={'file':file,'kind':kind,'start':start,'end':end,'source_revision':r.source_digest(source)}
+            if questions: spec['questions']=questions
+            changed,result=r.prepare_block(spec);r.persist(changed,digest(r.raw));return result['block_id']
+        question_block=block('reply.tex','Thank you.','question',[question]); main=block('main.tex','The model is strong and fast.','paragraph')
+        r=review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':main,'before':'The model is strong and fast.','after':'The model is reliable.','questions':[question]});r.persist(changed,digest(r.raw))
+        r=review();r.state['blocks'][question_block]['response_dependencies']=[item['id']];changed,_=r.decide([],[item['id']],{item['id']:r.state['edits'][item['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+        old=review().state['session'];r=review();changed,_=r.begin('new',['main.tex','reply.tex']);r.persist(changed,digest(r.raw))
+        r=review();self.assertNotEqual(r.state['session'],old);self.assertFalse(r.state['blocks'][question_block].get('response_dependencies'));self.assertEqual(r.state['blocks'][question_block]['questions'],[question])
+        self.assertFalse(r.response_readiness([question])['ready'])
+        changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':main,'before':'The model is strong and fast.','after':'Unrelated change.'});r.persist(changed,digest(r.raw))
+        self.assertEqual(item['id'],'1');self.assertFalse(review().response_readiness([question])['ready'])
+
+    def test_new_batch_projection_uses_saved_source_and_preserves_backup_barrier(self):
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');start=text.index('The model is strong and fast.');end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8').replace('The model is strong','A model is strong'),encoding='utf-8',newline='')
+        journal=self.root/'.codex-review'/'automatic-backup.json';r=review()
+        for pending in ({'saved_pending':'queued-fixture'}, {'job':{'source':'fixture'}}, {'saved_job':{'commit':'fixture'}}, {'saved_status':{'status':'running'}}):
+            journal.write_text(json.dumps({'session':r.state['session'],**pending}),encoding='utf-8');before=r.raw
+            with self.assertRaisesRegex(Conflict,'后台备份尚未结束'): r.begin('new',['main.tex','reply.tex'])
+            self.assertEqual(review().raw,before)
+        journal.write_text(json.dumps({'session':'older-session','job':{'source':'fixture'}}),encoding='utf-8')
+        with self.assertRaisesRegex(Conflict,'上一批仍有未完成备份'): r.begin('new',['main.tex','reply.tex'])
+        journal.write_text(json.dumps({'session':r.state['session'],'saved_done':{'commit':'preserved'}}),encoding='utf-8')
+        changed,_=r.begin('new',['main.tex','reply.tex']);r.persist(changed,digest(r.raw))
+        r=review();self.assertEqual(json.loads(journal.read_text(encoding='utf-8'))['saved_done']['commit'],'preserved')
+        changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'A model is strong and fast.','after':'A model is reliable and fast.'});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+        r=review();self.assertNotIn('auto_backup_projection_error',r.state);self.assertIn('A model is reliable',r.contents(r.state['auto_backup_requested'],'main.tex'))
+
     def test_dependency_sync_rework_and_repeated_change(self):
         path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8').replace('\\end{document}','Independent paragraph.\n\\end{document}'),encoding='utf-8')
         self.install_sidecar(dict(self.review().state,schema=3))

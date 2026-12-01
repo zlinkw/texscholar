@@ -15,6 +15,19 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_begin_review_clears_prior_batch_dependency_identity(self):
+        (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
+        question={'id':'Q1','file':'review.txt','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'reply.tex','kind':'question','start':start,'end':end,'source_revision':r.source_digest(text),'questions':[question]});r.persist(changed,digest(r.raw))
+        r=review();r.state['blocks'][block['block_id']]['response_dependencies']=['1'];r.persist({},digest(r.raw));before=review().state['session']
+        server=self.server();result=server.call('begin_review',{'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':digest(review().raw),'round':'next','files':['main.tex','reply.tex']})
+        self.assertTrue(result['applied']);r=review();self.assertNotEqual(r.state['session'],before)
+        self.assertFalse(r.state['blocks'][block['block_id']].get('response_dependencies'));self.assertFalse(r.response_readiness([question])['ready'])
+        self.assertEqual(r.cards()['question_stages'][0]['question'],question)
+
     def test_rejected_reply_does_not_obscure_new_accepted_response(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}

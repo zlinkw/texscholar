@@ -561,6 +561,31 @@ test('accepted question facts survive a real saved backup and compact', async ()
     await run(PYTHON,['-B','-X','utf8','-c',check,f.root,GIT],f.root);
 });
 
+test('new batch saved baseline reaches actual backup and compaction', async () => {
+    const f=await fixture('new-batch-backup');
+    const setup=[
+        'import sys','from pathlib import Path','from source_review import Review,digest','root=Path(sys.argv[1]);git=sys.argv[2]',
+        'def current(init=False): return Review(root,".codex-review/state.json",git,initialize=init)',
+        'def apply(method,*args,init=False):',
+        ' r=current(init);changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result',
+        'apply("begin","old",["main.tex"],init=True)',
+        'r=current();text=r.read("main.tex");block=apply("prepare_block",{"file":"main.tex","kind":"paragraph","start":0,"end":len(text),"source_revision":r.source_digest(text)})',
+        'p=root/"main.tex";p.write_text(p.read_text(encoding="utf-8").replace("Original","Author saved"),encoding="utf-8",newline="")',
+        'apply("begin","new",["main.tex"])',
+        'item=apply("propose",{"file":"main.tex","kind":"manuscript","block_id":block["block_id"],"before":"Author saved sentence.","after":"Accepted new sentence."})',
+        'r=current();apply("decide",[item["id"]],[],{item["id"]:r.state["edits"][item["id"]]["versions"][-1]})',
+        'assert "auto_backup_projection_error" not in current().state',
+    ].join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',setup,f.root,GIT],f.root);
+    const execute=(exe,args,cwd,input)=>f.execute(exe,exe===PYTHON?['-B',...args]:args,cwd,input);
+    const result=await automaticBackup(f.root,'.codex-review/state.json',{git:GIT,gh:'fixture-gh',python:PYTHON},()=>{},execute);
+    assert.deepEqual(result.compacted_ids,['1']);
+    assert.match(fs.readFileSync(path.join(f.root,'main.tex'),'utf8'),/Accepted new sentence/);
+    assert.equal((await f.git(['rev-parse','HEAD'])).trim(),(await f.git(['rev-parse','origin/master'])).trim());
+    const state=JSON.parse(fs.readFileSync(path.join(f.root,'.codex-review/state.json'),'utf8'));
+    assert.equal(state.edits['1'].status,'accepted');assert(state.edits['1'].accepted_fact);
+});
+
 test('dependency rework survives actual accepted backup and compaction', async () => {
     const f=await fixture('dependency-rework-backup');
     fs.writeFileSync(path.join(f.root,'main.tex'),'Alpha strong model.\n\nBeta.\n\nGamma.\n','utf8');
