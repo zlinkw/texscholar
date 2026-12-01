@@ -2,11 +2,11 @@
 
 ## AR阶段：全流程功能与接线检查计划
 
-**状态：AR1–AR5统一最终审核通过，执行返修0；待已授权发行安装。** 冻结`02400a5e2ddd25c8c655ef102c206082d9b00220`，HEAD==origin/master且clean。五批依次为`deb9c8b`、`133f5c6`、`b6cd81d`、`17875a1`、`02400a5`。2026-12-02用户明确：“按这五批开始修改，重点验证完整流程和真实界面操作，不扩展兜底和异常处理。全部验收通过后按原流程发布安装，暂不重载或重启。”原基线`f36c86003b56b311d577dbb2dcffcf376261e8e9`、0.9.85，普通Windows原仓及Git规则保持。
+**状态：AR已完成，执行返修0；[0.9.86正式发行](https://github.com/zlinkw/texscholar/releases/tag/v0.9.86)并安装同一VSIX。** 五批统一最终审核冻结`02400a5e2ddd25c8c655ef102c206082d9b00220`，依次为`deb9c8b`、`133f5c6`、`b6cd81d`、`17875a1`、`02400a5`。唯一构建源码`86785ebfa297ab6084e5d396e7cb8b2d65a92cfc`，远端附注tag对象`aac29ac72096f9bea60ee93da3221b1705ff17bc`指向该源码，注释SOURCE-COMMIT及双包摘要正确；总控controller-ar-release-meta.py实核正式API恰三附件digest逐一匹配本地包、SHA256SUMS及实际manifest/extensions.json的0.9.86/source=vsix/pinned登记，exit0。必要版本/MCP两项/发行工具十三项、唯一构建及同包无force安装均exit0，预期404和Node DEP0169警告保留。三docs集中同步结案；真实论文/state未改，未重载/重启，活动宿主加载未知。用户2026-12-02批准五批、完整流程和真实界面验收及通过后原流程发行安装，不扩兜底或异常处理；原基线`f36c86003b56b311d577dbb2dcffcf376261e8e9`、0.9.85，普通Windows原仓及Git规则保持。
 
 总控集中审14文件最终diff和必要消费者，核AR1-check1、AR2-check3、AR3-check1/2、AR4-check4/6、AR5-check5/backup1/node5/shared1/mcp1原命令/日志及真实exit0。共享回复继任正文按旧正文实际关联问题判断的整链返修属本轮前置顺序修复，不扩异常处理。核ui18/21/22/23/24/26/31的host/observer/outer均0、Default前中后HWND2885966一致、私有宿主不在Default且自有窗已退出；抽看共享回复v2接收后阶段、A项目阶段和import子文件PDF实际画布。UI所用inline_review与冻结源码只差自动更新失败catch的session保护一行，成功路径可复用，最后修改后AR5-node5已通过；ui18早于共享回复后端继任修复，其单A路径不受影响，后续ui22/31已用最终后端。真实Python child的FakeHost/AR专属根/私有端点核对及原失败保留，不重复有效测试/UI或新增性能。AI生成/附件为本地确定夹具、系统外部URI分发以私有pipe路由替代，不称实网AI或系统级URI测试；ui31空画布截图不签内容通过，渲染及ui21有效证据复用。全部租约已交回、无在途，现另派一次必要发行；真实论文/state不改、不重载重启。
 
-现任总控为local/01a232d7-8003-7a51-a519-c2c6b086a0e2，旧总控已交权并归档；唯一Terra为local/01a22f9c-226b-7691-9b11-803ad714e3c8，派单前实际idle、gpt-6.1-terra/high、match/continue，service_tier=priority仅记录；同角色自然接替仍按caveman。总控独占完整plan/index和最终审核；真实派单成功后，Terra独占产品、测试、隔离UI/TeX/备份、execution、Git租约，连续实施五批并集中交完整包，不逐批等待总控。总控不并行产品写测，测试冻结期间不写共享检查输入。支持plan/index随成功完整功能批提交，不为计划或接替单做微提交。
+现任总控为local/01a232d7-8003-7a51-a519-c2c6b086a0e2；唯一Terra现为local/01a2332f-0d6d-7823-8659-241b256c7e84，原执行local/01a22f9c-226b-7691-9b11-803ad714e3c8于caveman真实触发后完整同角色接替并归档。执行角色gpt-6.1-terra/high、match/continue，priority仅记录；没有新增审查或执行角色。总控独占plan/index及最终审核，Terra连续完成五批、小验收及另派交付；全部租约已交回、无在途。测试冻结不并行写测，支持docs随完整功能批同步，结案三docs集中提交。
 
 ### 检查范围与结论边界
 
