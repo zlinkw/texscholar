@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AM4发行预核：0.9.81本地和远端tag不存在、dist目标不存在，远端master为28fc1b00cb5f196a965f3b09df4bc9dbbfe10d8f；正式Release API预期404，真实exit 1。`AM-delivery-checks` 版本/MCP和运行资源及源码测试入口闭包资格exit 0，隔离MCP两项及发行工具13项均exit 0；每业务Python子进程正向核FakeHost、AM专属根和私有endpoint，stdio registrations与CLI project限定该根。实际argv/cwd/env/stdout/stderr/exit与child-proof保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AM-delivery-*`。复用AM/R1审核通过的功能与UI证据，不重复性能、界面或包后烟。
+
 AM返修1（待总控复审）：总控实际消息链红例 `controller-am-shared-question.cjs` 中，Q1关联1/2、Q2关联1/3，选中Q2并接收共享正文1后原实现误进2，exit 1。现优先选当前问题且须实际包含当前项，否则退回首个实际关联问题；单项、顶部入口复用该导航，批量继续使用所提交的精确问题身份。`AM-R1-check` 同一总控红例现实际进入3、exit 0；五项定向工作台测试exit 0，覆盖选中共享问题、无效或空选择后备、同问题最后正文后的回复准备、较新导航、筛选及批量推进。原AM后端和UI证据复用、不重跑；实际argv/cwd/env/stdout/stderr/exit保留对应目录，真实论文和状态未改，未发行或重启。
 
 AM1–AM3（初次交包时返修0，后经总控审核返修1）：现任唯一执行角色 local/01a22f9c-226b-7691-9b11-803ad714e3c8。按精确问题和已声明依赖派生回复准入，必要正文须实际接收保存，记录所选方案和版本；拒绝、缺失、未接收或源冲突保持阻断，作者经宿主确认可记录特定问题的无需正文修改例外。旧回复及批注保留，正文变化时需重核；单项和批量复用后端条件，不能把同批尚未接收正文当作满足前置。按问题优先剩余正文，之后由用户准备回复交接，回复审核后进入下一问题；保留筛选、草稿及较新导航保护。无审稿问题的普通写作仍可使用。
