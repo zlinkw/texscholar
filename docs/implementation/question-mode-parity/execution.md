@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AL3发行预核：0.9.80本地及远端tag不存在、dist/v0.9.80不存在，远端master为6f0e7af7ccd407ca22645b4eff7675043ba69cc9；正式Release API返回预期404（真实exit 1）。实际argv/cwd/stdout/stderr/exit保留于 `D:/latex-writing-checks/review-pdf-insertion-20261201/AL-delivery-preflight`；复用AK/AL已审核功能及隔离PDF证据，不重跑UI、PDF或性能。版本与MCP/资源闭包检查通过后，按一次构建、正式发布、同包安装执行，不重载或重启。
+
+`AL-delivery-checks` 实际版本0.9.80、MCP及运行资源/源码测试入口闭包核验exit 0，隔离MCP两项和发行工具13项均exit 0；实际Python子进程各自核FakeHost、AL专属根和私有endpoint，stdio registrations及CLI project限定在该根。完整argv/cwd/env/stdout/stderr/exit及child-proof保留该目录，工具测试中的网络重试为模拟输出。
+
 AL1–AL2（待总控审核，返修0）：MCP initialize 以短提示指向 get_instructions core；唯一详细指引位于 collaboration-guide 的候选生成模块，按需核当前源/稳定块/批注和版本，区分独立段落 slot 与所属块内句中插入，核完整 TeX 结构及 prepare_block 的 apply=false 预览／原版本执行。实际修改重叠先核 existing 编号和版本，独立候选的 PDF 比较上下文交叠不合并编号、不改变决定或手改状态规避；保存不等于作者接收。README 简要说明，不改全局规则或真实论文，不增加普通写作编译步骤。
 
 `AL-check3` 四项实际 MCP 定向测试 exit 0：Server.initialize 和 tools/call 获取 core、可选 writing/feedback、同版 rules_receipt 省略与旧版重取、非会话隐藏状态；真实 stdio 子进程读取初始化和 core，普通 read_context 不附整段规则；prepare_block 实际预览、返回身份与源/state版本校验、应用、陈旧拒绝，及既有候选写入/批注保护。每业务 Python 进程在自身核 FakeHost、AL专属根和非默认私有 endpoint；stdio registrations 与 CLI project 均受根限制。argv/cwd/env/stdout/stderr/exit及child-proof在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AL-check3`，此前 `AL-check1` 三项和 `AL-check2` 四项均 exit 0；一次只读 rg 的 Windows 通配路径误写 exit 1，改用 `-g` 后正常。已核现有 build.py 包含该协作指南和测试入口，未构建；未调用真实AI或真稿MCP，未清理、发行、安装、重载或重启。AK原现场回归和快照局限保持，原有效验证未重复。

@@ -2,10 +2,12 @@
 
 ## AL阶段：注入候选范围与TeX结构协作指引
 
+AK+AL统一最终审核通过，冻结6f0e7af7ccd407ca22645b4eff7675043ba69cc9，HEAD==origin/master且clean，AK/AL执行返修均0，原AI上线现场回归1保留。总控审AL七文件diff和initialize短提示→core单处详情→模块/回执/写作与feedback消费链，实际权限、按需读取及已有块/句中插入语义保留，无全局规则变更或强制编译；核AL-check3四项真实Server.message/stdio/prepare_block与陈旧拒绝exit0，FakeHost/专属根/私有endpoint和子进程registrations/project限制已核。复用AK-check7、green5/6双入口编译及PDF图，不重复测试/UI/编译；仅新增提示不能保证AI无错，合法独立候选仍由生成器正确呈现。下一步AL3一次必要发行检查/构建/正式Release/同包安装，暂不重载或重启，真论文及PDF仍未写。
+
 2026-12-01用户要求完善插件注入上下文，引导AI减少同类错误；AL为当前AK修复的后续完整小功能批，一并验收后一次发行安装0.9.80（届时核实际冲突）。本次AK根因属生成器误判合法范围，指引不能把责任转给作者/AI或要求放弃合法独立插入。AK冻结a32aac268c9d04c9c64461a1efe2f75e42a5b659，HEAD==origin/master且clean，最终diff/必要链和AK-check7四项及green5/6两入口exit0证据已审；总控实看render6第9页，178 A/B/C和相邻替换独立。AK上线现场回归1保留，AK/AL执行返修0。
 
-- [ ] AL1 原Terra按实际MCP初始化instructions、get_instructions core的collaboration-guide及写作/交接消费链，补最短充分、单一权威的候选范围与TeX结构规则：先按需读取当前源/相关稳定块与版本/原批注，来源上下文不是修改授权；独立段落新增选安全slot，句中插入保持原句/所属块，保留完整分组/环境/宏参数，不凭空行/旧偏移猜结构。沿prepare_block预览→返回block_id及源/state版本核验，不手写块标记/状态，不为已有明确授权重复询问。实际范围重叠时读精确existing项决定返修；仅PDF比较上下文相交的独立候选保持编号/A/B/C，不合并/扩大修改/清缓存/手改论文规避生成器错误。候选写入与接收区分，保存后按实际返回核对，不新增每次普通改文自动编译要求或通用结构验证平台。
-- [ ] AL2 有界实际消费者验证：Server.initialize/get_instructions core首读确实获得指引，适用writing/feedback或实际交接入口按既有路径取得，无重复大段注入；known_rules回执省略已知模块、版本变更会重取的原契约保持。测试覆盖可达传递和关键语义，不只对静态文件grep，也不重跑无关功能/UI/性能。只改提示/文档或必要工具描述与消费者，不放松已有源/state/宿主校验、不新增全项目读取/额外确认/科学宣称。资源/源码打包入口若已有则复用；每Python业务child正向FakeHost/AL专属根/非默认endpoint。无需调用真实AI证明其不再出错，不宣称保证AI零错误。
+- [x] AL1 原Terra按实际MCP初始化instructions、get_instructions core的collaboration-guide及写作/交接消费链，补最短充分、单一权威的候选范围与TeX结构规则：先按需读取当前源/相关稳定块与版本/原批注，来源上下文不是修改授权；独立段落新增选安全slot，句中插入保持原句/所属块，保留完整分组/环境/宏参数，不凭空行/旧偏移猜结构。沿prepare_block预览→返回block_id及源/state版本核验，不手写块标记/状态，不为已有明确授权重复询问。实际范围重叠时读精确existing项决定返修；仅PDF比较上下文相交的独立候选保持编号/A/B/C，不合并/扩大修改/清缓存/手改论文规避生成器错误。候选写入与接收区分，保存后按实际返回核对，不新增每次普通改文自动编译要求或通用结构验证平台。
+- [x] AL2 有界实际消费者验证：Server.initialize/get_instructions core首读确实获得指引，适用writing/feedback或实际交接入口按既有路径取得，无重复大段注入；known_rules回执省略已知模块、版本变更会重取的原契约保持。测试覆盖可达传递和关键语义，不只对静态文件grep，也不重跑无关功能/UI/性能。只改提示/文档或必要工具描述与消费者，不放松已有源/state/宿主校验、不新增全项目读取/额外确认/科学宣称。资源/源码打包入口若已有则复用；每Python业务child正向FakeHost/AL专属根/非默认endpoint。无需调用真实AI证明其不再出错，不宣称保证AI零错误。
 - [ ] AL3 AL完整冻结交总控，与AK统一审最终差异及必要消费者，复用AK四项/双入口编译与PDF有效结果；明确通过后原Terra一次必要发行检查/构建/正式Release/同VSIX安装，总控独立meta与三docs集中结案。不重构建/包后冒烟，不自动重载或重启，不刷新真项目PDF。
 
 总控local/01a212c7-d736-7503-ab7a-9717a426fefb及现任唯一Terra local/01a22f9c-226b-7691-9b11-803ad714e3c8保持；总控支持plan/index随AL成功完整批提交，Terra独占产品/测试/隔离配置/execution/Git，证据D:/latex-writing-checks/review-pdf-insertion-20261201/AL-*。普通Windows/pwsh7/UTF8/Python -B -X utf8，精确stage普通commit/push master:master/fetch核同步clean，远端前移/Hook权限拒绝停止相关动作，不reset/rebase/merge/force/改remote。真实论文/候选/批注/决定/依赖/三稿/P/stage/宿主journal只读，不真稿MCP/默认pipe/用户窗口/实网AI、不删除/清缓存/cleanup或全局skills/config/TeX，不新增性能/改超时退役。先AL1–AL2完整交包，不提前发行，无待用户决定。
