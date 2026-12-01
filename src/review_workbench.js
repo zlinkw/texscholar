@@ -384,7 +384,9 @@ function createWorkbench(vscode, context, services) {
     }
     async function decideAndAdvance(c, action, option) {
         const list = filterItems(directory(), {...navigationFilter, queue:'active'}), index = list.findIndex(r => r.id === c.id);
-        const original = questionTable(c).find(row => row.entries.some(entry => entry.id === c.id));
+        const rows = questionTable(c);
+        const original = rows.find(row => row.key === questionPosition && row.entries.some(entry => entry.id === c.id)) ||
+            rows.find(row => row.entries.some(entry => entry.id === c.id));
         const request = showRequest;
         await services[action]({...c, option, workbench: true});
         if (request !== showRequest) return;
