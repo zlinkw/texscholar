@@ -154,6 +154,14 @@ test('selected source omits machine state, preserves Unicode and rejects dirty o
     assert.throws(() => selectedScope(editor, folder), /先保存/);
 });
 
+test('response task instructs the actual accepted manuscript and update path', async () => {
+    const {TASKS,taskRequest}=require('./mcp_setup');
+    const response=TASKS.find(task=>task.id==='response');
+    const packet=await taskRequest(response.goal,['/paper'],false,undefined,{project:'/paper',ids:['a']},'response');
+    assert.match(packet,/必要正文未接收时准备正文返修/);assert.match(packet,/已接收回复需更新时基于保存内容另建新编号/);
+    assert.match(packet,/问题未指定或关联不明时先核对/);assert.match(packet,/"ids":\["a"\]/);
+});
+
 test('task choices retain exact selection, project identity and distinct instructions', async () => {
     const {chooseTask, taskRequest} = require('./mcp_setup');
     const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};

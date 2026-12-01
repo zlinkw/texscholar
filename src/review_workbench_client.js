@@ -479,7 +479,9 @@ function renderQuestionStage(key) {
     $('questionStageText').textContent = row.question.id + ' · ' + (row.phase || '关联待核对') +
         (blockers.length ? ' · 等待正文 ' + blockers.join('、') : '') +
         (row.needsReview ? ' · 回复需重新适配或复核' : '');
-    root.querySelector('[data-action="prepareResponse"]').hidden = row.phase !== '可撰写回复';
+    const prepare=root.querySelector('[data-action="prepareResponse"]');
+    prepare.hidden = !['可撰写回复','回复待更新'].includes(row.phase);
+    prepare.textContent = row.phase === '回复待更新' ? '准备更新回复' : '准备撰写回复';
     root.querySelector('[data-action="confirmResponseException"]').hidden = !!row.readiness?.ready || row.phase === '正文审核中';
 }
 function questionEntries() {

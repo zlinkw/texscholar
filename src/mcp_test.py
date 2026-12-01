@@ -15,6 +15,31 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_accepted_reply_becomes_update_after_new_manuscript_acceptance(self):
+        (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
+        q={'id':'Q','file':'review.tex','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        blocks={}
+        for name,needle in [('main.tex','The model is strong and fast.'),('reply.tex','Thank you.')]:
+            r=review();text=r.read(name);start=text.index(needle);end=text.index('\n',start)+1
+            changed,block=r.prepare_block({'file':name,'kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw));blocks[name]=block['block_id']
+        r=review();changed,first=r.propose({'file':'main.tex','kind':'manuscript','block_id':blocks['main.tex'],'before':'The model is strong and fast.','questions':[q],
+            'options':[{'label':x,'after':'First '+x+'.','reason':x} for x in 'ABC']});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([first['id']],[],{first['id']:r.state['edits'][first['id']]['versions'][-1]},option='B');r.persist(changed,digest(r.raw))
+        r=review();changed,reply=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you.','after':'Thank you, revised.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([reply['id']],[],{reply['id']:r.state['edits'][reply['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
+        r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束')
+        changed,later=r.propose({'file':'main.tex','kind':'manuscript','block_id':blocks['main.tex'],'before':'First B.','after':'Further saved revision.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([later['id']],[],{later['id']:r.state['edits'][later['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
+        r=review();stage=r.cards()['question_stages'][0];self.assertEqual(stage['phase'],'回复待更新');self.assertTrue(stage['readiness']['ready'])
+        self.assertTrue(stage['needs_review']);self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
+        changed,new=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you, revised.','after':'Thank you, further revised.','questions':[q]});r.persist(changed,digest(r.raw))
+        self.assertNotEqual(new['id'],reply['id']);self.assertIn('Thank you, revised.',(self.root/'reply.tex').read_text(encoding='utf-8'))
+        self.assertEqual(review().cards()['question_stages'][0]['phase'],'回复审核中')
+        r=review();changed,_=r.decide([new['id']],[],{new['id']:r.state['edits'][new['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
+        r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束');self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
+
     def test_author_checkpoint_compacts_accepted_question_without_losing_response_fact(self):
         from review_checkpoint import compact
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')

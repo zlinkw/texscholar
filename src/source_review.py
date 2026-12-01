@@ -1355,6 +1355,9 @@ class Review:
                    (id_ in declared or any(q in e.get('questions', []) for q in questions))}
         blockers, accepted = sorted(declared - set(related)), {}
         for id_, edit in related.items():
+            successor = edits.get(edit.get('superseded_by'))
+            if successor and successor['status'] == 'accepted' and all(q in successor.get('questions', []) for q in questions):
+                continue
             if edit['status'] != 'accepted':
                 linked = [q for q in questions if q in edit.get('questions', []) or
                           id_ in question_deps[q['id'] + '\0' + q['file'] + '\0' + q['quote']]] or questions
@@ -1971,6 +1974,11 @@ class Review:
         for id_, (a, b) in remaining.items():
             edit = self.state['edits'][id_]
             ops = operations[edit['file']]
+            replacements = [other for x,y,_,other in ops if other in accept and x <= a and b <= y and x < y
+                            and any(q in decisions[other].get('questions', []) for q in edit.get('questions', []))]
+            if edit['status'] == 'accepted' and replacements:
+                edit['superseded_by'] = replacements[-1]
+                continue
             if any(max(a, x) < min(b, y) or a == b and x < a < y or x == y and a < x < b for x, y, _, _ in ops):
                 edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'conflict': 'Source changed across this pending location; relocate explicitly'}
                 continue
@@ -2585,21 +2593,27 @@ class Review:
             entries = [(id_, edit) for id_, edit in self.state['edits'].items() if question in edit.get('questions', []) or id_ in declared]
             manuscript = [(id_, edit) for id_, edit in entries if edit['kind'] == 'manuscript']
             responses = [(id_, edit) for id_, edit in entries if edit['kind'] == 'response']
+            responses = [(id_, edit) for id_, edit in responses if not (
+                edit.get('superseded_by') in self.state['edits'] and
+                self.state['edits'][edit['superseded_by']]['status'] == 'accepted' and
+                question in self.state['edits'][edit['superseded_by']].get('questions', []))]
             readiness = self.response_readiness([question])
+            needs_review = any(edit.get('freshness') == 'needs-recheck' or
+                               'response_basis' not in edit or
+                               not self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['ready']
+                               for _, edit in responses)
             if any(edit['status'] in PENDING for _, edit in manuscript):
                 phase = '正文审核中'
             elif not readiness['ready']:
                 phase = '正文待处理'
             elif any(edit['status'] in PENDING for _, edit in responses):
                 phase = '回复审核中'
+            elif responses and needs_review:
+                phase = '回复待更新'
             elif responses:
                 phase = '本轮审核结束'
             else:
                 phase = '可撰写回复'
-            needs_review = any(edit.get('freshness') == 'needs-recheck' or
-                               'response_basis' not in edit or
-                               not self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['ready']
-                               for _, edit in responses)
             result['question_stages'].append({'question': question, 'phase': phase, 'readiness': readiness,
                                               'needs_review': needs_review})
         for id_, edit in result['edits'].items():

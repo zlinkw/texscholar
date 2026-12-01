@@ -407,10 +407,10 @@ function createWorkbench(vscode, context, services) {
         const related = row && eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         let next = related?.find(item => item.kind === 'manuscript');
         if (!next && row && action === 'accept' && kind === 'manuscript' &&
-            (row.phase === '可撰写回复' || row.phase === '回复审核中' && navigationFilter.kind === 'manuscript')) {
+            (['可撰写回复','回复待更新'].includes(row.phase) || row.phase === '回复审核中' && navigationFilter.kind === 'manuscript')) {
             hasPending = false;
             return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true,
-                message:row.phase === '可撰写回复' ? '正文已接收；可准备撰写此问题的回复。请自行触发交接。' : '正文已接收；回复已就绪，当前筛选仅显示正文。'});
+                message:row.phase === '回复待更新' ? '正文已接收；可准备更新此问题的回复。' : row.phase === '可撰写回复' ? '正文已接收；可准备撰写此问题的回复。请自行触发交接。' : '正文已接收；回复已就绪，当前筛选仅显示正文。'});
         }
         if (!next && row && ['正文待处理','正文审核中'].includes(row.phase)) {
             hasPending = false;
@@ -581,9 +581,9 @@ function createWorkbench(vscode, context, services) {
         if (!next) {
             const rows = questionTable(active), row = rows.find(item => item.key === questionPosition && item.entries.some(entry => entry.id === active.id)) ||
                 rows.find(item => item.entries.some(entry => entry.id === active.id));
-            if (row && ['可撰写回复','正文待处理'].includes(row.phase))
+            if (row && ['可撰写回复','回复待更新','正文待处理'].includes(row.phase))
                 post({type:'responsePhase', questionKey:row.key, questions:rows, unavailable:true,
-                    message:row.phase === '可撰写回复' ? '正文已就绪；可准备撰写回复。' : '正文尚未就绪；请核对阻断原因。'});
+                    message:row.phase === '回复待更新' ? '正文已就绪；可准备更新回复。' : row.phase === '可撰写回复' ? '正文已就绪；可准备撰写回复。' : '正文尚未就绪；请核对阻断原因。'});
             else post({type: 'unavailable', message: '当前项已处理或原文冲突；未覆盖任何未保存内容。'});
             return;
         }
@@ -942,7 +942,7 @@ function createWorkbench(vscode, context, services) {
                 if (!session || session !== message.session || !row || row.snapshot !== message.snapshot) throw new Error('问题或审核批次已变化，请重新核对。');
                 const request = showRequest;
                 const result = await services.responseAction(c, row.question, session,
-                    message.type === 'prepareResponse' ? 'prepare' : 'exception');
+                    message.type === 'prepareResponse' ? (row.phase === '回复待更新' ? 'update' : 'prepare') : 'exception');
                 if (request === showRequest && panel === operationPanel && services.session(c) === session) {
                     post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), message:result});
                 }
@@ -1247,7 +1247,7 @@ function createWorkbench(vscode, context, services) {
                 const updatedQuestion = question && questionTable(c).find(row => row.key === question.key);
                 const relatedIds = new Set(question?.entries.map(entry=>entry.id) || []);
                 let next = question ? eligible.find(item=>relatedIds.has(item.id) && item.kind === 'manuscript') : eligible[0];
-                if (!next && updatedQuestion && (updatedQuestion.phase === '可撰写回复' ||
+                if (!next && updatedQuestion && (['可撰写回复','回复待更新'].includes(updatedQuestion.phase) ||
                     updatedQuestion.phase === '回复审核中' && navigationFilter.kind === 'manuscript' ||
                     ['正文待处理','正文审核中'].includes(updatedQuestion.phase))) {
                     return post({type:'responsePhase', questionKey:updatedQuestion.key, questions:questionTable(c), unavailable:true,

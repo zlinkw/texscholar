@@ -406,9 +406,9 @@ function createInlineReview(vscode, context, execute = run) {
         }
         fileRows = [...files.values()];
         for (const stage of latestReviewState?.question_stages || []) {
-            const action = stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '正文待处理' ? 'exception' : undefined;
+            const action = stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '回复待更新' ? 'update' : stage.phase === '正文待处理' ? 'exception' : undefined;
             if (!action || !latestReviewScope) continue;
-            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
+            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : action === 'update' ? '准备更新回复' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
             item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
             item.tooltip = stage.question.quote;
             item.command = {command:'localLatex.reviewResponseStage', title:item.label,
@@ -932,15 +932,15 @@ function createInlineReview(vscode, context, execute = run) {
                 await refresh(c);
                 return '作者确认已保存；未撰写或接收回复。';
             }
-            if (stage.phase !== '可撰写回复' || !stage.readiness.ready) throw new Error('正文条件或回复状态已变化，请重新核对。');
+            if (stage.phase !== (action === 'update' ? '回复待更新' : '可撰写回复') || !stage.readiness.ready) throw new Error('正文条件或回复状态已变化，请重新核对。');
             if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有添加上下文命令；未发送。');
-            const ids = (row?.entries || []).filter(entry => entry.kind === 'manuscript' && entry.status === 'accepted').map(entry => entry.id);
+            const ids = (row?.entries || []).filter(entry => entry.status === 'accepted').map(entry => entry.id);
             const parent = path.join(c.repo, '.codex-review', 'requests');
             await fs.mkdir(parent, {recursive:true});
             const folder = await fs.mkdtemp(path.join(parent, 'response-'));
             const file = path.join(folder, '准备回复.txt');
             const request = {project:c.repo,state:c.owner,...(ids.length ? {ids} : {files:[question.file]}),expected_plugin_version:require('../package.json').version};
-            await fs.writeFile(file, `请为以下精确问题准备回复候选，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n审核批次：${session}\n`, 'utf8');
+            await fs.writeFile(file, `请为以下精确问题${action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选'}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n审核批次：${session}\n`, 'utf8');
             const fresh = await backend(c, ['status']);
             if (fresh.sha256 !== state.sha256 || fresh.session !== session) throw new Error('审核状态已变化；未加入输入区。');
             await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
@@ -1338,7 +1338,16 @@ function createInlineReview(vscode, context, execute = run) {
         const file = path.join(folder, '返修批注.txt');
         const ids = requested ? requested.map(item => item.id) : [...new Set(items.map(item => item.id))];
         const readRequest = {project:c.repo,state:c.owner,ids,expected_plugin_version:require('../package.json').version};
-        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。必要时再用 read_feedback 同参数核对所选批注的原始上下文；只处理下列明确选中的要求，不默认读取整篇论文或其他批注。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。确认位置后按原编号返修形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n按任务读取适用 SKILL、get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。版本不匹配时提示重启 Codex MCP，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
+        const responseItems = ids.filter(id => state.edits[id]?.kind === 'response');
+        let responseContext = '';
+        if (responseItems.length) {
+            const cards = await backend(c, ['cards','--reuse-diffs'], reusableVersions(c));
+            if (cards.sha256 !== state.sha256 || cards.session !== state.session) throw new Error('审核状态已更新，请重新选择后交接。');
+            const questions = responseItems.flatMap(id => state.edits[id].questions || []);
+            const stages = (cards.question_stages || []).filter(stage => questions.some(q => ['id','file','quote'].every(k => q[k] === stage.question[k])));
+            responseContext = `\n精确关联问题和阶段：${JSON.stringify(stages)}\n正文未就绪时先准备对应正文返修，不生成或返修回复；正文已接收保存后按现稿和实际接收方案处理回复。关联未知时先核对，不猜问题。\n`;
+        }
+        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。必要时再用 read_feedback 同参数核对所选批注的原始上下文；只处理下列明确选中的要求，不默认读取整篇论文或其他批注。${responseContext}\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。确认位置后按原编号返修形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n按任务读取适用 SKILL、get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。版本不匹配时提示重启 Codex MCP，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
         if (selected) {
             const fresh = await backend(c, ['status']);
             verify(fresh);
@@ -1422,7 +1431,7 @@ function createInlineReview(vscode, context, execute = run) {
     });
     command('localLatex.reviewWorkbench', openWorkbench, true);
     command('localLatex.reviewResponseStage', async target => {
-        if (!target || !['prepare','exception'].includes(target.action) || target.session !== batch ||
+        if (!target || !['prepare','update','exception'].includes(target.action) || target.session !== batch ||
             target.repo !== latestReviewScope?.repo || target.owner !== latestReviewScope?.owner)
             throw new Error('审核批次或问题已变化，请重新核对。');
         workbench.assertReloadSafe();

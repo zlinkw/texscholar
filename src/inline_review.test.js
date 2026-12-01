@@ -157,6 +157,18 @@ test('selected earlier feedback is handed off for current-source adaptation with
     assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,sent);
 });
 
+test('response feedback handoff carries the exact blocked question stage', async () => {
+    const f=hostFixture(); await f.ui.ready;
+    const q={id:'Q1',file:'review.tex',quote:'Explain this.'};
+    const note={id:'n',version:'v1',side:'original',start:0,end:0,quote:'',text:'Please revise',status:'open'};
+    f.edit.kind='response';f.edit.questions=[q];f.edit.requests=[note];
+    f.cardsTransform=packet=>({...packet,sha256:'fixture',question_stages:[{question:q,phase:'正文审核中',readiness:{ready:false,blockers:['1']}}]});
+    const row={id:'1',version:'v1',file:f.edit.file,kind:'response',source:'requests',note};
+    await f.ui.addRequests({repo:f.root,owner:'reply.tex',id:'1',version:'v1'},[row],'batch');
+    const file=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,text=fs.readFileSync(file,'utf8');
+    assert(text.includes('Explain this.'));assert(text.includes('正文审核中'));assert(text.includes('不生成或返修回复'));assert(text.includes('"blockers":["1"]'));
+});
+
 test('adaptation command opens the selected item and rejects changed batches', async () => {
     const f = hostFixture(); await f.ui.ready;
     f.edit.versions = ['old', 'v1'];
