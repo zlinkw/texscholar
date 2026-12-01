@@ -2,6 +2,8 @@
 
 ## AO阶段：剩余功能接线与状态生命周期闭环
 
+AO1–AO3统一最终审核通过，冻结7ebd9e8d9701200da7de45f8d50c68ebade758be，执行返修1。总控复审返修实际diff及两个导航消费者，AO-R1-check2/controller原四红例均进入Q3/b、真实exit0，workbench四项定向exit0覆盖范围排除、无候选准备/正文阻断、定位冲突及问题顺序；未新增异常捕获、依赖或性能要求。复用已核AO1后端/MCP/真实bare备份精简、AO2私有界面及AO3助手、备份导出、续链有效证据，不重复UI或整组。总控曾误猜返修统一run/stdout及不存在的review_queue.js，随后按实际controller/workbench分项原日志与当前文件核对，不当产品失败或通过。现由原Terra执行AO4必要发行检查、预计0.9.83实际预核、一次构建、正式Release及同VSIX安装；支持plan/index随版本批纳入，execution发行尾留总控独立meta后与三docs集中结案。真实论文/state只读，不重载或重启。
+
 AO首次三批冻结3c60de7882be1945d6c14872f52b830484524e9a统一审核未通过，执行返修1。总控已审16文件最终差异及必要消费者，核AO1后端/MCP和真实隔离bare备份精简、AO2消息链/私有界面、AO3助手/备份导出及续链有效证据；原首败、AO3-ui7非预期只读GitHub查询404及ui8隔离修正保留。新增正常导航回归：nextQuestionItem在eligible无匹配时按phase直接停留，使有现存候选但被暂缓或当前筛选排除的下一问题仍截住推进。controller-ao-navigation.cjs实际createWorkbench单项/批量消息链，对暂缓和搜索筛选四组合均复现停Q2而非可审Q3，真实exit1；原argv/cwd/stdout/stderr在D:/latex-writing-checks/review-pdf-insertion-20261201/controller-ao-navigation。返修仅区分真正无候选准备/阻断阶段与已有候选主动排除范围，保留正文先于回复、共享问题、筛选/暂缓、草稿及较新导航；补四原红例及真正无候选准备/阻断的有界回归。原有效AO1/AO3和无布局变化UI证据复用，不重复整组，不提前发行。支持plan/index随成功返修批集中提交同步，冻结后总控复审再派AO4。
 
 2026-12-01用户批准七项排查结果及三批完整计划，明确“开始”。目标仅修正常功能、接线与顺序，不扩展兜底/异常捕获/重试/超时/性能或全仓重构。基线0df3079c2946a64f8957c1ad397dcea74c159197，当前HEAD==origin/master且clean，0.9.82已正式发行安装、AN执行返修2已结案；AO执行返修0。按下列三批连续实现、集中验证并各自提交同步；完整冻结交总控统一最终审核，通过后另派一次正式发行同包安装（预计0.9.83，实际预核），暂不重载或重启。无待用户选择。

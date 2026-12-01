@@ -1,4 +1,8 @@
 # 问题审核能力对照执行记录
+AO4预核：0.9.83本地/远端tag和dist目标不存在，正式Release API返回预期HTTP 404；远端master与冻结源码一致，实际检查见 `D:/latex-writing-checks/review-pdf-insertion-20261201/AO-delivery-preflight`。首次只读fetch因TLS意外EOF退出1（原工具输出保留本聊天），第二次fetch退出0，随后远端预核一致；未在失败时提交或发布。
+
+`AO-delivery-checks` 版本/MCP与运行资源和源码测试入口闭包、隔离MCP两项和发行工具13项均exit 0；实际业务Python子进程核FakeHost、AO隔离根和非默认endpoint，stdio注册与项目范围限隔离根。原argv/cwd/env/stdout/stderr/exit及child-proof保留对应目录，复用已通过功能/UI结果，不重复性能或包后冒烟。
+
 AO返修1（待总控复审）：总控实际工作台消息链发现，下一问题的候选被暂缓或筛选排除时，原导航仍错误停在该问题；四种单项/批量组合首败exit 1，原脚本与stdout/stderr/run在 `D:/latex-writing-checks/review-pdf-insertion-20261201/controller-ao-navigation`。现按实际候选和当前队列/筛选判断下一问题范围；范围内真正无候选时仍保留准备或正文阻断阶段，范围内定位冲突保留核对，不影响其他候选。`AO-R1-check2` 原四组合及四项工作台定向测试exit 0，覆盖无候选准备/阻断、排除范围、定位冲突、问题顺序及批量；argv/cwd/stdout/stderr/真实退出保留该目录。复用原AO有效UI和后端结果，无视觉变化未重跑界面；未触真实论文、默认pipe、用户窗口，不删除、不发行或重载。
 
 AO3（三批待总控统一审核，执行返修0）：AI助手选择精确问题和阶段后进入原连接、聊天目标和预览流程，取消不连接或添加附件，预览及连接后重新检查状态和未保存源；审核页备份传项目及状态身份，命令面板备份/导出按工作区确定项目，多项目显式选择。`AO3-node4` 七项定向exit 0，覆盖真实命令选择链、首次和已有连接、取消、方案范围、旧状态/草稿和多项目；插件配置与Codex命令在专用夹具内，模拟重载命令不触实际窗口。`AO3-ui10` 正常Development、私有未切桌面实际鼠标核首次/已有连接、精确问题与阶段、当前/新聊天、取消及未保存源阻止附件；host/observer/outer均exit 0，Default前中后HWND均16320144，前两张预览及第三张源未保存截图实看，`ui-aec30f4ddb6143968c689f3decd8e87f.png`、`ui-15ec6439ae5d48ad84174735a52edf39.png`、`ui-fc5a309a18334eadb78279825ca09cfd.png`。后者只证明未保存编辑和附件未变，不称截图清晰展示警告。Codex附件及文件角色确认使用本地桩，不实网AI。
