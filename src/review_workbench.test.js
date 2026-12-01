@@ -1348,3 +1348,17 @@ test('translation selection resolves the exact candidate cache key and rejects s
     assert.equal(notes.length,4);
     provider='other'; await send({option:'A',value:'A'}); assert.equal(notes.length,4); assert(messages.some(m=>m.error&&m.message.includes('译文已变化')));
 });
+
+test('partial translation is visible but cannot anchor a note and can be retried', async () => {
+    let receive, calls=0; const messages=[], notes=[];
+    const c={repo:'/partial',owner:'state',id:'1',version:'v1'}, data={id:'1',version:'v1',original:'Old $x$.',source_match:true,edit:{file:'x',kind:'manuscript',versions:['v1'],requests:[]},options:[{label:'A',after:'New'}]};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,provider:()=> 'fixture',directory:()=>[],translate:async text=>text===data.original && ++calls===1 ? {text:'已有中文 [公式缺失]',warning:'翻译不完整：公式缺失'} : {text:'完整中文'},note:async(...args)=>notes.push(args)};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'p'});
+    await receive({type:'translate',instance:'p',id:'1',version:'v1'});await view.whenTranslationIdle();
+    assert(messages.some(m=>m.type==='translation' && m.key==='original' && m.text.includes('已有中文') && m.warning));
+    await receive({type:'note',instance:'p',id:'1',version:'v1',side:'translation',provider:'fixture',value:'已有中文 [公式缺失]',start:0,end:2,text:'note'});
+    assert.equal(notes.length,0);assert(messages.some(m=>m.error && m.message.includes('不完整')));
+    await receive({type:'translate',instance:'p',id:'1',version:'v1'});await view.whenTranslationIdle();
+    assert.equal(calls,2);assert(messages.some(m=>m.type==='translation' && m.key==='original' && m.text==='完整中文'));
+});

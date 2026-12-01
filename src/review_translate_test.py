@@ -12,6 +12,36 @@ from review_translate import Provider, chunks, protect_tex, restore_tex, transla
 
 
 class Translation(unittest.TestCase):
+    def test_batch_keeps_attributable_partial_translation(self):
+        class Engine:
+            def translate(self, text):
+                return re.sub(r'0XTEX0XEND', '0XTEX99XEND', text.replace('First', '第一').replace('Second', '第二'))
+        result = translate_many('bing', [{'key':'one', 'text':r'First $x$.'}, {'key':'two', 'text':'Second text.'}], provider=Engine(), batch=True)
+        self.assertIn('第一', result['results']['one'])
+        self.assertIn('缺失', result['results']['one'])
+        self.assertIn('翻译不完整', result['warnings']['one'])
+        self.assertEqual(result['results']['two'], '第二 text.')
+
+    def test_batch_missing_segments_are_not_assigned_to_other_items(self):
+        items = [{'key':'one', 'text':'First text.'}, {'key':'two', 'text':'Second text.'}]
+        class Engine:
+            def __init__(self, mode): self.mode = mode
+            def translate(self, text):
+                if self.mode == 'empty': return ''
+                if self.mode == 'missing': return text.replace('0XBEGIN', '0XLOST').replace('First text.', '无法归属的中文').replace('Second text.', '第二段')
+                if self.mode == 'extra': return text + '\n无法归属的附加译文'
+                blocks = re.findall(r'(TEXSCHOLARBATCH[A-F0-9]+X\d+XBEGIN\n.*?\nTEXSCHOLARBATCH[A-F0-9]+X\d+XEND)', text, re.S)
+                return '\n'.join(reversed(blocks)).replace('First text.', '第一段').replace('Second text.', '第二段')
+        missing = translate_many('bing', items, provider=Engine('missing'), batch=True)
+        self.assertIn('无法归属的中文', missing['errors']['one'])
+        self.assertIn('不代表本项', missing['errors']['one'])
+        self.assertEqual(missing['results']['two'], '第二段')
+        reordered = translate_many('bing', items, provider=Engine('reordered'), batch=True)
+        self.assertEqual(reordered['results'], {'one':'第一段', 'two':'第二段'})
+        extra = translate_many('bing', items, provider=Engine('extra'), batch=True)
+        self.assertIn('无法归属的附加译文', extra['warnings']['one'])
+        self.assertEqual(set(translate_many('bing', items, provider=Engine('empty'), batch=True)['errors']), {'one','two'})
+
     def test_numbered_batch_is_one_request_and_rejects_damaged_markers(self):
         items = [{'key':'one', 'text':r'First $x$.'}, {'key':'two', 'kind':'candidate', 'option':'A', 'text':r'Option A: Second \cite{k}.'}]
         class Engine:
@@ -27,10 +57,15 @@ class Translation(unittest.TestCase):
         self.assertEqual(len(engine.calls), 1)
         self.assertEqual(result['errors'], {})
         self.assertEqual(result['results'], {'one':r'第一 $x$.', 'two':r'Option A: 第二 \cite{k}.'})
-        for damage in ('missing', 'duplicate', 'formula'):
-            result = translate_many('bing', items, provider=Engine(damage), batch=True)
-            self.assertEqual(result['results'], {})
-            self.assertEqual(set(result['errors']), {'one','two'})
+        result = translate_many('bing', items, provider=Engine('missing'), batch=True)
+        self.assertEqual(set(result['errors']), {'one'})
+        self.assertIn('Second', result['results']['two'])
+        result = translate_many('bing', items, provider=Engine('duplicate'), batch=True)
+        self.assertEqual(set(result['errors']), {'one','two'})
+        result = translate_many('bing', items, provider=Engine('formula'), batch=True)
+        self.assertIn('First', result['results']['one'])
+        self.assertIn('翻译不完整', result['warnings']['one'])
+        self.assertIn('Second', result['results']['two'])
         class Limited:
             def translate(self, text):
                 raise urllib.error.HTTPError('https://example.invalid/', 429, 'limited', None, None)
@@ -101,6 +136,9 @@ class Translation(unittest.TestCase):
         self.assertNotIn('key_a', prepared)
         self.assertNotIn('p_{i}', prepared)
         self.assertEqual(restore_tex(prepared, kept, pattern), text)
+        literal = 'TEXSCHOLARX and $TEXSCHOLARXX$ are literal.'
+        prepared_literal, kept_literal, pattern_literal = protect_tex(literal)
+        self.assertEqual(restore_tex(prepared_literal, kept_literal, pattern_literal), literal)
         class Engine:
             def translate(self, value):
                 return value.replace('Use', '使用').replace('useful features', '有用的特征')
@@ -117,7 +155,7 @@ class Translation(unittest.TestCase):
         reordered = restore_tex('先 TEXSCHOLARX1XEND，后 TEXSCHOLARX0XEND。', formulas, tokens, warnings)
         self.assertEqual(reordered, '先 $b$，后 $a$。')
         self.assertEqual(warnings, [], 'natural Chinese ordering does not have to match English placeholder order')
-        self.assertIn('[标记请见原文]', restore_tex('译文 TEXSCHOLARX99XEND', formulas, tokens, warnings))
+        self.assertIn('缺失', restore_tex('译文 TEXSCHOLARX99XEND', formulas, tokens, warnings))
         with self.assertRaisesRegex(ValueError, '未闭合'):
             protect_tex('Broken $math')
 
@@ -240,7 +278,8 @@ class Translation(unittest.TestCase):
                 return '这是便于阅读的中文。' if 'TEXSCHOLAR' in text else '原始意见的中文。'
         result = translate_many('bing', [{'key': 'original', 'text': 'The score is $x_i$.'},
                                          {'key': 'question0', 'text': 'Please clarify the score.'}], provider=Engine())
-        self.assertEqual(result['results']['original'], '这是便于阅读的中文。')
+        self.assertIn('这是便于阅读的中文。', result['results']['original'])
+        self.assertIn('缺失', result['results']['original'])
         self.assertEqual(result['results']['question0'], '原始意见的中文。')
         self.assertEqual(result['errors'], {})
         self.assertEqual(set(result['warnings']), {'original'})

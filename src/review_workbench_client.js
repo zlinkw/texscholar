@@ -249,6 +249,8 @@ function buttons() {
         if (coordinating && coordinatedWrites.has(button.dataset.action)) button.disabled = true;
     }
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
+    $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
+    $('acceptRecommended').title = options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
     $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : '';
@@ -320,7 +322,7 @@ function translationComparison(key, entry, node) {
     const newKey = paired ? pair[1] : key === 'original' ? preview : key;
     if (paired && !pair.includes(key)) return {changes: [], side: 'readonly'};
     const before = translatedText.get(oldKey), after = translatedText.get(newKey);
-    const valid = (k, value) => value && !value.error && !value.noTranslation && typeof value.text === 'string'
+    const valid = (k, value) => value && !value.error && !value.warning && !value.noTranslation && typeof value.text === 'string'
         && value.source === translationSource(k) && value.provider === entry.provider
         && !options.some(o => o.label === k && hasDraft(o));
     if (!valid(oldKey, before) || !valid(newKey, after)) return {changes: [], side: 'readonly'};
@@ -334,7 +336,7 @@ function renderTranslation(key, entry) {
     const signature = JSON.stringify([entry.error, entry.text, entry.noTranslation, entry.warning, sourceMode, changes, side]);
     if (rendered.get(node) === signature) {node.hidden = !chinese || paragraphClosed.has(JSON.stringify([current.id,current.version,key])); return;}
     keepReading(() => {
-        if (entry.error) {node.textContent = '翻译未完成：' + entry.error; models.delete(node);}
+        if (entry.error || entry.warning) {node.textContent = [entry.text, entry.error ? '翻译未完成：' + entry.error : entry.warning].filter(Boolean).join('\n'); models.delete(node);}
         else if (entry.noTranslation) {node.textContent = entry.noTranslation; models.delete(node);}
         else models.set(node, math.render(node, entry.text, changes, side, sourceMode ? 'source' : 'preview', globalThis.katex, models.get(node)));
         node.dataset.translation = key;
@@ -491,10 +493,10 @@ function questionTranslationControl(parent, entry, side, option, source) {
     questionNodes.set(displayKey,value); container.append(button,node); parent.appendChild(container);
     function draw() {
         const result=questionTranslations.get(displayKey), closed=questionClosed.has(closeKey);
-        button.textContent=closed ? '显示中文' : result?.error ? '翻译／重试' : result ? '收起中文' : '翻译';
+        button.textContent=closed ? '显示中文' : result?.error || result?.warning ? '翻译／重试' : result ? '收起中文' : '翻译';
         node.hidden=closed || !chinese || !result;
         if (!result) return;
-        if (result.error || result.noTranslation) {node.textContent=result.error ? '翻译未完成：'+result.error : result.noTranslation; models.delete(node);}
+        if (result.error || result.warning || result.noTranslation) {node.textContent=[result.text, result.error ? '翻译未完成：'+result.error : result.warning || result.noTranslation].filter(Boolean).join('\n'); models.delete(node);}
         else {models.set(node,math.render(node,result.text,[],'readonly',sourceMode ? 'source' : 'preview',globalThis.katex,models.get(node)));node.dataset.questionTranslation=displayKey;}
         node.title=result.warning || '中文阅读译文，请对照原文。';
     }
@@ -502,7 +504,7 @@ function questionTranslationControl(parent, entry, side, option, source) {
     button.addEventListener('click',()=>{
         chinese=true;
         if (questionClosed.delete(closeKey)) {draw(); if (questionTranslations.has(displayKey)) return;}
-        else if (questionTranslations.has(displayKey) && !questionTranslations.get(displayKey).error) {
+        else if (questionTranslations.has(displayKey) && !questionTranslations.get(displayKey).error && !questionTranslations.get(displayKey).warning) {
             questionClosed.add(closeKey);questionVisible.delete(displayKey);
             send('questionTranslationView',{session:currentSession,view:questionViewKey(),visible:[...questionVisible]},false);draw();return;
         }
@@ -924,7 +926,7 @@ function highlightSelection() {
     if (!selected || selectionStale) return;
     const node = selectionNode(selected), model = models.get(node);
     if (!model) {
-        if (!node || selected.side === 'translation' && translatedText.get(node.dataset.translation)?.error) {selectionStale = true; buttons();}
+        if (!node || selected.side === 'translation' && (translatedText.get(node.dataset.translation)?.error || translatedText.get(node.dataset.translation)?.warning)) {selectionStale = true; buttons();}
         return;
     }
     if (model.raw.replace(/\r\n/g, '\n') !== selected.value) {selectionStale = true; buttons(); return;}
@@ -1071,13 +1073,13 @@ function selectionChanged(event) {
                 questionViewStyle:value.viewStyle,session:value.session};
         } else if (node.dataset.questionTranslation !== undefined) {
             const key=node.dataset.questionTranslation, value=questionNodes.get(key), entry=questionTranslations.get(key);
-            if (!value || !entry || entry.error || entry.noTranslation) return;
+            if (!value || !entry || entry.error || entry.warning || entry.noTranslation) return;
             next={...next,side:'translation',provider:entry.provider,questionTranslationKey:key,questionTarget:value.target,
                 questionTargetVersion:value.targetVersion,questionKey:value.questionKey,questionSide:value.side,option:value.option,
                 questionSource:value.source,questionViewStyle:value.viewStyle,session:value.session};
         } else if (node.dataset.translation !== undefined) {
             const key = node.dataset.translation, entry = translatedText.get(key);
-            if (!entry || entry.error) return;
+            if (!entry || entry.error || entry.warning) return;
             next.side = 'translation'; next.provider = entry.provider;
             if (key.startsWith('question')) next.question = data.edit.questions[Number(key.slice(8))];
             else if (key !== 'original') next.option = key;
@@ -1259,8 +1261,8 @@ document.addEventListener('click', event => {
         const item=options.find(value=>value.label===option), key=JSON.stringify([current.id,current.version,option]), result=translatedText.get(option);
         if (!item || hasDraft(item)) {status('候选含未保存草稿，请先保存后翻译。',true);return;}
         chinese=true;
-        if (paragraphClosed.delete(key)) {if (result && !result.error) {renderTranslation(option,result);return;}}
-        else if (result && !result.error) {paragraphClosed.add(key);renderTranslation(option,result);return;}
+        if (paragraphClosed.delete(key)) {if (result && !result.error && !result.warning) {renderTranslation(option,result);return;}}
+        else if (result && !result.error && !result.warning) {paragraphClosed.add(key);renderTranslation(option,result);return;}
         send('translateCard',{option},false);return;
     }
     if (type === 'focus') {

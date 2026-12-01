@@ -116,9 +116,21 @@ def restore_tex(text, kept, pattern, warnings=None):
     matches = list(pattern.finditer(text))
     # Chinese grammar may legitimately reorder formulas/references. Display
     # translations are reading aids, never source replacements or valid TeX.
-    if sorted(int(match[1]) for match in matches) != list(range(len(kept))) and warnings is not None:
-        warnings.append('部分公式或 LaTeX 标记未完整还原，请对照上方原文；译文仅供阅读，不影响论文或候选。')
-    return pattern.sub(lambda match: kept[int(match[1])] if int(match[1]) < len(kept) else '[标记请见原文]', text)
+    damaged = sorted(int(match[1]) for match in matches) != list(range(len(kept)))
+    prefix = pattern.pattern.split(r'\s*', 1)[0]
+    pieces, cursor, residue = [], 0, 0
+    for match in matches:
+        gap, count = re.subn(prefix + r'[A-Za-z0-9]*', '[公式或引用缺失，请见原文]', text[cursor:match.start()], flags=re.I)
+        pieces.extend((gap, kept[int(match[1])] if int(match[1]) < len(kept) else '[公式或引用缺失，请见原文]'))
+        cursor, residue = match.end(), residue + count
+    gap, count = re.subn(prefix + r'[A-Za-z0-9]*', '[公式或引用缺失，请见原文]', text[cursor:], flags=re.I)
+    value, residue = ''.join(pieces) + gap, residue + count
+    damaged = damaged or bool(residue)
+    if damaged and warnings is not None:
+        warnings.append('翻译不完整：部分公式或 LaTeX 标记缺失或错位，请对照原文。')
+    if damaged:
+        value += ' [公式或引用缺失，请见原文]'
+    return value
 
 
 def chunks(text, pattern, limit=REQUEST_CHARS):
@@ -312,21 +324,38 @@ def translate_batch(provider_name, items, engine):
             translated = engine.translate(payload)
             marker = re.compile(re.escape(token) + r'(\d+)X(BEGIN|END)')
             matches = list(marker.finditer(translated))
-            expected = [(str(i), side) for i in range(len(pending)) for side in ('BEGIN', 'END')]
-            if [(m[1], m[2]) for m in matches] != expected:
-                raise ValueError('翻译服务返回的分段编号不完整或错位；未采用本批译文，请重试。')
-            restored = {}
+            pairs = {}
+            for left, right in zip(matches, matches[1:]):
+                if left[2] == 'BEGIN' and right[2] == 'END' and left[1] == right[1]:
+                    pairs.setdefault(int(left[1]), []).append((left, right))
+            tex_marker = re.compile(re.escape(token) + r'(\d+)XTEX(\d+)XEND')
+            unassigned = translated
+            safe_pairs = [pair[0] for number, pair in pairs.items() if number < len(pending) and len(pair) == 1 and sum(m[1] == str(number) for m in matches) == 2]
+            for left, right in sorted(safe_pairs, key=lambda pair: pair[0].start(), reverse=True):
+                unassigned = unassigned[:left.start()] + unassigned[right.end():]
+            unassigned = re.sub(re.escape(token) + r'[A-Za-z0-9]*', '[标识缺失]', unassigned, flags=re.I).strip()
             for i, (item, prepared, kept, pattern) in enumerate(pending):
-                value = translated[matches[2*i].end():matches[2*i+1].start()].strip()
+                key = item['key']
+                if len(pairs.get(i, [])) != 1 or sum(m[1] == str(i) for m in matches) != 2:
+                    errors[key] = '翻译不完整：分段编号缺失或重复，无法确定归属，请重试。' + (('\n无法归属的服务返回（不代表本项）：' + unassigned) if unassigned else '')
+                    continue
+                left, right = pairs[i][0]
+                value = translated[left.end():right.start()].strip()
                 if not value:
-                    raise ValueError('翻译服务返回空分段；未采用本批译文，请重试。')
-                tex_marker = re.compile(re.escape(token) + r'(\d+)XTEX(\d+)XEND')
+                    errors[key] = '翻译不完整：服务返回空分段，请重试。'
+                    continue
                 tex_matches = list(tex_marker.finditer(value))
-                if any(int(m[1]) != i for m in tex_matches) or sorted(int(m[2]) for m in tex_matches) != list(range(len(kept))):
-                    raise ValueError('翻译服务返回的公式或引用标识不完整或错位；未采用本批译文，请重试。')
-                value = tex_marker.sub(lambda m: kept[int(m[2])], value)
-                restored[item['key']] = re.match(r'^\s*', prepared)[0] + value + re.search(r'\s*$', prepared)[0]
-            results.update(restored)
+                damaged = any(int(m[1]) != i for m in tex_matches) or sorted(int(m[2]) for m in tex_matches) != list(range(len(kept)))
+                value = tex_marker.sub(lambda m: kept[int(m[2])] if int(m[1]) == i and int(m[2]) < len(kept) else '[公式或引用缺失，请见原文]', value)
+                value, count = re.subn(re.escape(token) + r'[A-Za-z0-9]*', '[公式或引用缺失，请见原文]', value, flags=re.I)
+                if damaged or count:
+                    warnings[key] = '翻译不完整：公式或引用标识缺失或错位，请对照原文并重试。'
+                    value += ' [公式或引用缺失，请见原文]'
+                results[key] = re.match(r'^\s*', prepared)[0] + value + re.search(r'\s*$', prepared)[0]
+            if unassigned and not errors:
+                key = pending[0][0]['key']
+                warnings[key] = (warnings.get(key, '翻译不完整：服务返回包含无法归属的内容，请重试。') +
+                                 '\n无法归属的服务返回（不代表本项）：' + unassigned)
     except (ValueError, OSError) as error:
         message = failure(error)
         if isinstance(error, urllib.error.HTTPError):
