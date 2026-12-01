@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AL1–AL2（待总控审核，返修0）：MCP initialize 以短提示指向 get_instructions core；唯一详细指引位于 collaboration-guide 的候选生成模块，按需核当前源/稳定块/批注和版本，区分独立段落 slot 与所属块内句中插入，核完整 TeX 结构及 prepare_block 的 apply=false 预览／原版本执行。实际修改重叠先核 existing 编号和版本，独立候选的 PDF 比较上下文交叠不合并编号、不改变决定或手改状态规避；保存不等于作者接收。README 简要说明，不改全局规则或真实论文，不增加普通写作编译步骤。
+
+`AL-check3` 四项实际 MCP 定向测试 exit 0：Server.initialize 和 tools/call 获取 core、可选 writing/feedback、同版 rules_receipt 省略与旧版重取、非会话隐藏状态；真实 stdio 子进程读取初始化和 core，普通 read_context 不附整段规则；prepare_block 实际预览、返回身份与源/state版本校验、应用、陈旧拒绝，及既有候选写入/批注保护。每业务 Python 进程在自身核 FakeHost、AL专属根和非默认私有 endpoint；stdio registrations 与 CLI project 均受根限制。argv/cwd/env/stdout/stderr/exit及child-proof在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AL-check3`，此前 `AL-check1` 三项和 `AL-check2` 四项均 exit 0；一次只读 rg 的 Windows 通配路径误写 exit 1，改用 `-g` 后正常。已核现有 build.py 包含该协作指南和测试入口，未构建；未调用真实AI或真稿MCP，未清理、发行、安装、重载或重启。AK原现场回归和快照局限保持，原有效验证未重复。
+
 AK1–AK2（待总控审核，返修0）：0.9.79现场回归1；`AK-red1` 对只读快照实际preview 177复现四项比较范围误判，exit 1。95为非空替换，178为独立空slot，后者落在95扩展的上下文内而非实际修改内。现按安全slot切开比较上下文并保留格式环境内部边界，真实重叠仍明确拒绝；原编号、选项、句子上下文及导航继续独立。`AK-check7` 四项exit 0：实际preview混合两个替换及两个slot、反向登记、同段、quote和textbf参数、A/B/C与邻文；以隔离定位替身模拟同点真实冲突，拒绝且旧PDF、导航、SyncTeX字节不变；另覆盖原单slot编译失败保护、句中上下文及不安全环境。隔离夹具定位替身只用于冲突测试，不代表真实现场有冲突。
 
 最终源码下 `AK-green5`、`AK-green6` 分别以快照中177、178精确版本及各自compare_id实际调用preview，latexmk均exit 0，shown_ids均为96、178、95、177；导航映射覆盖四项，178入口含A/B/C映射。两份PDF位于各自 `project/.latex-build/review-diff/current/main-review.pdf`；`AK-render5`、`AK-render6` 的第8、9、10页已逐张实看，表格177、替换95/96与新增178独立，178入口显示A/B/C。快照仅含必要源、对象、图片和项目类文件；编译使用真实项目自带资源，引用渲染不是科研引用核验。复核时真实main.tex及回复源与快照相同，真实state已不同，结果仅适用于快照，未更新真实PDF或覆盖用户变更。

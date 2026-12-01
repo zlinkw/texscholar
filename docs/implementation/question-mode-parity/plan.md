@@ -1,11 +1,23 @@
 # 问题审核与段落审核能力对照及优化
 
+## AL阶段：注入候选范围与TeX结构协作指引
+
+2026-12-01用户要求完善插件注入上下文，引导AI减少同类错误；AL为当前AK修复的后续完整小功能批，一并验收后一次发行安装0.9.80（届时核实际冲突）。本次AK根因属生成器误判合法范围，指引不能把责任转给作者/AI或要求放弃合法独立插入。AK冻结a32aac268c9d04c9c64461a1efe2f75e42a5b659，HEAD==origin/master且clean，最终diff/必要链和AK-check7四项及green5/6两入口exit0证据已审；总控实看render6第9页，178 A/B/C和相邻替换独立。AK上线现场回归1保留，AK/AL执行返修0。
+
+- [ ] AL1 原Terra按实际MCP初始化instructions、get_instructions core的collaboration-guide及写作/交接消费链，补最短充分、单一权威的候选范围与TeX结构规则：先按需读取当前源/相关稳定块与版本/原批注，来源上下文不是修改授权；独立段落新增选安全slot，句中插入保持原句/所属块，保留完整分组/环境/宏参数，不凭空行/旧偏移猜结构。沿prepare_block预览→返回block_id及源/state版本核验，不手写块标记/状态，不为已有明确授权重复询问。实际范围重叠时读精确existing项决定返修；仅PDF比较上下文相交的独立候选保持编号/A/B/C，不合并/扩大修改/清缓存/手改论文规避生成器错误。候选写入与接收区分，保存后按实际返回核对，不新增每次普通改文自动编译要求或通用结构验证平台。
+- [ ] AL2 有界实际消费者验证：Server.initialize/get_instructions core首读确实获得指引，适用writing/feedback或实际交接入口按既有路径取得，无重复大段注入；known_rules回执省略已知模块、版本变更会重取的原契约保持。测试覆盖可达传递和关键语义，不只对静态文件grep，也不重跑无关功能/UI/性能。只改提示/文档或必要工具描述与消费者，不放松已有源/state/宿主校验、不新增全项目读取/额外确认/科学宣称。资源/源码打包入口若已有则复用；每Python业务child正向FakeHost/AL专属根/非默认endpoint。无需调用真实AI证明其不再出错，不宣称保证AI零错误。
+- [ ] AL3 AL完整冻结交总控，与AK统一审最终差异及必要消费者，复用AK四项/双入口编译与PDF有效结果；明确通过后原Terra一次必要发行检查/构建/正式Release/同VSIX安装，总控独立meta与三docs集中结案。不重构建/包后冒烟，不自动重载或重启，不刷新真项目PDF。
+
+总控local/01a212c7-d736-7503-ab7a-9717a426fefb及现任唯一Terra local/01a22f9c-226b-7691-9b11-803ad714e3c8保持；总控支持plan/index随AL成功完整批提交，Terra独占产品/测试/隔离配置/execution/Git，证据D:/latex-writing-checks/review-pdf-insertion-20261201/AL-*。普通Windows/pwsh7/UTF8/Python -B -X utf8，精确stage普通commit/push master:master/fetch核同步clean，远端前移/Hook权限拒绝停止相关动作，不reset/rebase/merge/force/改remote。真实论文/候选/批注/决定/依赖/三稿/P/stage/宿主journal只读，不真稿MCP/默认pipe/用户窗口/实网AI、不删除/清缓存/cleanup或全局skills/config/TeX，不新增性能/改超时退役。先AL1–AL2完整交包，不提前发行，无待用户决定。
+
 ## AK阶段：独立插入与相邻候选比较上下文重叠
+
+AK产品最终审阅通过，冻结a32aac26，当前等待AL注入指引同轮完成后统一发行。审五文件diff、安全slot→实际冲突→上下文分割→完整容器内部边界→逆序包装，原review_units/编号/导航契约保留；复用AK-check7四项真实preview、green5/6精确177/178版本及compare_id的四项编译/导航，进程FakeHost/根/privateendpoint原证明已核，总控抽看render6第9页178 A/B/C与替换分离。真实state已变，快照结果不代表当前真稿PDF已更新，原失败与只读误猜记录保留；不重复有效测试/全页检查或无关UI。
 
 2026-12-01用户在0.9.79更新177审核PDF再次失败：main.tex候选95、96、177、178报“空插入槽与另一审核项的比较范围重叠；已保留原PDF，请核对范围”。这是AI上线后现场回归1，独立AK功能批返修0，不抹去原AI有效验证或本次失败。基线a74be30397b4c4f69af677a882050270ab5a8cce，刚fetch核HEAD==origin/master且clean。只读真实schema3无transaction，95/96为rework、177/178为pending，四项不同block_id，均main.tex；最新.latex-build/review-diff/177-vn7sfbyw/comparison.json停building、尚无编译日志。仅元数据尚不能证明实际范围冲突；需以隔离真实生成链区分源修改范围与扩大比较上下文。现场源与状态随用户操作可变，仅读必要快照，不跑真稿MCP或写真稿/PDF缓存。
 
-- [ ] AK1 原Terra在隔离副本实际preview还原四项，保留真实报错及退出。核paragraph_span→blocks→review_units及包装/source map顺序；修空slot与邻项扩大上下文相交被一概拒绝的问题。实际修改不重叠的独立候选应分别呈现，未变源码仅出现一次，不能用合并候选/统一编号/扩大决定范围规避；保留句中必要上下文、完整宏参数/环境以及原差异/选项和导航。源修改真的重叠或结构确实无法安全表示时保留明确错误与旧PDF，不能只删检查后重复或覆盖内容。不扩大为通用TeX框架。
-- [ ] AK2 实际生成永久回归须混合非空替换与零长插入：slot位于前项或后项扩大上下文内、紧邻边界、同段不同句/完整格式环境与宏参数、多个独立slot及候选顺序变化；断言每编号独立、A/B/C和新增/旧文范围正确、邻项与未改文不重复不丢失，真实修改冲突仍拒绝。用95/96/177/178现场只读快照实际生成及latexmk成功退出，必要页面渲染实看；实际失败时PDF/导航/SyncTeX旧输出保持。每Python业务实际child正向FakeHost/专属根/明确非默认endpoint。复用AI单slot/原六项、AJ翻译与UI及总控宏内句中+独立插入有效证据，只有本修改真实影响部分补验，不重复无关UI/性能/清理/全部功能。外部aux/资源缺失或现场已变如实记录，不用改论文或手改状态绕过。
+- [x] AK1 原Terra在隔离副本实际preview还原四项，保留真实报错及退出。核paragraph_span→blocks→review_units及包装/source map顺序；修空slot与邻项扩大上下文相交被一概拒绝的问题。实际修改不重叠的独立候选应分别呈现，未变源码仅出现一次，不能用合并候选/统一编号/扩大决定范围规避；保留句中必要上下文、完整宏参数/环境以及原差异/选项和导航。源修改真的重叠或结构确实无法安全表示时保留明确错误与旧PDF，不能只删检查后重复或覆盖内容。不扩大为通用TeX框架。
+- [x] AK2 实际生成永久回归须混合非空替换与零长插入：slot位于前项或后项扩大上下文内、紧邻边界、同段不同句/完整格式环境与宏参数、多个独立slot及候选顺序变化；断言每编号独立、A/B/C和新增/旧文范围正确、邻项与未改文不重复不丢失，真实修改冲突仍拒绝。用95/96/177/178现场只读快照实际生成及latexmk成功退出，必要页面渲染实看；实际失败时PDF/导航/SyncTeX旧输出保持。每Python业务实际child正向FakeHost/专属根/明确非默认endpoint。复用AI单slot/原六项、AJ翻译与UI及总控宏内句中+独立插入有效证据，只有本修改真实影响部分补验，不重复无关UI/性能/清理/全部功能。外部aux/资源缺失或现场已变如实记录，不用改论文或手改状态绕过。
 - [ ] AK3 总控冻结后审实际diff/必要消费者和原始证据，仅补未覆盖具体风险；明确通过后原Terra必要发行检查、一次构建、正式Release与同一VSIX安装，预计0.9.80但实际预核冲突；总控独立meta与三docs一次集中结案。未改界面不机械启动VSCode，不包后冒烟，不自动重载或重启，不称真项目PDF已更新。
 
 现任总控local/01a212c7-d736-7503-ab7a-9717a426fefb，唯一Terra local/01a22f9c-226b-7691-9b11-803ad714e3c8。总控支持plan/index随成功完整AK功能批提交；Terra独占产品/测试/隔离编译/PDF/execution/Git，完整AK1–AK2冻结交总控后另派AK3，无待用户选择。证据D:/latex-writing-checks/review-pdf-insertion-20261201/AK-*，保留实际argv/cwd/env/stdout/stderr/真实退出和首败；普通Windows/pwsh7/UTF8/Python -B -X utf8/Git精确stage普通commit/push origin master:master/fetch，远端前移/Hook或权限拒绝停止相关动作，不reset/rebase/merge/force/改remote。真实D:/Overleaf/TMI-DA-Marked-up Copy的论文/state/候选/编号/A/B/C/批注/决定/依赖/三稿/stage/P及全局宿主登记只读；不真稿MCP、默认pipe、实网AI、用户窗口、删除/清缓存/cleanup、全局skills/config/TeX、新性能或改超时退役。

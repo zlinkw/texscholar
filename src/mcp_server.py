@@ -19,7 +19,7 @@ INSTRUCTIONS = (
     'never overwrite formal prose before author acceptance. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
     'Acceptance, Git checkpoint and scientific closure are separate; AI tools do not accept candidates. '
-    'Scope reads with ids/scopes/files; request relevant rule modules and reuse rules_receipt as known_rules. Do not reread CLI help or run setup for ordinary revisions. '
+    'Scope reads with ids/scopes/files; get_instructions core covers stable blocks and insertion boundaries; request relevant modules and reuse rules_receipt as known_rules. Do not reread CLI help or run setup for ordinary revisions. '
     'Writes validate and save by default; chain returned sha256/version, rereading only on conflicts or new input. '
     'Use plugin tools, not retired single-candidate CLI interfaces. Unrelated code/Typst tasks are outside this server.'
 )

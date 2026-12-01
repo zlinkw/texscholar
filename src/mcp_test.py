@@ -1400,14 +1400,18 @@ class MCP(unittest.TestCase):
         registrations = self.server().registrations
         messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}},
                     {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
-                    {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'read_context', 'arguments': {'project': str(self.root)}}}]
+                    {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'read_context', 'arguments': {'project': str(self.root)}}},
+                    {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name':'get_instructions', 'arguments':{}}}]
         result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('mcp_server.py')), '--registrations', str(registrations)],
                                 input=''.join(json.dumps(m) + '\n' for m in messages).encode('utf-8'), capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
         replies = [json.loads(row) for row in result.stdout.splitlines()]
-        self.assertEqual([r['id'] for r in replies], [1, 2, 3])
+        self.assertEqual([r['id'] for r in replies], [1, 2, 3, 4])
+        self.assertIn('get_instructions core', replies[0]['result']['instructions'])
         self.assertEqual(len(replies[1]['result']['tools']), len(TOOLS))
         self.assertFalse(replies[2]['result']['isError'])
+        self.assertNotIn('protocol', replies[2]['result']['structuredContent'])
+        self.assertIn('句中插入保留原句和所属块', replies[3]['result']['structuredContent']['protocol'])
         report = json.loads((registrations.parent / 'mcp-runtime.json').read_text(encoding='utf-8'))
         self.assertEqual(report['version'], replies[0]['result']['serverInfo']['version'])
         self.assertIsInstance(report['pid'], int)
@@ -1519,8 +1523,19 @@ class MCP(unittest.TestCase):
 
     def test_rules_are_loaded_by_module_and_acknowledgement_not_server_session(self):
         server = self.server()
-        first = server.call('get_instructions', {})
+        init = server.message({'jsonrpc':'2.0', 'id':1, 'method':'initialize',
+                               'params':{'protocolVersion':'2025-03-26'}})['result']
+        self.assertIn('get_instructions core', init['instructions'])
+        packet = server.message({'jsonrpc':'2.0', 'id':2, 'method':'tools/call',
+                                 'params':{'name':'get_instructions', 'arguments':{}}})['result']
+        self.assertFalse(packet['isError'])
+        first = packet['structuredContent']
         self.assertIn('三方案', first['protocol'])
+        for rule in ('sources 仅供上下文，不扩大修改授权', 'prepare_block 的 apply=false 预览核对边界',
+                     '独立段落新增使用安全 slot', '句中插入保留原句和所属块',
+                     '完整花括号组、环境和宏参数边界', 'existing 的精确编号和版本', '写入候选不等于作者接收',
+                     '独立候选保留各自编号、A/B/C、批注、决定和依赖', '预览失败如实报告范围并保留旧 PDF'):
+            self.assertIn(rule, first['protocol'])
         self.assertNotIn('## Experiments', first['protocol'])
         expanded = server.call('get_instructions', {'modules': ['experiments'], 'known_rules': first['rules_receipt']})
         self.assertIn('## Experiments', expanded['protocol'])
@@ -1529,11 +1544,16 @@ class MCP(unittest.TestCase):
         upgraded = server.call('get_instructions', {'modules': ['response'], 'known_rules': {'version': 'old', 'modules': ['core', 'response']}})
         self.assertIn('## 回复信', upgraded['protocol'])
         self.assertIn('## 候选生成', upgraded['protocol'])
+        self.assertIn('独立段落新增使用安全 slot', upgraded['protocol'])
         fresh = server.call('get_instructions', {})
         self.assertEqual(fresh, first, 'another caller never inherits a hidden already-read flag')
         writing = server.call('get_instructions', {'modules': ['writing', 'questions']})
         self.assertIn('CODEX-PARAGRAPH-PLAN', writing['protocol'])
         self.assertNotIn('先读取工具帮助', writing['protocol'])
+        self.assertEqual(writing['protocol'].count('独立段落新增使用安全 slot'), 1)
+        feedback = server.call('get_instructions', {'modules':['feedback'], 'known_rules':first['rules_receipt']})
+        self.assertIn('## 返修批注与 SKILL 诊断', feedback['protocol'])
+        self.assertNotIn('独立段落新增使用安全 slot', feedback['protocol'])
 
     def test_scoped_context_keeps_crlf_boundaries_and_detects_source_changes_during_read(self):
         main = self.root / 'main.tex'
