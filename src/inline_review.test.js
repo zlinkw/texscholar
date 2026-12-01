@@ -147,6 +147,10 @@ test('assistant response command selects exact problem and routes blocked and up
     const count=f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length;
     f.document.isDirty=true; await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
     assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,count);assert(f.notices.some(message=>/未保存/.test(message)));
+    f.document.isDirty=false;
+    f.cardsTransform = packet => ({...packet,sha256:'fixture',question_stages:[{question:q,phase:'本轮审核结束',readiness:{ready:true,blockers:[]}}]});
+    await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
+    assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,count);assert(f.notices.some(message=>/本轮审核已结束/.test(message)));
 });
 
 test('selected earlier feedback is handed off for current-source adaptation without rebinding it', async () => {

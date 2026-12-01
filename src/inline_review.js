@@ -1442,6 +1442,12 @@ function createInlineReview(vscode, context, execute = run) {
         const picked = await vscode.window.showQuickPick(rows.map(row => ({label:row.question.id, description:row.phase, detail:row.question.quote, row})),
             {title:'选择回复对应的审稿问题', placeHolder:'按选中问题的当前阶段准备任务'});
         if (!picked) return;
+        if (picked.row.phase === '本轮审核结束') {
+            const fresh = await backend(c, ['status']);
+            if (fresh.sha256 !== state.sha256 || fresh.session !== state.session) throw new Error('审核状态已变化，请重新选择问题。');
+            vscode.window.showInformationMessage('此问题本轮审核已结束，当前无需准备回复。');
+            return;
+        }
         const action = !picked.row.readiness.ready ? 'manuscript' : picked.row.phase === '回复待更新' ? 'update' : picked.row.phase === '回复审核中' ? 'review' : 'prepare';
         const message = await responseAction(c, picked.row.question, state.session, action);
         vscode.window.showInformationMessage(message);
