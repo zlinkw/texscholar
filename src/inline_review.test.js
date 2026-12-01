@@ -146,6 +146,7 @@ test('workbench follows selected project without mixing matching item ids', asyn
     f.vscode.window.activeTextEditor=editorB;await f.ui.open();assert.equal(f.ui.workbench.active.repo,f.root);assert.equal(f.ui.records.get('1').c.repo,f.root);
     await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:false,state:{c:f.ui.workbench.active,drafts:{}}});
     f.vscode.window.activeTextEditor=editorB;await f.handlers.get('localLatex.openReviewList')();
+    assert.equal(f.ui.workbench.active.repo,other);assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
     const target=f.rows()[0].children[0].command.arguments[0];assert.equal(target.repo,other);
     await f.handlers.get('localLatex.reviewQuestionDirectory')(target);assert.equal(f.ui.workbench.active.repo,other);
     assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
@@ -160,9 +161,23 @@ test('workbench follows selected project without mixing matching item ids', asyn
     f.vscode.window.activeTextEditor=f.editor;await f.ui.open();assert.equal(f.ui.records.get('1').c.repo,f.root);
     f.vscode.workspace.workspaceFolders=[folderB];f.workspaceChanged({removed:[folderA],added:[]});assert.equal(f.ui.records.size,0);
     assert.match(f.packets.findLast(m=>m.type==='unavailable').message,/项目已关闭/);
+    const packetsBefore=f.packets.length;await f.receive({type:'ready',instance:'stale-page'});assert.equal(f.packets.length,packetsBefore);
     f.vscode.window.activeTextEditor=undefined;f.vscode.workspace.workspaceFolders=[folderB,{uri:uri(path.join(other,'another'))}];
     let picked=0;f.vscode.window.showWorkspaceFolderPick=async()=>{picked++;return undefined;};
     await f.ui.open();assert.equal(picked,1);assert.equal(f.ui.records.size,0);
+});
+
+test('page handoff uses its own project when another editor is active', async () => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    const note={id:'n',version:'v1',side:'original',start:0,end:5,quote:'First',text:'Revise',status:'open'};f.edit.requests=[note];
+    await f.ui.open();await f.receive({type:'ready',instance:'page'});
+    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'handoff-other-'));fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
+    const uri=fsPath=>({scheme:'file',fsPath}),a={uri:uri(f.root)},b={uri:uri(other)};f.vscode.workspace.workspaceFolders=[a,b];
+    f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.startsWith(other)?b:a;f.vscode.window.activeTextEditor={...f.editor,document:{...f.document,uri:uri(path.join(other,'paper.tex'))}};
+    const before=f.backendCalls.length;await f.receive({type:'handoff',instance:'page',id:'1',version:'v1'});
+    assert.equal(f.backendCalls.slice(before).find(call=>call.args.at(-1)==='status').cwd,f.root);
+    const file=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
+    assert(fs.readFileSync(file,'utf8').includes(JSON.stringify({project:f.root,state:'reply.tex',ids:['1'],expected_plugin_version:require('../package.json').version})));
 });
 
 test('saved related sources refresh stages even without pending cards', async () => {

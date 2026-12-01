@@ -164,7 +164,7 @@ function createWorkbench(vscode, context, services) {
     let lastRecords = new Map(), sourceSelection;
     let reviewMode = context.globalState?.get('reviewMode', 'paragraph') || 'paragraph', paragraphVisible = new Set();
     let questionPosition = '';
-    let ready = false, client, uiState, notice, reading, handoffRetry, restoredDraft, pendingQuestion, pendingAdaptation;
+    let ready = false, closedScope = false, client, uiState, notice, reading, handoffRetry, restoredDraft, pendingQuestion, pendingAdaptation;
     let batchScope, batchItems = [];
     const selectionScope = (c, session) => JSON.stringify([c.repo, c.owner, session]);
     let appearanceWork = Promise.resolve(), draftWork = Promise.resolve();
@@ -494,7 +494,7 @@ function createWorkbench(vscode, context, services) {
     }
     function sendContent(translate = true) {
         if (!ready || !panel?.visible) return;
-        post(packet()); post({type: 'backupStatus', ...services.backupStatus?.()}); post({type: 'configuration', ...configuration.status()});
+        post(packet()); post({type: 'backupStatus', ...services.backupStatus?.(active)}); post({type: 'configuration', ...configuration.status()});
         post({type: 'handoffRetry', available: !!handoffRetry && validHandoff(handoffRetry.c) && handoffRetry.session===services.session?.(active)});
         if (hasPending && pending && pending.c.version !== active.version && (dirty || noteDirty)) post({type: 'conflict', message: 'AI 已生成新版。未保存编辑仍保留；请保存到别处或放弃后载入最新。'});
         if (!lastRecords.has(active.id)) post({type: 'unavailable', message: '当前项已处理或原文冲突；未覆盖任何未保存内容。'});
@@ -514,7 +514,7 @@ function createWorkbench(vscode, context, services) {
     async function showPhases(scope) {
         if (!await allowSwitch()) return;
         lastRecords=new Map();
-        ++showRequest; active={repo:scope.repo,owner:scope.owner}; loaded=undefined; phaseOnly=true;
+        ++showRequest; active={repo:scope.repo,owner:scope.owner}; loaded=undefined; phaseOnly=true; closedScope=false;
         dirty=noteDirty=false; questionPosition=''; ready=false; client=undefined;
         if (!panel) {
             panel=vscode.window.createWebviewPanel('texscholarReview','论文审核',vscode.ViewColumn.One,{enableScripts:true,localResourceRoots:[vscode.Uri.file(path.join(__dirname,'vendor','katex'))],retainContextWhenHidden:false});
@@ -595,7 +595,7 @@ function createWorkbench(vscode, context, services) {
     async function show(c, restore, advance = false, switchApproved = false) {
         pendingCardAction = undefined;
         const request = ++showRequest;
-        if (active && key(active) === key(c) && panel && !restore) {pendingQuestion = pendingAdaptation = undefined; panel.reveal(); sendContent(false); await services.activeChanged?.(active); return;}
+        if (!closedScope && active && key(active) === key(c) && panel && !restore) {pendingQuestion = pendingAdaptation = undefined; panel.reveal(); sendContent(false); await services.activeChanged?.(active); return;}
         if (!switchApproved && !await allowSwitch()) {if (active) await services.activeChanged?.(active); return;}
         pendingQuestion = pendingAdaptation = undefined;
         const data = await (advance && services.readNext ? services.readNext(c) : services.read(c));
@@ -607,7 +607,7 @@ function createWorkbench(vscode, context, services) {
         const scope = selectionScope(c, session);
         if (batchScope !== scope) {batchScope = scope; batchItems = [];}
         const wasPhase=phaseOnly; phaseOnly=false;
-        active = {...c}; loaded = data; dirty = noteDirty = false; hasPending = false; sourceSelection = undefined;
+        active = {...c}; loaded = data; closedScope=false; dirty = noteDirty = false; hasPending = false; sourceSelection = undefined;
         paragraphVisible.clear(); questionVisible.clear(); questionView=''; translationEpoch++;
         uiState = notice = handoffRetry = restoredDraft = undefined;
         if (restore) {uiState = readingState(restore.state); navigationFilter = restore.filter;}
@@ -764,6 +764,7 @@ function createWorkbench(vscode, context, services) {
         });
     }
     async function receive(message) {
+        if (closedScope) return;
         if (phaseOnly) {
             if (message.type==='phaseReady') {client=message.instance;ready=true;sendPhases();return;}
             if (!active || message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==services.session(active)) return;
@@ -1009,7 +1010,7 @@ function createWorkbench(vscode, context, services) {
                 else if (message.type === 'source') await services.source(c);
                 else if (message.type === 'sourcePDF') services.preview(c, services.selection(c), false, true, true);
                 else if (message.type === 'translate') autoTranslate(true);
-                else if (message.type === 'handoff') await services.handoff();
+                else if (message.type === 'handoff') await services.handoff({repo:c.repo,owner:c.owner});
                 else if (message.type === 'paperBackground') await vscode.commands.executeCommand('localLatex.paperBackground');
                 else if (message.type === 'personalPrompts') await vscode.commands.executeCommand('localLatex.personalPrompts');
                 else if (message.type === 'configuration') {
@@ -1322,7 +1323,7 @@ function createWorkbench(vscode, context, services) {
                 if (dirty || noteDirty) throw new Error('请先保存候选和批注。');
                 loaded = await services.relocate(c); sendContent();
             } else if (message.type === 'retryBackup') {
-                services.retryBackup();
+                services.retryBackup(c);
             } else if (message.type === 'acceptBatch') {
                 if (dirty || noteDirty) throw new Error('请先保存候选和批注，再批量接收。');
                 const items = message.items;
@@ -1432,7 +1433,7 @@ function createWorkbench(vscode, context, services) {
     }
     context.subscriptions.push({dispose() {panel?.dispose();}});
     return {show, showPhases, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
-        projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) post({type:phaseOnly?'phaseClosed':'unavailable',message});},
+        projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'phaseClosed':'unavailable',message});closedScope=true;showRequest++;}},
         setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
         advanceAfter,

@@ -1,4 +1,6 @@
 # 问题审核能力对照执行记录
+AR2（AR3–AR5及总控审核待完成）：显式切项目先经既有草稿许可，再关闭旧页作用域并将工作台、列表、目录切到新项目；无新候选时展示对应问题或停用旧页。关闭项目后的旧客户端消息不再复活旧内容，保留原草稿保护。页面批注交接和备份状态/重试使用页面repo/owner，而非活动编辑器或全局项目。`AR2-check3` 工作台一项和宿主三项exit 0，覆盖A/B同编号、切换/取消、旧项目移除、页面附件read_context项目、重试目标及原项目选择；UI待整阶段组合。`AR2-check2` 发现切换时过早关闭ready导致新卡内容未推送，修正后check3通过；check1是该修正前通过的早期结果，原日志保留。真实argv/cwd/env/stdout/stderr/exit在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR2-*`，不触真稿或发行。
+
 AR1（AR2–AR5及总控最终审核待完成，执行返修0）：现任唯一执行角色 local/01a22f9c-226b-7691-9b11-803ad714e3c8，独占产品、测试、隔离PDF/UI/备份、execution与Git租约；总控 local/01a232d7-8003-7a51-a519-c2c6b086a0e2。已批准五批连续实施，不提前发行。唯一显式方案的源码接收准确传A，旧单候选保留无option契约；完整审核页关联问题失配隐藏无效例外，正文被拒且问题有效时保留；依赖需复核和关联编号传至工作台、目录、问题卡及所选批注交接，同版本更新不丢草稿，接收不自动解除复核。
 
 `AR1-check1` 两项实际后端（单方案与旧契约、A→B→C变化/返修/再变及独立项）、两项工作台和三项宿主定向exit 0；业务Python实际child正向FakeHost、AR1根和私有endpoint。实际argv/cwd/env/stdout/stderr/exit及proof保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR1-check1`；总控 `AR-audit1` 原红例和首败保留。真实界面按整阶段组合验收，不将本批消息链冒称界面验证；不触真实论文、默认pipe或发行。

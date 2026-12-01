@@ -467,6 +467,7 @@ function createInlineReview(vscode, context, execute = run) {
         const changed=!!activeScope && (!sameFile(activeScope.repo,scope.repo) || activeScope.owner!==scope.owner);
         const shown=workbench.active, switchPage=shown && (!sameFile(shown.repo,scope.repo) || shown.owner!==scope.owner);
         if (switchPage && !await workbench.approveSwitch()) return false;
+        if (switchPage) workbench.projectClosed(shown,'正在切换论文项目。');
         if (scope.noTex) {
             if (changed) clearScope('所选项目没有 LaTeX 文件；原项目草稿保留。');
             if (explicit) vscode.window.showInformationMessage('请先打开包含 LaTeX 文件的论文文件夹。');
@@ -481,6 +482,13 @@ function createInlineReview(vscode, context, execute = run) {
             }
             // Track external state-file changes without showing/moving its editor.
             await vscode.workspace.openTextDocument(uri(scope, scope.owner));
+            if (switchPage) {
+                const next=orderedRecords()[0]?.c;
+                workbench.setRecords(new Map(orderedRecords().map(r=>[r.c.id,r])));
+                if (next) await workbench.show(next, undefined, false, true);
+                else if (latestReviewState?.question_stages?.length) {await workbench.showPhases(activeScope);workbench.sync(new Map(),activeScope);}
+                else workbench.projectClosed(shown,'所选项目没有待审候选或问题。');
+            }
         } else {
             if (!scope.owner && activeScope && changed) clearScope('所选项目尚无审核状态；原项目草稿保留。');
             await showPanel(scope.repo, explicit);
@@ -1143,8 +1151,8 @@ function createInlineReview(vscode, context, execute = run) {
         accept: c => exclusive(() => accept(c)), reject: c => exclusive(() => reject(c)),
         acceptBatch: (items, session) => exclusive(() => acceptBatch(items, session)),
         relocate: c => exclusive(() => relocate(c)),
-        backupStatus: () => require('./backup').automaticStatus(activeScope?.repo),
-        retryBackup: () => scheduleBackup(activeScope, '重试'),
+        backupStatus: c => require('./backup').automaticStatus(c.repo),
+        retryBackup: c => scheduleBackup(c, '重试'),
         saved(c, option, compare) {if (selectedOption(c) === option) requestWorkbenchPDF(c, option, compare, false);},
         preview: requestWorkbenchPDF,
         locate: async (c, option) => {
@@ -1360,7 +1368,7 @@ function createInlineReview(vscode, context, execute = run) {
         const status = await backend(c, ['status']);
         const available = feedbackRows(status).filter(row => row.note.id && row.note.version);
         if (!selected) {
-            const picks = await vscode.window.showQuickPick(available.filter(row => !target || row.id === target.id).map(row => ({label:`${row.id} · ${row.file} · ${row.note.held ? '暂留' : '待处理'}`, description:row.note.text, detail:`${row.note.version === row.version ? '当前内容' : '此前内容'} · ${row.note.display_context?.quote ?? row.note.quote}`, row})), {canPickMany:true, title:'选择要交接的具体批注', placeHolder:'仅交接明确选择的批注'});
+            const picks = await vscode.window.showQuickPick(available.filter(row => !target?.id || row.id === target.id).map(row => ({label:`${row.id} · ${row.file} · ${row.note.held ? '暂留' : '待处理'}`, description:row.note.text, detail:`${row.note.version === row.version ? '当前内容' : '此前内容'} · ${row.note.display_context?.quote ?? row.note.quote}`, row})), {canPickMany:true, title:'选择要交接的具体批注', placeHolder:'仅交接明确选择的批注'});
             if (!picks || !picks.length) return;
             selected = picks.map(pick => pick.row);
             session = status.session;

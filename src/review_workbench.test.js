@@ -37,6 +37,16 @@ test('question stage hides exception when question identity needs review', () =>
     row.readiness.reason='正文被拒绝';c.renderQuestionStage();assert.equal(exception.hidden,false);
 });
 
+test('page actions pass displayed project to handoff and backup retry', async () => {
+    let receive;const calls=[],c={repo:'/paper-a',owner:'state',id:'1',version:'v1'};
+    const data={id:'1',version:'v1',original:'Old',edit:{file:'main.tex',kind:'manuscript',versions:['v1'],requests:[],questions:[]},options:[{label:'A',after:'New'}]};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage(){}}})}};
+    const services={read:async()=>data,session:()=> 's',style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],handoff:async scope=>calls.push(['handoff',scope]),retryBackup:scope=>calls.push(['retry',scope]),backupStatus:scope=>{calls.push(['status',scope]);return {};}};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'handoff',instance:'page',id:'1',version:'v1'});await receive({type:'retryBackup',instance:'page',id:'1',version:'v1'});
+    assert.deepEqual(calls.find(x=>x[0]==='handoff')[1],{repo:c.repo,owner:c.owner});assert.deepEqual(calls.find(x=>x[0]==='retry')[1],c);assert.equal(calls.find(x=>x[0]==='status')[1].repo,c.repo);
+});
+
 test('adaptation picker starts empty and explains when no request needs adaptation', () => {
     const vm=require('node:vm'), fs=require('node:fs'), source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     const elements={notesScope:{value:'all'},notesStatus:{},notesDialog:{open:false,showModal(){this.open=true;}}};
