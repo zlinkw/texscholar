@@ -193,8 +193,36 @@ test('workbench reopens question stages with no pending candidates', async () =>
     f.closePanel();await f.ui.open();await f.receive({type:'phaseReady',instance:'reopened'});
     assert.equal(f.packets.findLast(m=>m.type==='phaseContent').questions[0].question.id,'Q2');
     f.allCards.a={...structuredClone(f.data),edit:{...structuredClone(f.edit),status:'pending',kind:'response',questions:[question]}};
-    await f.ui.refresh(scope);await f.receive({type:'phaseOpen',instance:'reopened',repo:f.root,owner:'reply.tex',session:'batch'});
+    await f.ui.refresh(scope);const row=f.packets.findLast(m=>m.type==='phaseContent').questions[0];
+    await f.receive({type:'phaseOpen',instance:'reopened',repo:f.root,owner:'reply.tex',session:'batch',questionKey:row.key,snapshot:row.snapshot});
     await f.receive({type:'ready',instance:'candidate'});assert.equal(f.packets.findLast(m=>m.type==='content').c.id,'a');
+});
+
+test('phase page opens only selected question and editor shortcut targets its source', async () => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    const q1={id:'Q1',file:'paper.tex',quote:'First'},q2={id:'Q2',file:'paper.tex',quote:'Second'},q3={id:'Q3',file:'paper.tex',quote:'Third'};
+    f.edit.status='accepted';f.edit.questions=[q1];
+    f.cardsTransform=p=>({...p,question_stages:[q1,q2,q3].map(q=>({question:q,phase:'回复审核中',readiness:{ready:true,blockers:[]}}))});
+    const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);await f.ui.open();await f.receive({type:'phaseReady',instance:'phase'});
+    const qkey=q=>JSON.stringify([q.id,q.file,q.quote]);
+    await f.receive({type:'phaseSelect',instance:'phase',...scope,session:'batch',questionKey:qkey(q2)});
+    for(const [id,q,kind] of [['a',q1,'response'],['b',q2,'response'],['2',q2,'manuscript']])f.allCards[id]={...structuredClone(f.data),edit:{...structuredClone(f.edit),status:'pending',kind,questions:[q]}};
+    await f.ui.refresh(scope);let rows=f.packets.findLast(m=>m.type==='phaseContent').questions;
+    let row=rows.find(r=>r.key===qkey(q3));await f.receive({type:'phaseOpen',instance:'phase',...scope,session:'batch',questionKey:row.key,snapshot:row.snapshot});
+    assert.equal(f.ui.workbench.active.id,undefined);assert.match(f.packets.findLast(m=>m.type==='phaseResult').message,/没有可审核/);
+    row=rows.find(r=>r.key===qkey(q2));await f.receive({type:'phaseOpen',instance:'phase',...scope,session:'batch',questionKey:row.key,snapshot:row.snapshot});
+    assert.equal(f.ui.workbench.active.id,'2');
+    f.allCards['2'].edit.status='accepted';await f.ui.workbench.showPhases(scope);await f.receive({type:'phaseReady',instance:'phase2'});await f.ui.refresh(scope);
+    rows=f.packets.findLast(m=>m.type==='phaseContent').questions;row=rows.find(r=>r.key===qkey(q2));
+    await f.receive({type:'phaseOpen',instance:'phase2',...scope,session:'batch',questionKey:row.key,snapshot:row.snapshot});assert.equal(f.ui.workbench.active.id,'b');
+
+    const g=hostFixture({questionStore:true});await g.ui.ready;g.edit.status='accepted';g.edit.questions=[q1];
+    g.cardsTransform=p=>({...p,question_stages:[{question:q1,phase:'可撰写回复',readiness:{ready:true,blockers:[]}}]});
+    await g.ui.refresh({repo:g.root,owner:'reply.tex'});await g.ui.open();await g.receive({type:'phaseReady',instance:'phase'});
+    g.allCards['2']={...structuredClone(g.data),options:[g.data.options[0]],edit:{...structuredClone(g.edit),status:'pending',questions:[q1]}};
+    await g.ui.refresh({repo:g.root,owner:'reply.tex'});g.editor.selection={start:g.value.indexOf('First'),end:g.value.indexOf('First'),isEmpty:true};
+    await g.handlers.get('localLatex.inlineAccept')();
+    assert(g.backendCalls.some(call=>call.args.includes('decide')&&call.args.includes('2')));assert(!g.notices.some(message=>message.includes('缺少明确 ID')));
 });
 
 test('assistant response command selects exact problem and routes blocked and update stages', async () => {

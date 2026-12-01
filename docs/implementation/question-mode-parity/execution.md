@@ -1,4 +1,8 @@
 # 问题审核能力对照执行记录
+AQ3（三批待总控统一审核，执行返修0）：问题阶段页按当前精确问题及版本打开活跃候选，正文优先；没有适用候选时留在该问题并说明。阶段页无候选身份时，编辑器快捷键按当前源位置选择，普通候选页仍优先当前可见卡。`AQ3-node2` 工作台两项及宿主三项定向exit 0，覆盖问题选择、无关联、正文优先、回复候选及可见卡原规则。原总控 `AQ-audit1` 入口红例与首败保留。
+
+`AQ3-ui2` 正常Development专属profile/pipe、私有未切桌面，实际鼠标拒绝旧回复、选择Q2并准备，本地夹具生成Q1的b与Q2的c，打开并接收c；a仍拒绝、b仍待审。`AQ3-ui4` 同条件以实际鼠标定位源中第二回复，键盘快捷接收c；两次host/observer/outer均exit 0，Default前中后HWND均2885966，宿主不在Default。ui2截图 `C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-58642d14e6ef4584a3dbf6dcab428d85.png`、`ui-14c03eeade134eb5869c4a7be7967d7c.png`，ui4截图 `ui-82739acc77a44d9b91df682eef583c1c.png`、`ui-9225aa2e6cbf4581a1fdf0b4e2e776b5.png` 均已实看；后两图位于同一截图目录。Codex附件、候选生成与自动备份为本地桩，不称实际外发或备份；保存后阶段变化另由AQ2-ui3覆盖。业务Python子进程正向核FakeHost、AQ隔离根和私有endpoint。`AQ3-ui1` 功能交互后Default前台发生变化，outer exit 1；`AQ3-ui3` 快捷键时焦点仍在查找框，c保持待审、observer/outer exit 1，ui4改为实际点击源码后通过。真实argv/cwd/env/stdout/stderr/退出及截图保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AQ3-*`，不改签失败；真实论文/state未改，不发行、不重载。
+
 AQ2（AQ3待完成，执行返修0）：问题阶段随已接收正文、已保存回复和精确审稿问题文件变化刷新；后端随阶段返回已读取源的比较基线，复用原保存/文件监听和比较，txt/md问题文件使用已有逐文件监听。已接收回复源不再匹配时提示待更新，问题原文不再匹配时提示关联待核对，不自动改关联或作者决定；无候选与已精简接收项同样参与。`AQ2-check4` 实际后端/MCP三项及宿主消息链两项exit 0，覆盖保存正文/回复、精简后正文、txt/md/tex问题、无关文件与跨项目；Python子进程核FakeHost、AQ根及非默认endpoint。
 
 `AQ2-ui3` 正常Development、专属profile/pipe及私有未切桌面，实际鼠标打开审稿意见文件、键盘修改并保存后返回问题页，阶段由可撰写回复变为正文待处理并显示关联问题待核对；host/observer/outer均exit 0，Default前中后HWND15991058一致且宿主不在Default。截图 `C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-6e11150bad804890bf18ac6f618c66fc.png`、`ui-4c5c1bd9ffd746f388d09565c3e4cd21.png` 已实看。`AQ2-ui1` 快速打开文件时未实际编辑，观察器等待阶段变化超时、exit1；ui2交互和隔离通过后补充了精确问题失配提示，最终ui3覆盖该显示。全部原argv/cwd/env/stdout/stderr/真实退出及隔离证明保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AQ2-*`，不触真稿、不重载、不发行。

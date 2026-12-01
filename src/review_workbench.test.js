@@ -729,7 +729,8 @@ test('workbench opens question stages without candidate identity', async () => {
     dispose();await view.showPhases({repo:'/fixture',owner:'state'});await receive({type:'phaseReady',instance:'reopened'});
     assert.equal(messages.findLast(m=>m.type==='phaseContent').selected,keys[1]);
     view.sync(new Map([['a',candidate]]),{repo:'/fixture',owner:'state'});
-    await receive({type:'phaseOpen',instance:'reopened',repo:'/fixture',owner:'state',session});
+    rows[1].entries=[{id:'a',version:'v1',kind:'response'}];
+    await receive({type:'phaseOpen',instance:'reopened',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
     assert.equal(view.active.id,'a');await receive({type:'ready',instance:'candidate'});
     assert.equal(messages.findLast(m=>m.type==='content').c.id,'a');
 });

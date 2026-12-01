@@ -144,7 +144,7 @@ function phaseHtml(nonce) {
     function draw(){const row=rows.find(r=>r.key===selected);if(!row)return;el('choice').value=selected;el('quote').textContent=row.question.quote;el('phase').textContent=row.question.id+' · '+(row.phase||'关联待核对')+(!row.readiness?.ready&&row.readiness?.reason?' · '+row.readiness.reason:'')+((row.readiness?.blockers||[]).length?' · 等待正文 '+row.readiness.blockers.join('、'):'')+(row.checked?' · 本轮已核对':row.recheck?' · 需再核对':'');el('prepare').hidden=!['可撰写回复','回复待更新'].includes(row.phase);el('prepare').textContent=row.phase==='回复待更新'?'准备更新回复':'准备撰写回复';el('exception').hidden=!!row.readiness?.ready||row.readiness?.reason==='关联问题待核对'||row.phase==='正文审核中';}
     el('choice').onchange=()=>{selected=el('choice').value;draw();send('phaseSelect',{questionKey:selected});};
     for(const [id,type] of [['prepare','phasePrepare'],['exception','phaseException'],['check','phaseCheck']])el(id).onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send(type,{questionKey:row.key,snapshot:row.snapshot});};
-    el('open').onclick=()=>send('phaseOpen');
+    el('open').onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send('phaseOpen',{questionKey:row.key,snapshot:row.snapshot});};
     window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;el('choice').replaceChildren();for(const row of rows){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file;el('choice').appendChild(o);}el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;else if(m.type==='phaseClosed'){for(const id of ['choice','prepare','exception','check','open'])el(id).disabled=true;el('status').textContent=m.message;}});
     api.postMessage({type:'phaseReady',instance});</script></body></html>`;
 }
@@ -766,7 +766,6 @@ function createWorkbench(vscode, context, services) {
         if (phaseOnly) {
             if (message.type==='phaseReady') {client=message.instance;ready=true;sendPhases();return;}
             if (!active || message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==services.session(active)) return;
-            if (message.type==='phaseOpen') {const next=lastRecords.values().next().value;if(next)await show(next.c);return;}
             const row=questionTable(active).find(item=>item.key===message.questionKey);
             if (!row) return;
             if (message.type==='phaseSelect') {
@@ -775,8 +774,14 @@ function createWorkbench(vscode, context, services) {
                 positions[JSON.stringify([active.repo,active.owner])]={session:message.session,key:row.key};
                 await context.workspaceState.update('reviewQuestionPosition',positions);return;
             }
-            if (!['phasePrepare','phaseException','phaseCheck'].includes(message.type)) return;
+            if (!['phaseOpen','phasePrepare','phaseException','phaseCheck'].includes(message.type)) return;
             if (row.snapshot!==message.snapshot) return post({type:'phaseResult',message:'问题已变化，请重新核对。'});
+            if (message.type==='phaseOpen') {
+                const items=filterItems(directory(active),{...navigationFilter,queue:'active'}).filter(item=>item.source_match!==false && row.entries.some(entry=>entry.id===item.id && entry.version===item.version));
+                const next=items.find(item=>item.kind==='manuscript') || (row.readiness?.ready!==false && items.find(item=>item.kind==='response'));
+                if (!next) return post({type:'phaseResult',message:'当前问题没有可审核的活跃候选，请核对阶段和筛选。'});
+                return show(lastRecords.get(next.id).c);
+            }
             if (message.type==='phaseCheck') {
                 const scope=JSON.stringify([active.repo,active.owner,message.session]),saved={...context.workspaceState.get('reviewQuestionChecks',{})};
                 saved[scope]={...saved[scope],[row.key]:row.snapshot};await context.workspaceState.update('reviewQuestionChecks',saved);sendPhases();return;

@@ -304,7 +304,7 @@ function createInlineReview(vscode, context, execute = run) {
     function contextFor(arg) {
         if (arg?.repo && arg.id) return arg;
         const editor = vscode.window.activeTextEditor;
-        if (!editor && workbench.active) return workbench.active;
+        if (!editor && workbench.active?.id) return workbench.active;
         if (!editor) throw new Error('请先选择论文审核编号。');
         const selected = sourceRecord(editor);
         if (!selected) throw new Error('请点击要审核的原文位置，或使用该处的“接收并替换正文”按钮。');
@@ -787,7 +787,7 @@ function createInlineReview(vscode, context, execute = run) {
         });
     }
     function decisionContext(arg) {
-        const c = arg === undefined ? (workbench.active || contextFor()) : arg;
+        const c = arg === undefined ? (workbench.active?.id ? workbench.active : contextFor()) : arg;
         if (!c || !['repo', 'owner', 'id', 'version'].every(k => typeof c[k] === 'string' && c[k])) throw new Error('接收目标缺少明确 ID/version；操作已停止，请重新打开审核项。');
         return {...c};
     }
