@@ -1,4 +1,8 @@
 # 问题审核能力对照执行记录
+AR发行准备：AR1–AR5总控最终审核通过，执行返修0；现任唯一执行角色 local/01a2332f-0d6d-7823-8659-241b256c7e84，旧执行角色已停写、释放租约并归档。发行预核0.9.86目标目录及本地、远端标签均不存在，远端master为02400a5e2ddd25c8c655ef102c206082d9b00220；Release API按预期404、实际exit 1，原记录在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR-delivery-preflight`。复用已审核功能及界面证据，按授权发行同包安装，不重载或重启。
+
+`AR-delivery-checks` 版本、MCP、运行资源及源码测试入口闭包核对通过，含审核PDF依赖 `document_roles.literal_includes`；隔离MCP两项及发行工具十三项实际exit 0。业务Python实际子进程验证FakeHost、AR专属根和私有endpoint，stdio registrations与CLI project限根；argv、cwd、环境、日志、退出与child-proof保留同目录。
+
 AR5（五批待总控统一审核，执行返修0）：精简后的已接收项用保存事实及原锚点校验后刷新PDF；错误版本或正文变化明确拒绝并保留旧PDF。关联按repo、owner、session、编号隔离，新批同编号不继承旧文档，旧PDF及手动打开保留。`AR5-check5` 实际latexmk验证精简后待审候选及错误版本/正文变化保护，检查点元数据为桩；`AR5-backup1` 真实隔离bare Git备份、精简及编译exit 0；`AR5-node5` 两项排队及批次隔离exit 0。清理为无操作桩，GitHub资格为本地桩。
 
 整链联验又发现共享回复Q1/Q2中仅Q2的旧正文被新正文替代时，原逻辑错误要求新正文同时关联Q1，误阻旧编号；现按该旧正文实际关联的问题判断继承，不猜无关联的前置。`AR5-shared1` 实际后端覆盖正文3接收、原回复a按现稿返修接收及两问题就绪exit 0，`AR5-mcp1` 两项受影响MCP消费者exit 0。`AR-ui22` 实际鼠标及本地确定返修夹具复现并完成此链，截图 `ui-426239c8dd714358ba465a1c25103ad1.png`、`ui-fc62f66c2e1d470c9571c9f981a2b6bd.png`、`ui-7dac9382dd614f9a8719ac95925974de.png` 已实看；用户自行发送AI未发生。
