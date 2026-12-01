@@ -889,6 +889,9 @@ class Review:
         self.record_option_migration(edit, new_version, carried)
         self.bind(edit, text, row['start'] + start, row['start'] + end)
         self.mark_original_stale(edit, before, version, item['before'])
+        previous_options = item.get('options', [{'label': 'A', 'after': item['after']}])
+        if before != item['before'] or [(o['label'], o['after']) for o in options] != [(o['label'], o['after']) for o in previous_options]:
+            self.stale({id_})
         self.retain_active_versions(edit)
         return {}, {'id': id_, 'version': new_version, 'previous_version': version, 'changed': True,
                     'before': before, 'options': options, 'source_revision': source_revision}
@@ -1749,6 +1752,8 @@ class Review:
         if kind == 'response':
             edit['response_basis'] = response_basis
             edit.pop('freshness', None)
+        elif rework:
+            edit.pop('freshness', None)
         if 'location_zh' in spec:
             if not isinstance(spec['location_zh'], str):
                 raise Conflict('location_zh must be a string')
@@ -2597,11 +2602,12 @@ class Review:
                 edit.get('superseded_by') in self.state['edits'] and
                 self.state['edits'][edit['superseded_by']]['status'] == 'accepted' and
                 question in self.state['edits'][edit['superseded_by']].get('questions', []))]
+            active_responses = [(id_, edit) for id_, edit in responses if edit['status'] != 'rejected'] or responses
             readiness = self.response_readiness([question])
             needs_review = any(edit.get('freshness') == 'needs-recheck' or
                                'response_basis' not in edit or
                                not self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['ready']
-                               for _, edit in responses)
+                               for _, edit in active_responses)
             if any(edit['status'] in PENDING for _, edit in manuscript):
                 phase = '正文审核中'
             elif not readiness['ready']:

@@ -15,6 +15,27 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_rejected_reply_does_not_obscure_new_accepted_response(self):
+        (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
+        q={'id':'Q','file':'review.tex','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        blocks={}
+        for name,needle in [('main.tex','The model is strong and fast.'),('reply.tex','Thank you.')]:
+            r=review();text=r.read(name);start=text.index(needle);end=text.index('\n',start)+1
+            changed,block=r.prepare_block({'file':name,'kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw));blocks[name]=block['block_id']
+        r=review();changed,first=r.propose({'file':'main.tex','kind':'manuscript','block_id':blocks['main.tex'],'before':'The model is strong and fast.','after':'First accepted.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([first['id']],[],{first['id']:r.state['edits'][first['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+        r=review();changed,old=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you.','after':'Old response.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([],[old['id']],{old['id']:r.state['edits'][old['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+        r=review();changed,later=r.propose({'file':'main.tex','kind':'manuscript','block_id':blocks['main.tex'],'before':'First accepted.','after':'Later accepted.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([later['id']],[],{later['id']:r.state['edits'][later['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+        r=review();changed,new=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you.','after':'New response.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();changed,_=r.decide([new['id']],[],{new['id']:r.state['edits'][new['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+        r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束');self.assertEqual(r.state['edits'][old['id']]['status'],'rejected');self.assertEqual(r.state['edits'][new['id']]['status'],'accepted')
+        context=self.server().call('read_context',{'project':str(self.root),'state':'.codex-review/state.json','ids':[old['id'],new['id']]})['context']
+        self.assertEqual(context['items'][old['id']]['status'],'rejected');self.assertEqual(context['items'][new['id']]['status'],'accepted')
+
     def test_implicit_single_acceptance_survives_both_checkpoint_paths(self):
         from review_checkpoint import compact, compact_automatic
         (self.root/'review.tex').write_text('Question one.\nQuestion two.\n',encoding='utf-8')

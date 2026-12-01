@@ -544,6 +544,38 @@ test('accepted question facts survive a real saved backup and compact', async ()
     await run(PYTHON,['-B','-X','utf8','-c',check,f.root,GIT],f.root);
 });
 
+test('dependency rework survives actual accepted backup and compaction', async () => {
+    const f=await fixture('dependency-rework-backup');
+    fs.writeFileSync(path.join(f.root,'main.tex'),'Alpha strong model.\n\nBeta.\n\nGamma.\n','utf8');
+    await f.git(['add','main.tex']);await f.git(['commit','-m','dependency fixture']);await f.git(['push','origin','master']);
+    const setup=[
+        'import sys', 'from pathlib import Path', 'from source_review import Review,digest', 'root=Path(sys.argv[1]);git=sys.argv[2]',
+        'def current(init=False): return Review(root,".codex-review/state.json",git,initialize=init)',
+        'def apply(method,*args,init=False):',
+        ' r=current(init); changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result',
+        'apply("begin","round-1",["main.tex"],init=True)',
+        'ids=[]',
+        'for old in ("Alpha strong model.","Beta.","Gamma."):',
+        ' r=current();text=r.read("main.tex");start=text.index(old);end=text.index("\\n",start)+1',
+        ' block=apply("prepare_block",{"file":"main.tex","kind":"paragraph","start":start,"end":end,"source_revision":r.source_digest(text)})',
+        ' item=apply("propose",{"file":"main.tex","kind":"manuscript","block_id":block["block_id"],"before":old,"after":old+" revised","deps":ids[-1:]});ids.append(item["id"])',
+        'p=root/"main.tex";p.write_text(p.read_text(encoding="utf-8").replace("Alpha strong","Alpha robust"),encoding="utf-8",newline="")',
+        'r=current();apply("sync_block",ids[0],r.state["edits"][ids[0]]["versions"][-1],r.source_digest(r.read("main.tex")))',
+        'assert all(current().state["edits"][i].get("freshness")=="needs-recheck" for i in ids[1:])',
+        'apply("propose",{"after":"Beta adapted."},ids[1]);apply("propose",{"after":"Gamma adapted."},ids[2])',
+        'assert all("freshness" not in current().state["edits"][i] for i in ids[1:])',
+        'for id_ in ids:',
+        ' r=current();apply("decide",[id_],[],{id_:r.state["edits"][id_]["versions"][-1]},"A")',
+    ].join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',setup,f.root,GIT],f.root);
+    const execute=(exe,args,cwd,input)=>f.execute(exe,exe===PYTHON?['-B',...args]:args,cwd,input);
+    const result=await automaticBackup(f.root,'.codex-review/state.json',{git:GIT,gh:'fixture-gh',python:PYTHON},()=>{},execute);
+    assert.deepEqual(result.compacted_ids,['1','2','3']);
+    const state=JSON.parse(fs.readFileSync(path.join(f.root,'.codex-review/state.json'),'utf8'));
+    for(const id of ['1','2','3']) {assert.equal(state.edits[id].status,'accepted');assert.deepEqual(state.edits[id].versions,[]);assert(state.edits[id].accepted_fact);}
+    assert.equal((await f.git(['rev-parse','HEAD'])).trim(),(await f.git(['rev-parse','origin/master'])).trim());
+});
+
 test('automatic compact waits for verified backup and preserves held and shared candidates', async () => {
     const f=await fixture('automatic-compact');
     fs.writeFileSync(path.join(f.root,'main.tex'),'Alpha. Beta. Gamma. Delta.\n','utf8');

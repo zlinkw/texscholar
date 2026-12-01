@@ -13,6 +13,36 @@ ROOT = Path(os.environ['SOURCE_REVIEW_FIXTURES']); ROOT.mkdir(parents=True, exis
 
 
 class NativeReview(unittest.TestCase):
+    def test_dependency_sync_rework_and_repeated_change(self):
+        path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8').replace('\\end{document}','Independent paragraph.\n\\end{document}'),encoding='utf-8')
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        ids=[]
+        for original,after,deps in [('The model is strong and fast.','The model is reliable.',[]),
+                                    ('Unchanged context after.','Dependent B.',[0]),
+                                    ('Unchanged context before.','Dependent C.',[1]),
+                                    ('Independent paragraph.','Independent revised.',[])]:
+            r=review();text=r.read('main.tex');start=text.index(original);end=text.index('\n',start)+1
+            changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+            r=review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':original,'after':after,'deps':[ids[i] for i in deps]});r.persist(changed,digest(r.raw));ids.append(item['id'])
+        a,b,c,d=ids
+        path.write_text(path.read_text(encoding='utf-8').replace('The model is strong','A model is strong'),encoding='utf-8')
+        r=review();changed,result=r.sync_block(a,r.state['edits'][a]['versions'][-1],r.source_digest(r.read('main.tex')));r.persist(changed,digest(r.raw));self.assertTrue(result['changed'])
+        self.assertEqual([review().state['edits'][i].get('freshness') for i in (b,c)],['needs-recheck','needs-recheck'])
+        self.assertNotIn('freshness',review().state['edits'][d])
+        r=review();changed,_=r.propose({'after':'Dependent B adapted.'},b);r.persist(changed,digest(r.raw))
+        self.assertNotIn('freshness',review().state['edits'][b]);self.assertEqual(review().state['edits'][c]['freshness'],'needs-recheck')
+        path.write_text(path.read_text(encoding='utf-8').replace('A model is strong','Our model is strong'),encoding='utf-8')
+        r=review();changed,result=r.sync_saved({'main.tex':r.source_digest(r.read('main.tex'))});r.persist(changed,digest(r.raw));self.assertTrue(result['changed'])
+        self.assertEqual([review().state['edits'][i].get('freshness') for i in (b,c)],['needs-recheck','needs-recheck'])
+        self.assertNotIn('freshness',review().state['edits'][d])
+        for id_,after in [(b,'Dependent B readapted.'),(c,'Dependent C adapted.')]:
+            r=review();changed,_=r.propose({'after':after},id_);r.persist(changed,digest(r.raw))
+        self.assertTrue(all('freshness' not in review().state['edits'][i] for i in (b,c)))
+        path.write_text('% unrelated prefix\n'+path.read_text(encoding='utf-8'),encoding='utf-8')
+        r=review();changed,result=r.sync_block(a,r.state['edits'][a]['versions'][-1],r.source_digest(r.read('main.tex')));r.persist(changed,digest(r.raw))
+        self.assertFalse(result['changed']);self.assertTrue(all('freshness' not in review().state['edits'][i] for i in (b,c)))
+
     def test_manage_feedback_exact_batch_and_protect_begin(self):
         from unittest.mock import patch
         ids = [self.proposal(), self.apply('propose', {'file':'reply.tex', 'kind':'response',
