@@ -1,4 +1,5 @@
 # 问题审核能力对照执行记录
+AN4发行预核：0.9.82本地及远端tag不存在、dist目标不存在、远端master为deabaf3619d1e8e67546122962225d51cb493cba；正式Release API按预期返回HTTP 404、真实exit 1。`AN-delivery-checks` 版本/MCP和运行资源、源码测试入口闭包核对exit 0，隔离MCP两项和发行工具13项均exit 0；业务Python实际子进程核FakeHost、AN专属根与私有endpoint，stdio registrations和CLI project限定该根。参数、环境、stdout/stderr、退出及child-proof保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AN-delivery-*`。复用AN及两次返修已审有效功能和UI，不重复性能、全功能或包后烟。
 AN返修2（待总控复审）：AI助手选择已完成且未变化的问题时，复核状态版本后明确提示本轮审核已结束、无需准备回复，不误报状态变化或生成附件。总控原实际hostFixture红例 `controller-an-completed-question.cjs` 现exit 0；`AN-R2-node` 实际命令定向测试exit 0，保留正文未就绪、回复更新和未保存缓冲保护。总控首败的完整工具输出在总控聊天，未伪称磁盘原stderr；本次argv/cwd/环境/stdout/stderr/exit在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AN-R2-node`。复用AN-R1有效UI及原功能验证，不重跑界面、MCP整组或性能；未触真实论文状态、不发行或重启。
 AN返修1（待总控复审）：单方案实际无显式option接收时，精简保留真实版本、正文与空方案字段，不猜多方案；`AN-R1-check2` 两项实际MCP定向exit 0，覆盖单方案自动及作者主动精简、read_context和后续回复生成，检查点Git为隔离桩。同版本刷新将回复就绪传给客户端并即时重算按钮，保留草稿；AI助手实际选择精确问题并按阶段共用回复准备入口，未就绪先准备正文返修，已有回复按当前阶段处理，相关源未保存时阻止交接。`AN-R1-node4` 三项宿主、真实客户端消息与按钮函数消费及任务选择定向exit 0。
 
