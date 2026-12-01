@@ -330,6 +330,74 @@ class ReviewPDF(unittest.TestCase):
     apply = NativeReview.apply
     proposal = NativeReview.proposal
 
+    def test_preview_keeps_slots_separate_from_neighboring_replacements(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        main = self.root / 'main.tex'
+        source = ('\\documentclass{article}\n\\begin{document}\n\\begin{quote}\n'
+                  '\\textbf{First sentence stays.}\nSecond sentence stays.\nThird sentence stays.\n'
+                  '\\end{quote}\n\\end{document}\n')
+        main.write_text(source, encoding='utf-8')
+        NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        blocks = {}
+        # Register slots first so the independent blocks do not nest.
+        for name, kind, needle in [('right', 'slot', 'Third sentence stays.'),
+                                   ('left', 'slot', 'Second sentence stays.'),
+                                   ('second', 'paragraph', 'Second sentence stays.'),
+                                   ('first', 'paragraph', '\\textbf{First sentence stays.}')]:
+            r = review(); text = r.read('main.tex'); start = text.index(needle)
+            end = start if kind == 'slot' else text.index('\n', start) + 1
+            updated, block = r.prepare_block({'file':'main.tex', 'kind':kind, 'start':start, 'end':end,
+                                              'source_revision':r.source_digest(text)})
+            r.persist(updated, digest(r.raw)); blocks[name] = block['block_id']
+        ids = {}
+        for name, before, after in [('second','Second sentence stays.','Second sentence changes.'),
+                                    ('right','','Right addition.\n'),
+                                    ('first','First sentence stays.','First sentence changes.'),
+                                    ('left','','Left addition.\n')]:
+            r = review()
+            options = [{'label':label, 'after':after.replace('changes', 'changes '+label).replace('addition', 'addition '+label),
+                        'reason':label} for label in 'ABC']
+            updated, item = r.propose({'file':'main.tex', 'kind':'manuscript', 'block_id':blocks[name],
+                                       'before':before, 'options':options})
+            r.persist(updated, digest(r.raw)); ids[name] = item['id']
+        r = review(); selected = ids['left']; version = r.state['edits'][selected]['versions'][-1]
+        original = (main.read_bytes(), r.raw)
+        with patch('review_pdf.prune_build_cache', return_value=[]):
+            result = preview(self.root, '.codex-review/state.json', main, selected, version, 'missing-git',
+                             str(BIN / ('latexdiff'+EXE)), str(BIN / ('latexmk'+EXE)), compare_id=selected)
+        derived = (Path(result['output'])/'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
+        self.assertEqual(set(result['shown_ids']), set(ids.values()))
+        for name, id_ in ids.items():
+            self.assertEqual(derived.count('% TEXSCHOLAR-SYNC-BEGIN '+id_), 1)
+            segment = derived.split('% TEXSCHOLAR-SYNC-BEGIN '+id_, 1)[1].split('% TEXSCHOLAR-SYNC-END '+id_, 1)[0]
+            self.assertEqual('Addition only; no corresponding original text.' in segment, name in ('left', 'right'))
+        segment = derived.split('% TEXSCHOLAR-SYNC-BEGIN '+selected, 1)[1].split('% TEXSCHOLAR-SYNC-END '+selected, 1)[0]
+        self.assertEqual([segment.count('% TEXSCHOLAR-OPTION '+label) for label in 'ABC'], [1,1,1])
+        self.assertEqual(derived.count('Third sentence stays.'), 1)
+        self.assertEqual((main.read_bytes(), review().raw), original)
+        for path in (Path(result['pdf']), Path(result['navigation']), Path(result['pdf']).with_suffix('.synctex.gz')):
+            self.assertTrue(path.is_file())
+        protected = [Path(result['pdf']), Path(result['navigation']), Path(result['pdf']).with_suffix('.synctex.gz')]
+        saved = {path:path.read_bytes() for path in protected}
+        point = r.locate_edit(r.read('main.tex'), r.state['edits'][ids['left']])[0]
+        real_locate, real_row = Review.locate_edit, Review.block_row
+        def colliding_locate(review, text, edit, *args):
+            if edit.get('block_id') == blocks['right']:
+                return point, point
+            return real_locate(review, text, edit, *args)
+        def colliding_row(review, text, file, block_id):
+            if block_id == blocks['right']:
+                return {'kind':'slot', 'start':point, 'end':point}
+            return real_row(review, text, file, block_id)
+        with patch.object(Review, 'locate_edit', colliding_locate), patch.object(Review, 'block_row', colliding_row), \
+                patch('review_pdf.prune_build_cache', return_value=[]):
+            with self.assertRaisesRegex(ValueError, '实际修改范围重叠'):
+                preview(self.root, '.codex-review/state.json', main, selected, version, 'missing-git',
+                        str(BIN / ('latexdiff'+EXE)), str(BIN / ('latexmk'+EXE)), compare_id=selected)
+        self.assertEqual({path:path.read_bytes() for path in protected}, saved)
+
     def test_empty_slot_preview_keeps_adjacent_environments_and_options(self):
         from unittest.mock import patch
         from source_review import Review, digest

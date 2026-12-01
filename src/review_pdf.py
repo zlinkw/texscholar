@@ -1051,6 +1051,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                                  if not other['deferred'] and other['live_start'] < edit['live_start'])
             edit['end'] = edit['start'] + len(edit['item']['before'])
         blocks = []
+        spans = []
         slot_boundaries = None
         preamble_code = visible_tex(preamble)
         for edit in sorted(edits, key=lambda e: e['start']):
@@ -1083,8 +1084,57 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 a = b = edit['start']
             else:
                 a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers)
-            if blocks and a < blocks[-1]['end'] and (slot or blocks[-1]['slot']):
-                raise ValueError('空插入槽与另一审核项的比较范围重叠；已保留原 PDF，请核对范围。')
+            spans.append({'start': a, 'end': b, 'edit': edit, 'slot': slot})
+        slots = [span['start'] for span in spans if span['slot']]
+        if len(slots) != len(set(slots)):
+            raise ValueError('空插入槽与另一审核项的实际修改范围重叠；已保留原 PDF，请核对范围。')
+        stack, container_ranges, cursor = [], [], 0
+        while slots and cursor < len(original):
+            if stack and stack[-1][0] in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
+                closing = r'\end{' + stack[-1][0] + '}'
+                at = original.find(closing, cursor)
+                if at < 0:
+                    break
+                stack.pop(); cursor = at + len(closing)
+            elif original[cursor] == '%':
+                at = original.find('\n', cursor)
+                cursor = len(original) if at < 0 else at + 1
+            elif original[cursor] == '\\':
+                match = re.match(r'\\(begin|end)\{([^{}]+)\}', original[cursor:])
+                if not match:
+                    _, cursor = _command(original, cursor)
+                else:
+                    end = cursor + match.end()
+                    if match[1] == 'begin':
+                        stack.append((match[2], cursor, end))
+                    elif stack and stack[-1][0] == match[2]:
+                        name, opening, inside = stack.pop()
+                        if name in containers:
+                            container_ranges.append((opening, inside, cursor, end))
+                    cursor = end
+            else:
+                cursor += 1
+        for span in spans:
+            if span['slot']:
+                continue
+            edit = span['edit']
+            if any(edit['start'] < point < edit['end'] or
+                   (edit['start'] == edit['end'] == point) for point in slots):
+                raise ValueError('空插入槽与另一审核项的实际修改范围重叠；已保留原 PDF，请核对范围。')
+            # Context may extend across an independent slot. Split at the safe
+            # insertion boundary instead of treating context as an edit range.
+            old_start, old_end = span['start'], span['end']
+            span['start'] = max([span['start']] + [p for p in slots if p <= edit['start']])
+            span['end'] = min([span['end']] + [p for p in slots if p >= edit['end']])
+            for opening, inside, closing, end in container_ranges:
+                if inside <= edit['start'] <= edit['end'] <= closing and any(
+                        inside <= p <= closing and old_start <= p <= old_end for p in slots):
+                    if span['start'] <= opening:
+                        span['start'] = inside
+                    if span['end'] >= end:
+                        span['end'] = closing
+        for span in sorted(spans, key=lambda s: (s['start'], not s['slot'])):
+            a, b, slot, edit = span['start'], span['end'], span['slot'], span['edit']
             if blocks and a <= blocks[-1]['end'] and not (slot or blocks[-1]['slot']):
                 blocks[-1]['end'] = max(blocks[-1]['end'], b); blocks[-1]['edits'].append(edit)
             else:
