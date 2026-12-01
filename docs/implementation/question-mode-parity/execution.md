@@ -1,4 +1,6 @@
 # 问题审核能力对照执行记录
+AQ1（AQ2/AQ3待完成，执行返修0）：唯一执行角色 local/01a22f9c-226b-7691-9b11-803ad714e3c8，独占产品/测试/UI/隔离配置/execution/Git租约。问题阶段按未拒绝的有效回复判断；仅有拒绝历史且正文已就绪时恢复“可撰写回复”，旧拒绝身份、内容和决定保留，已有有效回复及陈旧回复仍沿原规则。`AQ1-check1` 两项实际后端/MCP测试exit 0，覆盖共享两问题正文接收→回复拒绝→重新准备阶段、read_context保留拒绝、后续新回复接收、有效回复后又拒绝新候选、正文后变的待更新；对应目录及助手/阶段页复用原阶段消费，不新增台账或自动生成。业务Python子进程核FakeHost、AQ根及私有endpoint；argv/cwd/env/stdout/stderr/真实退出与child-proof在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AQ1-check1`。总控 `AQ-audit1` 实际首败原样保留，不触真稿或发行。
+
 
 总控AP交付核对结案：实核本地/远端附注tag对象69ee55e7232cfe5430ad2924931ff76c3210ab1b、源码目标109589fa9a423004b6ea91a666463a1bf53d3cc7及SOURCE-COMMIT/双包SHA；controller-ap-release-meta.py实际读取正式Release API确认非草稿/非预发行、恰三附件digest逐一等于同一本地文件SHA，实际manifest及extensions.json登记local-research.latex-writing-tools 0.9.84/source=vsix/pinned，exit0。原API/argv/cwd/退出及结果见D:/latex-writing-checks/review-pdf-insertion-20261201/controller-ap-release*与controller-ap-tag-meta.json，必要发行检查/唯一构建/同包安装实际exit0和Node DEP0169警告保留AP-delivery-*。AP执行返修0，三批及原真实首败均保留；总控已审最终diff和必要消费者，复用有效后端/MCP/隔离bare备份精简及正常Development真实交互，不重复功能/UI/性能或包后冒烟。结案脚本首次按LF匹配CRLF索引段落失败，已保留原输出并按实际换行修正，仅部分计划文档已写，无产品或真稿写入。真实论文/state/候选批注决定依赖及用户窗口未改，不重载或重启，活动宿主加载未知；全部租约交回、无在途，plan/index/execution集中提交同步结案。
 

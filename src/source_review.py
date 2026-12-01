@@ -2616,7 +2616,7 @@ class Review:
                 edit.get('superseded_by') in self.state['edits'] and
                 self.state['edits'][edit['superseded_by']]['status'] == 'accepted' and
                 question in self.state['edits'][edit['superseded_by']].get('questions', []))]
-            active_responses = [(id_, edit) for id_, edit in responses if edit['status'] != 'rejected'] or responses
+            active_responses = [(id_, edit) for id_, edit in responses if edit['status'] != 'rejected']
             readiness = self.response_readiness([question])
             needs_review = any(edit.get('freshness') == 'needs-recheck' or
                                'response_basis' not in edit or
@@ -2628,9 +2628,9 @@ class Review:
                 phase = '正文待处理'
             elif any(edit['status'] in PENDING for _, edit in responses):
                 phase = '回复审核中'
-            elif responses and needs_review:
+            elif active_responses and needs_review:
                 phase = '回复待更新'
-            elif responses:
+            elif active_responses:
                 phase = '本轮审核结束'
             else:
                 phase = '可撰写回复'
