@@ -2,6 +2,8 @@
 
 ## AJ阶段：不完整翻译可读与当前项顶部决定入口
 
+AI+AJ已统一完成，返修均0；[0.9.79正式发行](https://github.com/zlinkw/texscholar/releases/tag/v0.9.79)并安装同一VSIX。唯一构建源码3dad8f5bb807ede80c74e0c375484d4451776ac3，附注tag对象be2237674fa2f29e5f5b5a9106d87841624b0e33指向该提交且注释双包SHA一致；总控controller-aj-release-meta.py实际核正式API三附件digest与本地SHA、实际manifest和source=vsix/pinned登记0.9.79，exit0。唯一构建/安装、发行MCP两项和工具13项exit0，原首败及Node DEP0169警告保留。复用既有AI/AJ及总控组合证据，不重构建或重跑功能/UI/性能/包后冒烟。真实论文/state/候选/批注/决定/依赖未改，未刷新真实PDF；隔离快照外部aux缺失有??、真稿后续变化的限制保持。未重载或重启，活动宿主加载未知；三docs集中提交同步结案，无在途或待用户决定。
+
 AI+AJ最终审核通过，冻结2a59d58b37219536ace11ce3c45ea1c50792f4d7，HEAD==origin/master且clean，AI/AJ返修0。总控审AJ九文件diff、单条/批量翻译归属及warning→只读展示/禁止批注/重试链、固定顶栏当前项accept A/reject复用与原guard，旧自定义配置未改；复用AJ-check4翻译12项与AJ-node2受影响18项exit0。核AJ-ui2/3真实鼠标/结果/隔离子进程与桌面记录，实看ui-c885b7f3dfb9477882e3c50e2e481017.png已有译文+警告及顶部按钮、ui-41be345411c44ee4ad88ec376dd87570.png问题模式顶栏2/关联卡3，实际接收2而未误操作3。UI后末次纯翻译文本/归属修正由最终翻译测试覆盖，未声称真实翻译服务已调用。总控独占controller-combined-context通过实际preview补宏参数内句中空插入与独立插入同场生成：latexmk exit0、前者有句子上下文不标Addition only、后者独立新增，源码/state不变。首次夹具在begin前取锚点被精确定位拒绝exit1，改读begin后的实际body后exit0，无产品修改；runner覆盖原同名日志后，首次实际工具结果及原因另存first-failure-tool-result.json（非冒充原stderr），原聊天保留完整工具输出。下一步AJ4一次发行安装，不重跑有效功能/UI/性能或包后冒烟；AI快照外部aux缺失及真稿后续变化限制保持。
 
 用户2026-12-01新增并确认范围：不完整翻译也显示已有翻译；顶部增加“接收推荐项”和“拒绝所有项”，仅当前审核项接收推荐方案A或拒绝该项全部候选，不涉及其它编号、当前问题全部项或全批次。随后明确“剩余的也做了，一起验收”，因此AJ完整实现后与AI统一最终验收并一次发行安装，暂不重载或重启。AI功能冻结d58e08bd738b0f236f568bea9cfa0f33f023a4f5已推送fetch一致clean，AI返修0；AJ返修0，无待用户选择。现任唯一Terra local/01a22f9c-226b-7691-9b11-803ad714e3c8 已按caveman实核接替，旧执行角色结束归档；总控仍local/01a212c7-d736-7503-ab7a-9717a426fefb。
@@ -9,11 +11,13 @@ AI+AJ最终审核通过，冻结2a59d58b37219536ace11ce3c45ea1c50792f4d7，HEAD=
 - [x] AJ1 一个完整功能批：保留翻译服务实际返回的可用内容，不因公式/引用保护标识不完整、错位或部分分段异常只剩错误；明确“翻译不完整”及具体问题并可重试。能精确归属的内容展示到对应原文/方案/审稿问题，不把无法归属的片段冒认为另一项；无法恢复的公式/引用有清楚缺失标记，不猜补，不把机器占位符当有效内容。保留完整成功译文路径、来源/版本/provider及草稿失效保护；译文仅辅助展示，不改真实源文、候选、批注、决定或依赖，不引入无意义二次服务调用。纯服务失败没有返回内容时仍明确报错。
 - [x] AJ2 两审核模式顶部首屏直接可见“接收推荐项”“拒绝所有项”，作用对象为当前精确审核项，提示作用范围。复用既有accept A/reject路径、版本/批次/owner/CAS/宿主事务及脏稿/忙碌/已决定保护，不能新建跨项批量决定或误用其他问题卡/预览选项；推荐缺失明确提示或禁用。现有卡片按钮与工具栏自定义偏好保留，旧工具栏配置不能因新增按钮失效。必要消费者、README与打包入口闭包一次补齐。
 - [x] AJ3 Terra定向验证翻译完整/部分/保护标识丢失或错位/空响应/分段归属、切版及草稿失效；客户端实际显示已有中文和警告。顶部当前项A接收与整项拒绝准确，其他项/批注/依赖不变，旧版本/批次/脏稿/事务拒绝边界继续。正常Development专属profile/pipe、私有未切桌面真实鼠标验证两模式长内容首屏按钮可见可点、精确当前项成功/拒绝/保护、未完成译文及警告同时可见，截图逐张实看并记录host/observer/outer真实退出、Default和前中后前台未变。翻译用已披露隔离本地响应，不实网AI。AI有效24项、最终check3两项、green8六项编译及render2复用，不重跑；如新修改影响AI调用链才按影响补验。
-- [ ] AJ4 AI+AJ最终冻结交包，总控审实际diff/必要消费者和未覆盖组合后明确统一通过，原Terra再必要发行检查、一次构建正式Release与同包安装，预计0.9.79但实际预核。总控仅核交付meta并三docs集中结案；无包后冒烟、自动重载或重启，不声称用户窗口已加载新版或真项目PDF已更新。
+- [x] AJ4 AI+AJ最终冻结交包，总控审实际diff/必要消费者和未覆盖组合后明确统一通过，原Terra再必要发行检查、一次构建正式Release与同包安装，预计0.9.79但实际预核。总控仅核交付meta并三docs集中结案；无包后冒烟、自动重载或重启，不声称用户窗口已加载新版或真项目PDF已更新。
 
 证据D:/latex-writing-checks/review-pdf-insertion-20261201/AJ-*；总控支持plan/index随成功AJ功能批提交，Terra维护execution。产品/测试/UI/隔离配置/execution/Git租约完整交Terra，所有业务Python实际child正向FakeHost/AJ专属根/非默认endpoint。真实D:/Overleaf/TMI-DA-Marked-up Copy及P/个人资料/源/state/候选/批注/三稿/决定/依赖/stage/全局宿主登记只读；不真稿MCP、实网AI、默认pipe、用户窗口或全局技能/config/TeX，不删除任何文件对象截图、不清缓存、不新增性能/改超时退役。普通Windows/pwsh7/UTF8/Python -B -X utf8/Git精确stage普通commit/push master:master/fetch；远端前移或权限Hook拒绝停止相关操作，不reset/rebase/merge/force/改remote。先AJ1–AJ3完整冻结交总控，不提前发行。
 
 ## AI阶段：审核PDF空插入比较范围与TeX结构
+
+AI功能与AJ共同最终验收、发行安装及交付meta均已完成，见顶部0.9.79结案；不重跑此前有效编译及PDF检查。
 
 AI1–AI2产品审阅已完成，冻结d58e08bd，返修0，最终验收并入AJ后统一结论。总控审5文件实际diff、完整源safe_boundaries/环境验证→独立slot→原review_units→包装链、AI-check2原始24项及最终check3两项exit0、green8真实preview/latexmk exit0与六项shown_ids、进程内FakeHost/根/私有endpoint证明，并抽看render2第22页确认新内容与后续问题独立。句中仍走原上下文；不完整分组明确拒绝而不包错结构。现场只读快照后用户已继续修改，隔离缺外部aux有??；不称真实PDF更新或科学引用验证通过，不重复有效测试或全页检查。原失败记录保留。
 
@@ -23,7 +27,7 @@ AI1–AI2产品审阅已完成，冻结d58e08bd，返修0，最终验收并入AJ
 
 - [x] AI1 Terra在隔离夹具通过实际生成调用链复现：独立零长插入吞入相邻问题、片段从闭合花括号起导致深度错误；以现场只读副本复现六项失败，保留原日志和真实退出。检查paragraph_span、sentences/_unit_spans、review_units及最终包装，区分供分析的上下文与实际修改/显示范围；独立插入只显示新增内容，句中插入保留必要句子上下文，完整格式环境/宏参数及分组边界不能被对照包装切断。复用既有解析，不简单全空插入强制独立段落，不靠扩大至相邻审稿问题或候选合并绕过；结构确实无法安全呈现时明确错误且保留旧PDF，不静默失去变更。
 - [x] AI2 Terra补实际preview/生成回归：空槽、句中插入、相邻审稿问题、格式环境、宏参数、多个独立候选以及A/B/C/注释/换行等受影响边界；分别核旧文/新增范围和TeX成对结构。用现场aq/ar/hd/he/hf/hg原候选在隔离副本真实latexmk成功退出、PDF包含六项正确范围且无邻项吞入，必要页面渲染实看；只读源/state/候选依赖前后保持。故意编译失败时已有输出PDF及导航保持；所有失败、argv/cwd/env/stdout/stderr/真实exit保留。每实际Python业务child正向断言FakeHost/专属隔离根/非默认endpoint，真实只读导入也限定根，不连接真稿MCP或host。定向本轮受影响测试，不重复无关功能/性能/清理；无界面布局变化不机械启动VSCode。总控冻租约后审核diff及原证据，只补未覆盖具体缺口。
-- [ ] AI3 最终审核明确通过后沿原流程由原Terra必要发行检查、一次构建、正式Release及同一VSIX安装；版本实际预核不冲突（预计0.9.79），总控独立交付meta与三docs集中结案。不包后冒烟，不重载或重启，不把隔离PDF生成当真项目已更新。
+- [x] AI3 最终审核明确通过后沿原流程由原Terra必要发行检查、一次构建、正式Release及同一VSIX安装；版本实际预核不冲突（预计0.9.79），总控独立交付meta与三docs集中结案。不包后冒烟，不重载或重启，不把隔离PDF生成当真项目已更新。
 
 证据根D:/latex-writing-checks/review-pdf-insertion-20261201，AI-*目录记录。普通pwsh7/显式UTF8/Python -B -X utf8/Git精确stage/commit/push master:master/fetch；远端前移或权限Hook拒绝停止相关操作，不reset/rebase/merge/force/改remote。完整AI1–AI2冻结交总控审核后另派AI3，无待用户选择；根因与实现未知先隔离验证，不以用户复现信息替代实际成功编译。
 

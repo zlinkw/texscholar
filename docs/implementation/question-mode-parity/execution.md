@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+总控AI+AJ交付结案：独立核本地/远端附注tag对象be2237674fa2f29e5f5b5a9106d87841624b0e33、源码目标3dad8f5bb807ede80c74e0c375484d4451776ac3与注释双包SHA；controller-aj-release-meta.py读取正式Release API，恰三附件digest逐一等于本地SHA，实际manifest及extensions.json登记local-research.latex-writing-tools 0.9.79、source=vsix、pinned，exit0。真实API/argv/cwd/退出/结果在D:/latex-writing-checks/review-pdf-insertion-20261201/controller-aj-release*，原发行安装证据AJ-delivery-*与Node DEP0169警告保留。统一最终审核及总控宏参数句中插入+独立插入实际preview补验见plan，首轮夹具锚点拒绝与日志覆盖事实如实保留；AI/AJ返修均0，不重复已有测试/UI/编译/安装或包后烟。plan/index/execution集中结案，真实论文/state/候选/批注/决定/依赖与用户窗口未改，不自动重载或重启，活动宿主加载未知；隔离快照缺外部aux的??及真稿后续变化限制保持，不称真实PDF已更新，无在途。
+
+AJ4 发行安装：0.9.79 唯一构建源码 `3dad8f5bb807ede80c74e0c375484d4451776ac3` 已普通 push/fetch 核一致；`AJ-delivery-build` 一次构建 exit 0。`D:/GitRepo/texscholar/dist/v0.9.79/` 中 VSIX SHA256 `6e0ce75764b98f2ff8be9cf5f49ca5d4bcc57b676f83360916a9d98d5c671da4`、源码包 `43092f8efaf1b7c6afca662a041ccb49982013812be57735cfa21014c0764b56`、SHA256SUMS `18c1fcc3abfd2f8a8184aa1516f3bac3e1efc6d3cf04afb18f1b15977c41cfe5`。远端附注 tag 对象 `be2237674fa2f29e5f5b5a9106d87841624b0e33` 指向该源码，注释含源码提交和双包摘要；正式 [Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.79) 非草稿、非预发行，三附件 API digest 与本地产物一致。安装同一 VSIX exit 0，CLI、实际 manifest 和登记确认 `local-research.latex-writing-tools` 0.9.79、source=vsix、pinned；Node DEP0169 警告保留。日志与实际参数、退出及元数据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AJ-delivery-*`；未重载或重启，活动宿主加载状态未知。无包后冒烟，待总控独立核签结案。
+
 AJ4 发行预核：本地及远端 v0.9.79 标签不存在，dist/v0.9.79 不存在，远端 master 为 2a59d58b37219536ace11ce3c45ea1c50792f4d7；Release API 返回预期 404，真实 exit 1。各 argv/cwd/stdout/stderr/exit 保存在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AJ-delivery-preflight`。统一审核已通过，复用 AI/AJ 功能及界面证据，版本更新后仅执行规定发行检查，成功后一次构建、发行及同包安装，不重载或重启。
 
 `AJ-delivery-checks` 版本与 MCP、运行资源和源码测试入口闭包核验 exit 0；隔离 MCP 两项及发行工具13项均 exit 0。实际 Python 子进程内核 FakeHost、专属测试根和非默认 endpoint，stdio registrations 与 CLI project 在该根内；完整参数及日志见该目录。工具测试中的网络重试文字为模拟输出，非实际 GitHub 请求。
