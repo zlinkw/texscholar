@@ -1,4 +1,8 @@
 # 问题审核能力对照执行记录
+AP4发行准备：总控统一审核AP1–AP3通过，冻结 `26e3a17f010ed7b9c6077bb6bbd3b8b94da7e4d7`，执行返修0；复用已审有效功能及界面，不重复原功能、性能或包后冒烟。`AP-delivery-preflight` 实核0.9.84本地及远端tag不存在、目标dist不存在、远端master仍为冻结版本；正式Release查询按预期HTTP 404、实际exit 1。原argv/cwd/stdout/stderr及退出保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AP-delivery-preflight`。发行采用同一版本批、唯一构建及同包安装，暂不重载或重启。
+
+`AP-delivery-checks` 版本/MCP及运行资源、源码测试入口闭包核对exit 0；隔离MCP两项及发行工具十三项均exit 0，测试中的网络结果由本地夹具模拟。各实际Python子进程正向核FakeHost、AP专属根和非默认endpoint，stdio registrations及CLI project限定隔离根；实际argv/cwd/env/stdout/stderr/退出与证明均在同名目录。
+
 AP3（三批待总控统一审核，执行返修0）：工作台及评论列表按显式目标、当前编辑器或已选工作台项目选择项目；多根无明确目标时由用户选择，取消保持原状。跨项目先按现有未保存草稿流程处理，记录及同编号候选不跨repo/owner混用；移除工作区或转到无审核状态项目时停用旧页并保留草稿。正文块准备和迁移入口也跟随选中项目。`AP3-node7` 两项工作台及六项宿主定向exit 0，覆盖A→B→A、相同编号、问题目录、无状态项目、关闭项目、多根取消和迁移消费者；`AP3-chain3` 真实隔离bare Git备份与精简后生成并接收回复、再次备份、显式新批次沿稳定块重用1，核源码、session、问题与阻断，exit 0；GitHub身份元数据为本地桩，非真实gh。组合复用AP1关闭/重开及AP2批注/依赖保护，不称上述后端续链全由鼠标完成。
 
 `AP3-ui4` 正常Development多根工作区、专属profile/pipe及私有未切桌面，实际鼠标在项目A/B/A切换，问题和评论列表分别显示所选项目；`AP3-ui8` 同条件实际准备Q1、本地夹具生成回复a并打开正常审核页面。两次host/observer/outer均exit 0，Default前中后HWND均15991058且宿主不在Default。四图已实看：`C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-1bcceadba2604e7a90069c5d4699e93e.png`、`ui-ac88bfa9318a4d7b8b0a7e204ea7fee7.png`、`ui-56d39e048edf458fa895ff533a018a34.png`、`ui-75e822b197c2403798fc2a998bcf966f.png`。Codex附件及生成内容为本地夹具，未实网AI；业务Python子进程正向核FakeHost、AP根及私有endpoint。源码随后仅补无TeX提示及问题目录跨项目定位，已以node7有界验证；不称界面截图覆盖该新增路径。
