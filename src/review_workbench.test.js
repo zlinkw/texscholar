@@ -602,6 +602,30 @@ test('a later explicit navigation wins over an in-flight automatic advance', asy
     assert.equal(view.active.id,'3');assert(records.has('2')&&records.has('3'));
 });
 
+test('accepting manuscript prioritizes the same question and stops for response preparation', async () => {
+    let receive, view; const messages=[], values={}, session='s';
+    const workspaceState={get:(k,fallback)=>values[k] ?? fallback,update:async(k,v)=>{values[k]=structuredClone(v);}};
+    const questions=[{id:'q1',file:'q',quote:'one'},{id:'q2',file:'q',quote:'two'}];
+    const keys=questions.map(q=>JSON.stringify([q.id,q.file,q.quote]));
+    const make=id=>({c:{repo:'/fixture',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,
+        edit:{file:'m',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A',changes:[]}]}});
+    const records=new Map(['1','2','3'].map(id=>[id,make(id)]));
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{
+        cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
+    const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),
+        style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+        directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),
+        questions:()=>questions.map((question,i)=>({key:keys[i],question,phase:i===0 && !records.has('1') && !records.has('3') ? '可撰写回复' : '正文审核中',
+            entries:(i===0?['1','3']:['2']).map(id=>({id,version:'v1',kind:'manuscript',status:records.has(id)?'pending':'accepted'})),snapshot:'[]'})),
+        accept:async c=>{records.delete(c.id);view.sync(records,c);}};
+    view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('1').c);await receive({type:'ready',instance:'page'});
+    await receive({type:'accept',instance:'page',id:'1',version:'v1',option:'A'});
+    assert.equal(view.active.id,'3');
+    await receive({type:'accept',instance:'page',id:'3',version:'v1',option:'A'});
+    assert.equal(view.active.id,'3');assert(records.has('2'));
+    assert(messages.some(m=>m.type==='responsePhase' && m.questionKey===keys[0] && /准备撰写/.test(m.message)));
+});
+
 test('automatic advance becomes usable while the list reveal is still running', async () => {
     let receive, view, release; const messages=[];
     const make=id=>({c:{repo:'/fixture',owner:'reply.tex',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,

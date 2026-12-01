@@ -256,6 +256,28 @@ test('only the registered host handles a scoped review transaction', async () =>
     assert.deepEqual(result.result.files,['paper.tex']); request.socket.end(); await host.close();
 });
 
+test('response exception requires a registered host author confirmation', async () => {
+    const f=fixture(), host=await openRegistry(f.pipe,f.journal); await host.join([f.root]);
+    const question={id:'R1-Q1',file:'review.tex',quote:'Why?'};
+    let approve=false;
+    host.onTransaction(async message => {
+        assert.equal(message.exception,true); assert.deepEqual(message.question,question);
+        if (!approve) throw new Error('作者未确认');
+        return {confirmed:true};
+    });
+    const socket=net.createConnection(f.pipe);
+    await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
+    const exchange=value=>new Promise(resolve=>{
+        let raw=''; const receive=chunk=>{raw+=chunk.toString(); const at=raw.indexOf('\n'); if(at>=0){socket.off('data',receive);resolve(JSON.parse(raw.slice(0,at)));}};
+        socket.on('data',receive); socket.write(JSON.stringify(value)+'\n');
+    });
+    assert.equal((await exchange({id:1,type:'reserve-review-transaction',root:f.root})).ok,true);
+    const input={type:'confirm-response-exception',root:f.root,state_sha:'a'.repeat(64),question};
+    assert.match((await exchange({id:2,...input})).error,/作者未确认/);
+    approve=true; assert.deepEqual((await exchange({id:3,...input})).result,{confirmed:true});
+    socket.end(); await host.close();
+});
+
 test('successful header transaction notifies its host after the operation closes', async () => {
     const f = fixture(), host = await openRegistry(f.pipe, f.journal); await host.join([f.root]);
     const seen = new Promise(resolve => host.onHeaderSettled(resolve));

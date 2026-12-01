@@ -13,7 +13,7 @@ let stashes = [], questionRows = [];
 const batchSelection = new Map();
 const noteSelection = new Map();
 let feedbackRows = [];
-const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate']);
+const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse', 'confirmResponseException']);
 const feedbackTargets = new Map();
 const drafts = new Map(), models = new WeakMap(), translatedText = new Map(), rendered = new WeakMap(), differences = new WeakMap();
 const displayedChanges = new WeakMap();
@@ -36,7 +36,7 @@ $('currentBlock').addEventListener('pointerup', () => {selectedBlockRevision = d
 $('currentBlock').addEventListener('keyup', () => {selectedBlockRevision = data?.block?.source_revision;});
 const passiveActions = new Set(['reopen', 'locate', 'source', 'question', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start', 'checkUpdates', 'sourcePDF']);
 const sideBusy = new Set();
-const actionNames = {save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Codex 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
+const actionNames = {prepareResponse: '准备撰写回复', confirmResponseException: '确认无需正文修改', save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Codex 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
     next: '切换审核项', previous: '切换审核项', switch: '切换审核项', postpone: '暂缓本项', restorePostponed: '恢复本项', stashClose: '暂存并关闭', restoreStash: '恢复草稿', discardStash: '放弃暂存', checkQuestion:'核对问题', questionEntry:'查看关联项', questionCard:'打开问题卡操作', backRelated: '返回原审核项', latest: '读取新版', handoff: '准备 Codex 批注', finish: '备份已接收成果',
     configuration: '检查配置', checkUpdates: '检查插件更新', start: '准备 AI 任务', provider: '切换翻译来源', preview: '准备 PDF 预览', pdf: '准备 PDF 更新', sourcePDF: '编译正式 PDF', related: '定位关联改动'};
 function fitToolbar() {
@@ -456,6 +456,7 @@ function renderStash() {
 function renderQuestionTable(rows) {
     questionRows = rows;
     renderQuestionMode();
+    renderQuestionStage();
     const root = $('questionTableRows'); root.replaceChildren();
     if (!rows.length) {root.textContent='本轮尚无明确关联的问题。'; return;}
     for (const row of rows) {
@@ -465,6 +466,20 @@ function renderQuestionTable(rows) {
         const check=document.createElement('button'); check.className='secondary'; check.dataset.action='checkQuestion'; check.dataset.questionKey=row.key; check.textContent='本轮已核对';
         section.append(heading,quote,check); root.appendChild(section);
     }
+}
+function renderQuestionStage(key) {
+    const row = key ? questionRows.find(item => item.key === key) : reviewMode === 'question'
+        ? questionRows.find(item => item.key === selectedQuestion)
+        : questionRows.find(item => item.entries.some(entry => entry.id === current?.id));
+    const root = $('questionStage'); root.hidden = !row;
+    if (!row) return;
+    root.dataset.questionKey = row.key;
+    const blockers = row.readiness?.blockers || [];
+    $('questionStageText').textContent = row.question.id + ' · ' + (row.phase || '关联待核对') +
+        (blockers.length ? ' · 等待正文 ' + blockers.join('、') : '') +
+        (row.needsReview ? ' · 回复需重新适配或复核' : '');
+    root.querySelector('[data-action="prepareResponse"]').hidden = row.phase !== '可撰写回复';
+    root.querySelector('[data-action="confirmResponseException"]').hidden = !!row.readiness?.ready || row.phase === '正文审核中';
 }
 function questionEntries() {
     if (selectedQuestion === '__unbound__') {
@@ -561,7 +576,7 @@ function renderQuestionMode() {
     questionObserver?.disconnect(); questionNodes.clear(); questionSources.clear();
     const choice = $('questionModeChoice'), previous = selectedQuestion;
     choice.replaceChildren();
-    const visible = questionRows.filter(row => row.entries.some(entry => entry.card));
+    const visible = questionRows.filter(row => row.entries.length);
     for (const row of visible) {
         const option=document.createElement('option'); option.value=row.key;
         const duplicates = visible.filter(other => other.question.id === row.question.id && other.question.file === row.question.file);
@@ -572,6 +587,7 @@ function renderQuestionMode() {
     const unbound=document.createElement('option'); unbound.value='__unbound__'; unbound.textContent='未绑定问题的修改'; choice.appendChild(unbound);
     selectedQuestion = [...choice.options].some(option => option.value === previous) ? previous : choice.options[0].value;
     choice.value = selectedQuestion;
+    renderQuestionStage();
     $('questionModeQuote').textContent = questionRows.find(row => row.key === selectedQuestion)?.question.quote || '';
     const kindFilter=$('questionType').value;
     const entries=questionEntries().filter(entry=>!kindFilter || kindFilter==='rework' && entry.status==='rework' || kindFilter==='conflict' && (entry.conflict || entry.source_match===false) ||
@@ -584,7 +600,7 @@ function renderQuestionMode() {
         models.set(text,math.render(text,selectedRow.question.quote,[],'readonly',sourceMode ? 'source' : 'preview',globalThis.katex));
         bindQuestionSource(text,quoteEntry,'question',undefined,selectedRow.question.quote);
         questionTranslationControl(quote,quoteEntry,'question',undefined,selectedRow.question.quote);
-    }
+    } else if (selectedRow) quote.textContent=selectedRow.question.quote;
     for (const [kind,label] of [['manuscript','正文'],['response','回复信']]) {
         const column=document.createElement('section'), heading=document.createElement('h4'); heading.textContent=label; column.appendChild(heading);
         for (const entry of entries.filter(e=>e.kind===kind)) {
@@ -1283,6 +1299,10 @@ document.addEventListener('click', event => {
     if (type === 'saveSource') {send(type, {value: $('blockSource').value}); return;}
     if (type === 'stashClose') {send(type, {state:snapshot()}); return;}
     if (type === 'restoreStash' || type === 'discardStash') {send(type, {stash:$('stashChoice').value}); return;}
+    if (type === 'prepareResponse' || type === 'confirmResponseException') {
+        const row=questionRows.find(item=>item.key===$('questionStage').dataset.questionKey); if (!row) return;
+        send(type,{questionKey:row.key,snapshot:row.snapshot,session:currentSession}); return;
+    }
     if (type === 'checkQuestion' || type === 'questionEntry') {
         const row=questionRows.find(item=>item.key===button.dataset.questionKey); if (!row) return;
         const entry=row.entries.find(item=>item.id===button.dataset.target);
@@ -1326,7 +1346,7 @@ window.addEventListener('message', ({data: message}) => {
     if (message.type === 'questionRows') {
         const before=selectedQuestion, composer=$('noteComposer'), rect=composer.getBoundingClientRect();
         const preserveComposer=reviewMode==='question' && !composer.hidden && rect.bottom>0 && rect.top<innerHeight;
-        const card=reviewMode==='question' && [...$('questionModeCards').querySelectorAll('article[data-question-target]')].find(node=>node.getBoundingClientRect().bottom>document.querySelector('header').getBoundingClientRect().bottom);
+        const card=reviewMode==='question' ? [...$('questionModeCards').querySelectorAll('article[data-question-target]')].find(node=>node.getBoundingClientRect().bottom>document.querySelector('header').getBoundingClientRect().bottom) : undefined;
         const cardKey=card && [card.dataset.questionTarget,card.dataset.questionVersion], top=preserveComposer ? rect.top : card?.getBoundingClientRect().top;
         renderQuestionTable(message.questions);
         if (reviewMode==='question' && selectedQuestion===before && top!==undefined) {
@@ -1334,6 +1354,14 @@ window.addEventListener('message', ({data: message}) => {
             if (target?.isConnected) window.scrollBy(0,target.getBoundingClientRect().top-top);
         }
         if (reviewMode==='question' && selectedQuestion!==before) send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);
+        return;
+    }
+    if (message.type === 'responsePhase') {
+        selectedQuestion = message.questionKey;
+        renderQuestionTable(message.questions);
+        renderQuestionStage(message.questionKey);
+        status(message.message);
+        if (message.unavailable) {$('empty').textContent=message.message; $('empty').hidden=false; $('review').hidden=true; unavailable=true; buttons();}
         return;
     }
     if (message.type === 'openAdaptation') {
@@ -1444,7 +1472,7 @@ window.addEventListener('message', ({data: message}) => {
         conflict = true;
         if (!$('latest')) {const b = document.createElement('button'); b.id = 'latest'; b.dataset.action = 'latest'; b.textContent = '载入最新（需确认放弃草稿）'; $('pageFeedback').appendChild(b);}
     }
-    if (message.type === 'unavailable') {unavailable = true; transactionBlocked = !!message.transaction; $('empty').hidden = false; $('review').hidden = true;}
+    if (message.type === 'unavailable') {unavailable = true; transactionBlocked = !!message.transaction; $('empty').textContent=message.message || '当前没有可显示的审核项。'; $('empty').hidden = false; $('review').hidden = true;}
     if (message.type === 'stashes') {
         stashes = message.stashes || [];
         const priorStash = $('stashChoice').value;

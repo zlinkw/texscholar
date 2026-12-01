@@ -153,9 +153,9 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                     joined = true; operationRoot = root; operationGeneration = entry.generation; unregistered--;
                     for (const project of projects.keys()) broadcast(project);
                     send(socket, {id:message.id, ok:true, generation:operationGeneration});
-                } else if (message.type === 'apply-review-transaction' || message.type === 'apply-legacy-review' || message.type === 'apply-review-migration' || message.type === 'apply-role-metadata') {
-                    const legacy = message.type === 'apply-legacy-review', migration = message.type === 'apply-review-migration', role = message.type === 'apply-role-metadata';
-                    if ((!legacy && !migration && !role && !/^[a-f0-9]{64}$/.test(message.state_sha || '')) || (!role && !/^[a-f0-9]{64}$/.test(message.commit || '')) || (role && (!message.role_plan || typeof message.role_plan !== 'object')) || (message.recover !== undefined && typeof message.recover !== 'boolean'))
+                } else if (message.type === 'apply-review-transaction' || message.type === 'apply-legacy-review' || message.type === 'apply-review-migration' || message.type === 'apply-role-metadata' || message.type === 'confirm-response-exception') {
+                    const legacy = message.type === 'apply-legacy-review', migration = message.type === 'apply-review-migration', role = message.type === 'apply-role-metadata', exception = message.type === 'confirm-response-exception';
+                    if ((!legacy && !migration && !role && !/^[a-f0-9]{64}$/.test(message.state_sha || '')) || (!role && !exception && !/^[a-f0-9]{64}$/.test(message.commit || '')) || (exception && (!message.question || !['id','file','quote'].every(k => typeof message.question[k] === 'string' && message.question[k]))) || (role && (!message.role_plan || typeof message.role_plan !== 'object')) || (message.recover !== undefined && typeof message.recover !== 'boolean'))
                         throw new Error('审核事务请求无效或宿主资格不明。');
                     const root = canonical(message.root), entry = projects.get(root);
                     if (entry && !joined) await refresh(root, entry);
@@ -166,8 +166,8 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                     if (!joined) {joined = true; operationRoot = root; operationGeneration = entry.generation; unregistered--;}
                     for (const project of projects.keys()) broadcast(project);
                     const host = [...entry.members][0], request = crypto.randomUUID();
-                    transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, legacy, migration, role, header:role && message.role_plan.kind === 'header-metadata'});
-                    send(host, {type:'transaction', request, root, generation:entry.generation, state_sha:message.state_sha, commit:message.commit, legacy, migration, role, role_plan:message.role_plan, recover:message.recover === true});
+                    transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, legacy, migration, role, exception, header:role && message.role_plan.kind === 'header-metadata'});
+                    send(host, {type:'transaction', request, root, generation:entry.generation, state_sha:message.state_sha, commit:message.commit, legacy, migration, role, exception, question:message.question, role_plan:message.role_plan, recover:message.recover === true});
                 } else if (message.type === 'check-review-reservation') {
                     const root = canonical(message.root), current = state(root);
                     if (!joined || operationRoot !== root || !current.eligible || operationGeneration !== current.generation)
@@ -182,7 +182,7 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                         send(transaction.operation, {id:transaction.id, ok:false, error:'宿主资格已变化；事务保留待核对。'});
                     else {
                         if (message.ok === true && transaction.header) transaction.operation.headerChanged = true;
-                        if (message.ok === true && !transaction.legacy && !transaction.migration && !transaction.role) transaction.operation.completedReview = transaction;
+                        if (message.ok === true && !transaction.legacy && !transaction.migration && !transaction.role && !transaction.exception) transaction.operation.completedReview = transaction;
                         send(transaction.operation, {id:transaction.id, ok:message.ok === true,
                             ...(message.ok === true ? {result:message.result, generation:transaction.generation} : {error:message.error || '宿主事务失败。'})});
                     }

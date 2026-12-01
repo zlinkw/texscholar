@@ -327,6 +327,18 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         if matches and id_ not in targets:
             targets.append(id_)
     included = set(targets)
+    for id_ in targets:
+        edit = edits[id_]
+        if edit.get('kind') == 'response':
+            questions = edit.get('questions', [])
+            included.update(other_id for other_id, other in edits.items() if other.get('kind') == 'manuscript'
+                            and any(q in other.get('questions', []) for q in questions))
+            for block in review.state.get('blocks', {}).values():
+                if any(q in block.get('questions', []) for q in questions):
+                    dependencies = block.get('response_dependencies', [])
+                    if not isinstance(dependencies, list) or any(not isinstance(dep, str) or dep not in edits for dep in dependencies):
+                        raise Conflict('回复依赖项无效，请核对问题关联。')
+                    included.update(dependencies)
     # Include dependents affected by target changes, then their transitive prerequisites.
     included.update(id_ for id_, edit in edits.items() if edit['status'] in PENDING and any(dep in targets for dep in edit.get('deps', [])))
     queue = list(included)
@@ -351,6 +363,12 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         edit = edits[id_]
         item = {key: value for key, value in edit.items() if key not in ('versions', 'requests', 'questions', 'previous_feedback', 'option_migration')}
         item.update(id=id_, requests=[{**note, 'purpose':note.get('purpose', 'revision')} for note in edit.get('requests', []) if note['status'] == 'open'])
+        if edit.get('kind') == 'response':
+            item['response_readiness'] = review.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
+            if item['response_readiness']['ready'] and edit.get('freshness') == 'needs-recheck':
+                item['response_readiness'].update(ready=False, reason='正文或依赖已变化，回复需要重新适配')
+            if item['response_readiness']['ready'] and edit.get('questions') and 'response_basis' not in edit:
+                item['response_readiness'].update(ready=False, reason='既有回复需要按已接收正文重新适配')
         item['question_refs'] = []
         for question in edit.get('questions', []):
             key = tuple(question[k] for k in ('id', 'file', 'quote'))

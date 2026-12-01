@@ -1043,6 +1043,18 @@ test('problem table uses exact verified identity and reflects version, associati
     state.edits.a.questions=[]; assert.equal(questionRows(state).find(r=>r.key===first.key).entries.length,1);
 });
 
+test('question table includes registered block dependencies without guessing other questions', () => {
+    const {questionRows}=require('./inline_review');
+    const q={id:'Q1',file:'review.txt',quote:'Exact'}, other={id:'Q2',file:'review.txt',quote:'Other'};
+    const state={edits:{'1':{kind:'manuscript',file:'m.tex',status:'pending',versions:['v1'],questions:[],requests:[]}},cards:{},
+        blocks:{b:{questions:[q],response_dependencies:['1']}},question_stages:[{question:q,phase:'正文审核中',readiness:{ready:false,blockers:['1']}},
+        {question:other,phase:'正文待处理',readiness:{ready:false,blockers:[]}}]};
+    const rows=questionRows(state);
+    assert.deepEqual(rows.find(row=>row.question.id==='Q1').entries.map(entry=>entry.id),['1']);
+    assert.equal(rows.find(row=>row.question.id==='Q1').phase,'正文审核中');
+    assert.deepEqual(rows.find(row=>row.question.id==='Q2').entries,[]);
+});
+
 test('problem table excludes completed history while retaining held and unresolved previous notes', () => {
     const {questionRows}=require('./inline_review');
     const q={id:'Q',file:'review.txt',quote:'Question'}, old={id:'old',version:'v1',status:'open',text:'old'};

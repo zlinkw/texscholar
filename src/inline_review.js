@@ -41,22 +41,35 @@ function reviewLocation(state, edit, card, previous) {
 
 function questionRows(state, checked = {}, locations = new Map()) {
     const grouped = new Map();
-    for (const [id, edit] of Object.entries(state.edits)) {
+    function add(id, edit, question) {
+        const key = JSON.stringify([question.id, question.file, question.quote]);
+        if (!grouped.has(key)) grouped.set(key, {key, question, entries:[]});
+        if (grouped.get(key).entries.some(entry => entry.id === id)) return;
         const source = state.cards[id];
-        for (const question of edit.questions || []) {
-            const key = JSON.stringify([question.id, question.file, question.quote]);
-            if (!grouped.has(key)) grouped.set(key, {key, question, entries:[]});
-            const prior = checked[key] && JSON.parse(checked[key]).find(row => row.id === id)?.location;
-            const locationKey = JSON.stringify([id, prior?.left, prior?.right]);
-            if (!locations.has(locationKey)) locations.set(locationKey, reviewLocation(state, edit, source, prior));
-            const location = locations.get(locationKey);
-            grouped.get(key).entries.push({id, kind:edit.kind, file:edit.file, status:edit.status, version:edit.versions.at(-1),
-                conflict:source ? source.source_match === false : undefined, freshness:edit.freshness, location,
-                requests:unresolvedFeedback(edit).map(row => row.note), questions:edit.questions || []});
+        const prior = checked[key] && JSON.parse(checked[key]).find(row => row.id === id)?.location;
+        const locationKey = JSON.stringify([id, prior?.left, prior?.right]);
+        if (!locations.has(locationKey)) locations.set(locationKey, reviewLocation(state, edit, source, prior));
+        const location = locations.get(locationKey);
+        grouped.get(key).entries.push({id, kind:edit.kind, file:edit.file, status:edit.status, version:edit.versions.at(-1),
+            conflict:source ? source.source_match === false : undefined, freshness:edit.freshness, location,
+            requests:unresolvedFeedback(edit).map(row => row.note), questions:edit.questions || []});
+    }
+    for (const [id, edit] of Object.entries(state.edits)) {
+        for (const question of edit.questions || []) add(id, edit, question);
+    }
+    for (const block of Object.values(state.blocks || {})) {
+        for (const question of block.questions || []) for (const id of Array.isArray(block.response_dependencies) ? block.response_dependencies : []) {
+            if (state.edits[id]) add(id, state.edits[id], question);
         }
+    }
+    for (const stage of state.question_stages || []) {
+        const question = stage.question, key = JSON.stringify([question.id, question.file, question.quote]);
+        if (!grouped.has(key)) grouped.set(key, {key, question, entries:[]});
     }
     return [...grouped.values()].map(row => {
         row.entries.sort((a,b) => a.id.localeCompare(b.id, undefined, {numeric:true}));
+        const stage = (state.question_stages || []).find(value => ['id','file','quote'].every(key => value.question[key] === row.question[key]));
+        if (stage) Object.assign(row, {phase:stage.phase, readiness:stage.readiness, needsReview:stage.needs_review});
         row.snapshot = JSON.stringify(row.entries);
         return row;
     });
@@ -353,7 +366,8 @@ function createInlineReview(vscode, context, execute = run) {
         const questionMode = workbench.mode === 'question';
         for (const record of orderedRecords()) {
             const {c, data} = record, file = data.edit.file;
-            const questions = data.edit.questions || [];
+            const questions = latestReviewState ? questionRows(latestReviewState, {}, questionLocations)
+                .filter(row => row.entries.some(entry => entry.id === c.id)).map(row => row.question) : data.edit.questions || [];
             const groups = questionMode ? (questions.length ? questions.map(q => ({key:JSON.stringify([q.id,q.file,q.quote]), label:q.id + ' · ' + q.file + ' · ' + q.quote.replace(/\s+/g,' ').slice(0,80), tooltip:q.quote})) : [{key:'__unbound__',label:'未绑定问题的修改'}]) : [{key:file,label:file}];
             for (const entry of groups) {
             if (!files.has(entry.key)) {
@@ -391,7 +405,17 @@ function createInlineReview(vscode, context, execute = run) {
             }
         }
         fileRows = [...files.values()];
-        reviewList.message = records.size ? `${records.size} 项待审 · ${questionMode ? '按问题查看关联修改' : '点击编号在同一审核页切换'}` : '暂无待审候选；请先让 AI 按插件规则生成。';
+        for (const stage of latestReviewState?.question_stages || []) {
+            const action = stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '正文待处理' ? 'exception' : undefined;
+            if (!action || !latestReviewScope) continue;
+            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
+            item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
+            item.tooltip = stage.question.quote;
+            item.command = {command:'localLatex.reviewResponseStage', title:item.label,
+                arguments:[{...latestReviewScope, session:batch, question:stage.question, action}]};
+            item.children = []; fileRows.push(item);
+        }
+        reviewList.message = records.size ? `${records.size} 项待审 · ${questionMode ? '按问题查看关联修改' : '点击编号在同一审核页切换'}` : fileRows.length ? '可继续处理已就绪的问题。' : '暂无待审候选；请先让 AI 按插件规则生成。';
         listEvents.fire();
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
     }
@@ -895,6 +919,33 @@ function createInlineReview(vscode, context, execute = run) {
         const saved = previewChoices.get(choiceKey(c));
         return saved && saved.version === c.version ? saved.option : 'A';
     }
+    const responseAction = async (c, question, session, action) => {
+            const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
+            const sameQuestion = q => ['id','file','quote'].every(key => q[key] === question[key]);
+            const stage = (state.question_stages || []).find(item => sameQuestion(item.question));
+            if (!session || state.session !== session || !stage) throw new Error('审核批次或问题已变化，请重新核对。');
+            const row = questionRows(state).find(item => sameQuestion(item.question));
+            for (const entry of row?.entries || []) if (entry.kind === 'manuscript') cleanBuffers(c, entry.file);
+            cleanBuffers(c, question.file);
+            if (action === 'exception') {
+                await backend(c, ['confirm-response-exception'], question, state.sha256);
+                await refresh(c);
+                return '作者确认已保存；未撰写或接收回复。';
+            }
+            if (stage.phase !== '可撰写回复' || !stage.readiness.ready) throw new Error('正文条件或回复状态已变化，请重新核对。');
+            if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有添加上下文命令；未发送。');
+            const ids = (row?.entries || []).filter(entry => entry.kind === 'manuscript' && entry.status === 'accepted').map(entry => entry.id);
+            const parent = path.join(c.repo, '.codex-review', 'requests');
+            await fs.mkdir(parent, {recursive:true});
+            const folder = await fs.mkdtemp(path.join(parent, 'response-'));
+            const file = path.join(folder, '准备回复.txt');
+            const request = {project:c.repo,state:c.owner,...(ids.length ? {ids} : {files:[question.file]}),expected_plugin_version:require('../package.json').version};
+            await fs.writeFile(file, `请为以下精确问题准备回复候选，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n审核批次：${session}\n`, 'utf8');
+            const fresh = await backend(c, ['status']);
+            if (fresh.sha256 !== state.sha256 || fresh.session !== session) throw new Error('审核状态已变化；未加入输入区。');
+            await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
+            return '回复准备上下文已加入 Codex 输入区；请检查后自行发送。';
+    };
     const workbench = require('./review_workbench').createWorkbench(vscode, context, {
         toolbar: () => vscode.workspace.getConfiguration('localLatex').inspect('reviewToolbar')?.globalValue,
         saveToolbar: value => vscode.workspace.getConfiguration('localLatex').update('reviewToolbar', value, vscode.ConfigurationTarget.Global),
@@ -909,6 +960,7 @@ function createInlineReview(vscode, context, execute = run) {
             return feedbackRows(latestReviewState);
         },
         questions: (c, checked) => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? questionRows(latestReviewState, checked, questionLocations) : [],
+        responseAction,
         openQuestionEntry: async (c, id, version) => openRelatedItem({...c,id,version}),
         trace: value => diagnostics?.appendLine(JSON.stringify(value)),
         directory: () => Object.entries(latestReviewState?.edits || {}).map(([id, edit]) => ({id, file: edit.file, kind: edit.kind, status: edit.status,
@@ -1369,6 +1421,14 @@ function createInlineReview(vscode, context, execute = run) {
         }
     });
     command('localLatex.reviewWorkbench', openWorkbench, true);
+    command('localLatex.reviewResponseStage', async target => {
+        if (!target || !['prepare','exception'].includes(target.action) || target.session !== batch ||
+            target.repo !== latestReviewScope?.repo || target.owner !== latestReviewScope?.owner)
+            throw new Error('审核批次或问题已变化，请重新核对。');
+        workbench.assertReloadSafe();
+        const message = await responseAction(target, target.question, target.session, target.action);
+        vscode.window.showInformationMessage(message);
+    });
     command('localLatex.openReviewList', async () => {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
         const scope = await discover(true);
