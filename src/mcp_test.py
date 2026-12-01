@@ -57,6 +57,11 @@ class MCP(unittest.TestCase):
         r=review();changed,rejected=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'New response.','after':'Rejected revision.','questions':[q]});r.persist(changed,digest(r.raw))
         r=review();changed,_=r.decide([],[rejected['id']],{rejected['id']:r.state['edits'][rejected['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
         r=review();self.assertEqual(next(s for s in r.cards()['question_stages'] if s['question']==q)['phase'],'本轮审核结束')
+        packet=r.cards();self.assertEqual(set(packet['stage_sources']),{'main.tex','reply.tex','review.tex'})
+        reply_path=self.root/'reply.tex';reply_path.write_text(reply_path.read_text(encoding='utf-8').replace('New response.','Author changed reply.'),encoding='utf-8')
+        r=review();self.assertEqual(next(s for s in r.cards()['question_stages'] if s['question']==q)['phase'],'回复待更新')
+        (self.root/'review.tex').write_text('Changed question.\nExplain that.\n',encoding='utf-8')
+        r=review();stages={s['question']['id']:s for s in r.cards()['question_stages']};self.assertFalse(stages['Q']['readiness']['ready']);self.assertEqual(stages['Q']['readiness']['reason'],'关联问题待核对')
 
     def test_implicit_single_acceptance_survives_both_checkpoint_paths(self):
         from review_checkpoint import compact, compact_automatic
@@ -85,6 +90,9 @@ class MCP(unittest.TestCase):
         updated,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(updated,digest(r.raw))
         r=review();updated,reply=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Thank you.','after':'Thank you, revised.','questions':[q]});r.persist(updated,digest(r.raw))
         self.assertTrue(review().inspect(reply['id'])['response_readiness']['ready'])
+        source=self.root/'main.tex';source.write_text(source.read_text(encoding='utf-8').replace('Accepted single 2.','Changed after compact.'),encoding='utf-8')
+        packet=review().cards();stage=next(s for s in packet['question_stages'] if s['question']==q)
+        self.assertFalse(stage['readiness']['ready']);self.assertIn('Changed after compact.',packet['stage_sources']['main.tex'])
 
     def test_accepted_reply_becomes_update_after_new_manuscript_acceptance(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')

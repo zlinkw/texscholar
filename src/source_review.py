@@ -2603,6 +2603,7 @@ class Review:
             for question in block.get('questions', []):
                 if question not in questions:
                     questions.append(question)
+        stage_files = {q['file'] for q in questions}
         for question in questions:
             declared = set()
             for block in self.state.get('blocks', {}).values():
@@ -2610,6 +2611,7 @@ class Review:
                 if question in block.get('questions', []) and isinstance(values, list) and all(isinstance(value, str) for value in values):
                     declared.update(values)
             entries = [(id_, edit) for id_, edit in self.state['edits'].items() if question in edit.get('questions', []) or id_ in declared]
+            stage_files.update(edit['file'] for _, edit in entries)
             manuscript = [(id_, edit) for id_, edit in entries if edit['kind'] == 'manuscript']
             responses = [(id_, edit) for id_, edit in entries if edit['kind'] == 'response']
             responses = [(id_, edit) for id_, edit in responses if not (
@@ -2622,6 +2624,12 @@ class Review:
                                'response_basis' not in edit or
                                not self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['ready']
                                for _, edit in active_responses)
+            for _, edit in active_responses:
+                if edit['status'] == 'accepted':
+                    try:
+                        self.locate_edit(self.read(edit['file']), edit)
+                    except (Conflict, OSError, KeyError):
+                        needs_review = True
             if any(edit['status'] in PENDING for _, edit in manuscript):
                 phase = '正文审核中'
             elif not readiness['ready']:
@@ -2636,6 +2644,8 @@ class Review:
                 phase = '可撰写回复'
             result['question_stages'].append({'question': question, 'phase': phase, 'readiness': readiness,
                                               'needs_review': needs_review})
+        stage_sources = {**self.original, **self.question_original}
+        result['stage_sources'] = {rel: raw.decode('utf-8-sig') for rel, raw in stage_sources.items() if rel in stage_files}
         for id_, edit in result['edits'].items():
             if edit['status'] not in PENDING:
                 continue
@@ -2659,6 +2669,8 @@ class Review:
             result['cards'][id_] = data
         if any(self.path(rel).read_bytes() != raw for rel, raw in self.original.items()):
             raise Conflict('审核卡片读取期间原文发生变化，请重新打开；未修改正文或决定。')
+        if any(self.question_source(rel) != raw for rel, raw in self.question_original.items()):
+            raise Conflict('审核卡片读取期间审稿问题发生变化，请重新打开；未修改正文或决定。')
         self._read_cache = None
         return result
 

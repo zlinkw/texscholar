@@ -1,4 +1,8 @@
 # 问题审核能力对照执行记录
+AQ2（AQ3待完成，执行返修0）：问题阶段随已接收正文、已保存回复和精确审稿问题文件变化刷新；后端随阶段返回已读取源的比较基线，复用原保存/文件监听和比较，txt/md问题文件使用已有逐文件监听。已接收回复源不再匹配时提示待更新，问题原文不再匹配时提示关联待核对，不自动改关联或作者决定；无候选与已精简接收项同样参与。`AQ2-check4` 实际后端/MCP三项及宿主消息链两项exit 0，覆盖保存正文/回复、精简后正文、txt/md/tex问题、无关文件与跨项目；Python子进程核FakeHost、AQ根及非默认endpoint。
+
+`AQ2-ui3` 正常Development、专属profile/pipe及私有未切桌面，实际鼠标打开审稿意见文件、键盘修改并保存后返回问题页，阶段由可撰写回复变为正文待处理并显示关联问题待核对；host/observer/outer均exit 0，Default前中后HWND15991058一致且宿主不在Default。截图 `C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-6e11150bad804890bf18ac6f618c66fc.png`、`ui-4c5c1bd9ffd746f388d09565c3e4cd21.png` 已实看。`AQ2-ui1` 快速打开文件时未实际编辑，观察器等待阶段变化超时、exit1；ui2交互和隔离通过后补充了精确问题失配提示，最终ui3覆盖该显示。全部原argv/cwd/env/stdout/stderr/真实退出及隔离证明保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AQ2-*`，不触真稿、不重载、不发行。
+
 AQ1（AQ2/AQ3待完成，执行返修0）：唯一执行角色 local/01a22f9c-226b-7691-9b11-803ad714e3c8，独占产品/测试/UI/隔离配置/execution/Git租约。问题阶段按未拒绝的有效回复判断；仅有拒绝历史且正文已就绪时恢复“可撰写回复”，旧拒绝身份、内容和决定保留，已有有效回复及陈旧回复仍沿原规则。`AQ1-check1` 两项实际后端/MCP测试exit 0，覆盖共享两问题正文接收→回复拒绝→重新准备阶段、read_context保留拒绝、后续新回复接收、有效回复后又拒绝新候选、正文后变的待更新；对应目录及助手/阶段页复用原阶段消费，不新增台账或自动生成。业务Python子进程核FakeHost、AQ根及私有endpoint；argv/cwd/env/stdout/stderr/真实退出与child-proof在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AQ1-check1`。总控 `AQ-audit1` 实际首败原样保留，不触真稿或发行。
 
 

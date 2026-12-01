@@ -165,6 +165,24 @@ test('workbench follows selected project without mixing matching item ids', asyn
     await f.ui.open();assert.equal(picked,1);assert.equal(f.ui.records.size,0);
 });
 
+test('saved related sources refresh stages even without pending cards', async () => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    const questions=['review.txt','review.md','review.tex'].map((file,i)=>({id:'Q'+i,file,quote:'Question '+i}));
+    for(const q of questions)fs.writeFileSync(path.join(f.root,q.file),q.quote,'utf8');
+    f.edit.status='accepted';f.edit.questions=questions;
+    f.cardsTransform=p=>({...p,sources:{},stage_sources:Object.fromEntries([f.file,...questions.map(q=>path.join(f.root,q.file))].map(file=>[path.basename(file),fs.readFileSync(file,'utf8')])),
+        question_stages:questions.map(q=>({question:q,phase:fs.readFileSync(path.join(f.root,q.file),'utf8')===q.quote?'本轮审核结束':'正文待处理',readiness:{ready:fs.readFileSync(path.join(f.root,q.file),'utf8')===q.quote,blockers:[]}}))});
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});await f.ui.open();await f.receive({type:'phaseReady',instance:'phase'});
+    let count=f.backendCalls.length;const unrelated=path.join(f.root,'unrelated.txt');fs.writeFileSync(unrelated,'Other','utf8');
+    await f.savedDocument({...f.document,uri:{scheme:'file',fsPath:unrelated}});assert.equal(f.backendCalls.length,count);
+    f.value=f.value.replace('First sentence.','Changed sentence.');fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    assert(f.backendCalls.slice(count).some(call=>call.args.includes('cards')));count=f.backendCalls.length;
+    for(const q of questions){const file=path.join(f.root,q.file);fs.writeFileSync(file,'Changed '+q.quote,'utf8');
+        await f.savedDocument({...f.document,uri:{scheme:'file',fsPath:file}});
+        assert(f.backendCalls.slice(count).some(call=>call.args.includes('cards')));count=f.backendCalls.length;}
+    assert.equal(f.packets.findLast(packet=>packet.type==='phaseContent').questions[0].phase,'正文待处理');
+});
+
 test('workbench reopens question stages with no pending candidates', async () => {
     const f=hostFixture({questionStore:true});await f.ui.ready;
     const question={id:'Q2',file:path.basename(f.file),quote:'Precise reviewer question'};

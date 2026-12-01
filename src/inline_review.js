@@ -514,7 +514,9 @@ function createInlineReview(vscode, context, execute = run) {
                 const cached = [...records.values()].find(r => sameFile(file, path.join(r.c.repo, r.data.edit.file)));
                 const excerpt = latestReviewState?.excerpt_sources && Object.entries(latestReviewState.excerpt_sources)
                     .find(([rel]) => sameFile(file, path.join(watchedScope.repo, rel)))?.[1];
-                if (cached ? cached.data.source.text !== text : excerpt !== text) return true;
+                const stage = latestReviewState?.stage_sources && Object.entries(latestReviewState.stage_sources)
+                    .find(([rel]) => sameFile(file, path.join(watchedScope.repo, rel)))?.[1];
+                if ((cached?.data.source.text ?? excerpt ?? stage) !== text) return true;
             }
         }
         return false;
@@ -600,11 +602,12 @@ function createInlineReview(vscode, context, execute = run) {
         }
     }
     function watchEvidence(c, state) {
-        const files = new Set(Object.values(state.cards).flatMap(data => (data.fact_evidence || []).map(item => item.file)));
+        const questionFiles = new Set((state.question_stages || []).map(stage=>stage.question.file).filter(file=>!file.toLowerCase().endsWith('.tex')));
+        const files = new Set([...questionFiles, ...Object.values(state.cards).flatMap(data => (data.fact_evidence || []).map(item => item.file))]);
         for (const [file, item] of evidenceWatchers) if (!files.has(file)) {item.dispose(); evidenceWatchers.delete(file);}
         for (const file of files) if (!evidenceWatchers.has(file)) {
             const item = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(c.repo, file));
-            const changed = () => refresh(c, false, true).catch(error => vscode.window.showErrorMessage('依据更新失败：' + error.message));
+            const changed = () => relevantFile(path.join(c.repo,file)) ? requestRefresh(path.join(c.repo,file)) : refresh(c, false, true).catch(error => vscode.window.showErrorMessage('依据更新失败：' + error.message));
             context.subscriptions.push(item, item.onDidChange(changed), item.onDidCreate(changed), item.onDidDelete(changed));
             evidenceWatchers.set(file, item);
         }
@@ -649,6 +652,9 @@ function createInlineReview(vscode, context, execute = run) {
         workbench.backupStatus?.(require('./backup').automaticStatus(c.repo));
         reviewFiles.clear(); deferredFiles.clear();
         for (const edit of Object.values(state.edits)) if (OPEN.has(edit.status)) reviewFiles.add(path.join(c.repo, edit.file));
+        for (const edit of Object.values(state.edits)) if (edit.questions?.length) reviewFiles.add(path.join(c.repo, edit.file));
+        for (const stage of state.question_stages || []) reviewFiles.add(path.join(c.repo, stage.question.file));
+        for (const file of Object.keys(state.stage_sources || {})) reviewFiles.add(path.join(c.repo, file));
         for (const card of Object.values(state.cards)) for (const file of card.excerpt_files || []) reviewFiles.add(path.join(c.repo, file));
         if (batch && batch !== state.session) {
             pdfMetadata.clear();
@@ -1678,8 +1684,7 @@ function createInlineReview(vscode, context, execute = run) {
                 startup = startup.then(() => enableReview()).catch(error => vscode.window.showErrorMessage(error.message));
             return;
         }
-        const relevant = sameFile(event.document.uri.fsPath, path.join(activeScope.repo, activeScope.owner))
-            || [...records.values()].some(r => sameFile(event.document.uri.fsPath, path.join(r.c.repo, r.data.edit.file)));
+        const relevant = relevantFile(event.document.uri.fsPath);
         if (!relevant) return;
         relocateDocument(event.document);
         if (sameFile(event.document.uri.fsPath, path.join(activeScope.repo, activeScope.owner)) && event.document.getText() === ownerAfterWrite) return;
