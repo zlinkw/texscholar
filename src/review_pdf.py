@@ -790,6 +790,7 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
 
 def source_graph(root, files):
     """Resolve ordinary literal include paths before diffing independent document roots."""
+    from document_roles import literal_includes
     included, pending = set(), [root]
     while pending:
         rel = pending.pop()
@@ -797,12 +798,13 @@ def source_graph(root, files):
             continue
         included.add(rel)
         text = body(files[rel].decode('utf-8-sig'))
-        text = re.sub(r'(?m)(?<!\\)%[^\n]*', '', text)
-        for match in re.finditer(r'\\(?:input|include|subfile)\s*\{([^{}]+)\}', text):
-            name = Path(match[1])
+        for ref in literal_includes(text):
+            if re.search(r'[\\#$]', ref):
+                continue
+            name = Path(ref.strip())
             if not name.suffix:
                 name = name.with_suffix('.tex')
-            choices = [rel.parent / name, root.parent / name]
+            choices = [Path(os.path.normpath(rel.parent / name)), Path(os.path.normpath(root.parent / name))]
             pending.extend(p for p in choices if p in files and p not in included)
     return included
 

@@ -13,6 +13,13 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_source_graph_uses_literal_role_includes_and_ignores_verbatim(self):
+        from review_pdf import source_graph
+        files={Path('main.tex'):b'\\input sections/plain\n\\import{sections/}{first}\n\\include{ordinary}\n\\subfile{other}\n% \\input{ignored}\n\\begin{verbatim}\n\\input{ignored}\n\\end{verbatim}\n',
+               Path('sections/plain.tex'):b'Plain.',Path('sections/first.tex'):b'\\subimport{sub/}{second}\n',
+               Path('sections/sub/second.tex'):b'Second.',Path('ordinary.tex'):b'Ordinary.',Path('other.tex'):b'Other.',Path('ignored.tex'):b'Ignored.'}
+        self.assertEqual(source_graph(Path('main.tex'),files),set(files)-{Path('ignored.tex')})
+
     def test_insertions_keep_sentence_context_and_reject_partial_groups(self):
         text = 'The model is reliable. The result stays.'
         point = text.index('reliable')
@@ -329,6 +336,51 @@ class ReviewPDF(unittest.TestCase):
     review = NativeReview.review
     apply = NativeReview.apply
     proposal = NativeReview.proposal
+
+    def test_literal_nested_includes_compile_with_all_candidates(self):
+        from unittest.mock import patch
+        main=self.root/'main.tex';(self.root/'sections/sub').mkdir(parents=True)
+        main.write_text('\\documentclass{article}\n\\usepackage{import}\n\\begin{document}\nMain sentence.\n\\input sections/plain\n\\import{sections/}{first}\n\\end{document}\n',encoding='utf-8')
+        (self.root/'sections/plain.tex').write_text('Plain sentence.\n',encoding='utf-8')
+        (self.root/'sections/first.tex').write_text('First sentence.\n\\subimport{sub/}{second}\n',encoding='utf-8')
+        (self.root/'sections/sub/second.tex').write_text('Second sentence.\n',encoding='utf-8')
+        self.apply('begin','nested',['main.tex','reply.tex','sections/plain.tex','sections/first.tex','sections/sub/second.tex'])
+        ids=[]
+        for file,before,after in [('main.tex','Main sentence.','Main revised.'),('sections/plain.tex','Plain sentence.','Plain revised.'),('sections/first.tex','First sentence.','First revised.'),('sections/sub/second.tex','Second sentence.','Second revised.')]:
+            spec={'file':file,'kind':'manuscript','before':before}
+            if file.endswith('second.tex'): spec['options']=[{'label':label,'after':after+' '+label,'reason':label} for label in 'ABC']
+            else: spec['after']=after
+            ids.append(self.apply('propose',spec)['id'])
+        data=self.review().inspect(ids[0])
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'reply.tex',main,ids[0],data['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)),compare_id=ids[3])
+        self.assertEqual(set(result['shown_ids']),set(ids))
+        text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for word in ('Main','Plain','First','Second'): self.assertIn(word,text)
+        nav=json.loads(Path(result['navigation']).read_text(encoding='utf-8'))
+        self.assertEqual(set(nav['targets']),set(ids));self.assertTrue(nav['targets'][ids[3]]['file'].endswith('second.tex'))
+        self.assertEqual(set(nav['option_targets'][ids[3]]),set('ABC'))
+        import subprocess
+        target=nav['targets'][ids[3]]
+        sync=subprocess.run([str(BIN/('synctex'+EXE)),'view','-i',f"{target['line']}:0:{target['file']}",'-o',nav['compiled_pdf']],capture_output=True)
+        self.assertEqual(sync.returncode,0,sync.stderr.decode('utf-8',errors='replace'));self.assertIn(b'Page:1',sync.stdout)
+
+    def test_response_pdf_includes_nested_response_candidate(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        reply=self.root/'reply.tex';(self.root/'answer').mkdir()
+        reply.write_text('\\documentclass{article}\n\\usepackage{import}\n\\begin{document}\n\\import{answer/}{part}\n\\end{document}\n',encoding='utf-8')
+        (self.root/'answer/part.tex').write_text('Thank you for this point.\n',encoding='utf-8')
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();changed,_=r.begin('reply-includes',['main.tex','reply.tex','answer/part.tex']);r.persist(changed,digest(r.raw))
+        r=review();source=r.read('answer/part.tex');changed,block=r.prepare_block({'file':'answer/part.tex','kind':'paragraph','start':0,'end':len(source),'source_revision':r.source_digest(source)});r.persist(changed,digest(r.raw))
+        r=review();changed,item=r.propose({'file':'answer/part.tex','kind':'response','block_id':block['block_id'],'before':'Thank you for this point.','after':'Thank you for this valuable point.'});r.persist(changed,digest(r.raw))
+        r=review();version=r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',reply,item['id'],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        self.assertEqual(result['shown_ids'],[item['id']]);text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        self.assertIn('valuable',text);self.assertTrue(json.loads(Path(result['navigation']).read_text(encoding='utf-8'))['targets'][item['id']]['file'].endswith('part.tex'))
 
     def test_preview_keeps_slots_separate_from_neighboring_replacements(self):
         from unittest.mock import patch

@@ -1,4 +1,8 @@
 # 问题审核能力对照执行记录
+AR4（AR5及总控审核待完成）：审核PDF复用角色识别的字面包含解析，支持import/subimport、无括号input和嵌套相对路径，跳过注释及verbatim；普通input/include/subfile保持。`AR4-check4` 图解析、主文档和三子文件四候选（子文件比较A/B/C）、独立回复边界及正式源码编译四项exit 0；实际SyncTeX定位嵌套子文件第1页。`AR4-check6` 回复主文件import子文件候选实际编译与导航exit 0。主文档及回复PDF原生页面 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR4-render2/page-1.png`、`AR4-render3/page-1.png` 已实看，前者四项及A/B/C可见、后者原文与新增可见；不称已在VS Code点击定位，完整界面另验。
+
+首败保留：`AR4-check1` 夹具未将子文件登记到批次，exit 1；check2实际latexmk exit 12，TinyTeX缺import.sty；按CTAN公开版本6.2原文件仅下载至 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR4-test-dependency/import.sty`，通过子进程TEXINPUTS使用，不安装全局TeX，check3/4通过。check5回复夹具未先准备稳定块exit 1，check6修正夹具通过。一次只读搜索误在C盘范围搜索导致权限提示，已中止，未改文件。实际Python子进程正向核FakeHost、AR4根及非默认endpoint，argv/cwd/env/stdout/stderr/exit、原编译日志和渲染记录保留AR4-*；清理使用无操作桩，不碰真稿。
+
 AR3（AR4–AR5及总控审核待完成）：问题自身阶段与待审共享回复的完整前置分别展示；共享回复关联另一问题尚有待接收正文时，显示关联问题及阻断编号，助手和阶段页准备入口导向正文返修，按精确阻断编号读取，不生成回复返修附件；问题页打开候选和自动导航跳过未就绪回复。后端原审核/返修保护不放宽，正文完成后按原编号准备待审回复。`AR3-check1` 三项工作台与三项宿主exit 0，覆盖Q1自身就绪而共享回复等待Q2正文3、准备内容与编号、完成后原回复返修、页面提示及原导航；`AR3-check2` 两项实际MCP/后端exit 0，覆盖正文决策、现有回复重适配、拒绝和作者例外。Python child正向核FakeHost、AR3根、私有endpoint。argv/cwd/env/stdout/stderr/exit和proof保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR3-*`；真实UI按整阶段组合验收，不触真稿或发行。
 
 AR2（AR3–AR5及总控审核待完成）：显式切项目先经既有草稿许可，再关闭旧页作用域并将工作台、列表、目录切到新项目；无新候选时展示对应问题或停用旧页。关闭项目后的旧客户端消息不再复活旧内容，保留原草稿保护。页面批注交接和备份状态/重试使用页面repo/owner，而非活动编辑器或全局项目。`AR2-check3` 工作台一项和宿主三项exit 0，覆盖A/B同编号、切换/取消、旧项目移除、页面附件read_context项目、重试目标及原项目选择；UI待整阶段组合。`AR2-check2` 发现切换时过早关闭ready导致新卡内容未推送，修正后check3通过；check1是该修正前通过的早期结果，原日志保留。真实argv/cwd/env/stdout/stderr/exit在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR2-*`，不触真稿或发行。

@@ -86,13 +86,18 @@ def plain_tex(text):
         re.split(r'(?<!\\)(?:\\\\)*%', line, maxsplit=1)[0] for line in text.splitlines())
 
 
+def literal_includes(text):
+    plain = plain_tex(text)
+    refs = re.findall(r'\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}%]+))', plain)
+    imports = re.findall(r'\\(?:subimport|import)\s*\{([^{}]*)\}\s*\{([^{}]+)\}', plain)
+    return [a or b for a, b in refs] + [a + b for a, b in imports]
+
+
 def structure(root, rel, text, names):
     plain = plain_tex(text)
     classes = re.findall(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}', plain)
     magic = re.search(r'^\s*%\s*!\s*TeX\s+root\s*=\s*(.+?)\s*$', text, re.I | re.M)
-    refs = re.findall(r'\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}%]+))', plain)
-    imports = re.findall(r'\\(?:subimport|import)\s*\{([^{}]*)\}\s*\{([^{}]+)\}', plain)
-    refs = [a or b for a, b in refs] + [a + b for a, b in imports]
+    refs = literal_includes(text)
     included, unresolved = set(), set()
     def targets(name):
         if re.search(r'[\\#$]', name):
