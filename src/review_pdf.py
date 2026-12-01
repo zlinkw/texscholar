@@ -403,6 +403,39 @@ def _environment_end(text, position):
     raise ValueError('审核 PDF 的比较片段中有未闭合环境：' + opening[1])
 
 
+def validate_insertion_environment(text, position, containers):
+    """A comparison introduces paragraphs, so opaque environments are unsafe."""
+    begin = text.find(r'\begin{document}')
+    cursor = begin + len(r'\begin{document}') if begin >= 0 else 0
+    stack = []
+    while cursor < position:
+        if stack and stack[-1] in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
+            closing = r'\end{' + stack[-1] + '}'
+            stop = text.find(closing, cursor)
+            if stop < 0 or stop >= position:
+                raise ValueError('空插入位于无法安全放置比较段落的 TeX 环境；已保留原 PDF。')
+            cursor = stop + len(closing)
+            stack.pop()
+        elif text[cursor] == '%':
+            newline = text.find('\n', cursor)
+            cursor = len(text) if newline < 0 else newline + 1
+        elif text[cursor] == '\\':
+            match = re.match(r'\\(begin|end)\{([^{}]+)\}', text[cursor:])
+            if match:
+                action, name = match.groups()
+                if action == 'begin':
+                    stack.append(name)
+                elif not stack or stack.pop() != name:
+                    raise ValueError('空插入位置的 TeX 环境不匹配；已保留原 PDF。')
+                cursor += match.end()
+            else:
+                _, cursor = _command(text, cursor)
+        else:
+            cursor += 1
+    if any(name not in containers and name != 'letter' for name in stack):
+        raise ValueError('空插入位于无法安全放置比较段落的 TeX 环境；已保留原 PDF。')
+
+
 def sentences(text, *, split_prose_containers=True, containers=PROSE_CONTAINERS):
     """Presentation units: sentences, complete headings and balanced environments."""
     result, start, depth, math, i = [], 0, 0, None, 0
@@ -479,6 +512,8 @@ def sentences(text, *, split_prose_containers=True, containers=PROSE_CONTAINERS)
                 depth += 1
             elif char == '}':
                 depth -= 1
+                if depth < 0:
+                    raise ValueError('审核 PDF 的比较范围从未闭合分组内部开始；已保留原 PDF。')
             if depth == 0 and char in '.!?' and (i + 1 == len(text) or text[i + 1].isspace()):
                 prefix = text[start:i + 1]
                 abbreviation = re.search(r'(?:\b(?:e\.g|i\.e|et\s+al|Fig|Figs|Eq|Eqs|Sec|Secs|Dr|Mr|Ms|Prof|vs|etc)|\b[A-Z])\.$', prefix, re.I)
@@ -490,6 +525,8 @@ def sentences(text, *, split_prose_containers=True, containers=PROSE_CONTAINERS)
                     start, i = end, end
                     continue
         i += 1
+    if depth:
+        raise ValueError('审核 PDF 的比较范围未包含完整分组；已保留原 PDF。')
     if start < len(text):
         result.append(text[start:])
     return result
@@ -1014,12 +1051,44 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                                  if not other['deferred'] and other['live_start'] < edit['live_start'])
             edit['end'] = edit['start'] + len(edit['item']['before'])
         blocks = []
+        slot_boundaries = None
+        preamble_code = visible_tex(preamble)
         for edit in sorted(edits, key=lambda e: e['start']):
-            a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers)
-            if blocks and a <= blocks[-1]['end']:
+            slot = False
+            if review.sidecar and edit['start'] == edit['end']:
+                row = review.block_row(original, rel.as_posix(), review.state['edits'][edit['id']]['block_id'])
+                slot = row['kind'] == 'slot' and row['start'] == row['end'] == edit['start']
+                # A separately declared, argument-free command on its own line
+                # can introduce an empty response just before the line ending.
+                line_start = original.rfind('\n', 0, edit['start']) + 1
+                line = original[line_start:edit['start']]
+                ending = re.match(r'\r?\n', original[edit['start']:])
+                command_match = re.search(r'\\[A-Za-z@]+$', line)
+                token = command_match.group() if command_match else ''
+                definitions = list(re.finditer(r'(?m)^[ \t]*\\(?:re)?newcommand\*?\s*\{\s*' + re.escape(token) + r'\s*\}\s*([\[{])', preamble_code)) if token else []
+                macro = (command_match and ending and (command_match.start() == 0 or line[command_match.start()-1] in '} \t') and
+                         len(definitions) == 1 and definitions[0][1] == '{')
+                if macro:
+                    from review_blocks import safe_boundaries
+                    if slot_boundaries is None:
+                        slot_boundaries = safe_boundaries(original)
+                    slot = edit['start'] + ending.end() in slot_boundaries
+            if slot:
+                from review_blocks import safe_boundaries
+                if slot_boundaries is None:
+                    slot_boundaries = safe_boundaries(original)
+                if not macro and edit['start'] not in slot_boundaries:
+                    raise ValueError('空插入槽不在安全的 TeX 独立行边界；已保留原 PDF。')
+                validate_insertion_environment(original, edit['start'], containers)
+                a = b = edit['start']
+            else:
+                a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers)
+            if blocks and a < blocks[-1]['end'] and (slot or blocks[-1]['slot']):
+                raise ValueError('空插入槽与另一审核项的比较范围重叠；已保留原 PDF，请核对范围。')
+            if blocks and a <= blocks[-1]['end'] and not (slot or blocks[-1]['slot']):
                 blocks[-1]['end'] = max(blocks[-1]['end'], b); blocks[-1]['edits'].append(edit)
             else:
-                blocks.append({'start': a, 'end': b, 'edits': [edit]})
+                blocks.append({'start': a, 'end': b, 'edits': [edit], 'slot': slot})
         reviewed = original
         for block in reversed(blocks):
             a, b = block['start'], block['end']

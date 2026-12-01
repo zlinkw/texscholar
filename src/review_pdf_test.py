@@ -13,6 +13,26 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_insertions_keep_sentence_context_and_reject_partial_groups(self):
+        text = 'The model is reliable. The result stays.'
+        point = text.index('reliable')
+        units = list(review_units(text, [{'id':'1', 'start':point, 'end':point, 'item':{'after':'very '}}]))
+        change = next(unit for unit in units if unit['kind'] != 'equal')
+        self.assertEqual(change['before'].strip(), 'The model is reliable.')
+        self.assertIn('very reliable', change['after'])
+        self.assertFalse(change['addition_only'])
+        for partial in ('}\\A\n', r'\textbf{unclosed'):
+            with self.assertRaisesRegex(ValueError, '比较范围'):
+                sentences(partial)
+
+    def test_insertion_environment_respects_prose_and_opaque_wrappers(self):
+        from review_pdf import validate_insertion_environment, PROSE_CONTAINERS
+        prefix = '\\begin{document}\n% \\begin{tabular}\n\\begin{verbatim}\n\\begin{fake}\n\\end{verbatim}\n'
+        text = prefix + '\\begin{quote}\nHere.\n\\end{quote}\n\\begin{tabular}{c}\nA\\\\\n\\end{tabular}\n\\end{document}'
+        validate_insertion_environment(text, text.index('Here.'), PROSE_CONTAINERS)
+        with self.assertRaisesRegex(ValueError, '无法安全放置'):
+            validate_insertion_environment(text, text.index('A\\\\'), PROSE_CONTAINERS)
+
     def test_explicit_groups_stay_outside_a_neighboring_sentence_comparison(self):
         text = 'The response is short.\nThe revised content is as follows:\n' + r'\begingroup\color{black}' + '\nExcerpt stays.\\par\\endgroup\n'
         units = list(review_units(text, [{'id': 'a', 'start': 0, 'end': len('The response is short.'),
@@ -309,6 +329,48 @@ class ReviewPDF(unittest.TestCase):
     review = NativeReview.review
     apply = NativeReview.apply
     proposal = NativeReview.proposal
+
+    def test_empty_slot_preview_keeps_adjacent_environments_and_options(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        main = self.root / 'main.tex'
+        source = ('\\documentclass{article}\n\\newenvironment{doneissue}{}{ }\n\\begin{document}\n'
+                  '\\begin{doneissue}\nPrevious question.\n\\end{doneissue}\n'
+                  '\\begin{doneissue}\nNext question.\n\\end{doneissue}\n\\end{document}\n')
+        main.write_text(source, encoding='utf-8')
+        NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); point = text.index('\\begin{doneissue}', text.index('\\end{doneissue}') + 1)
+        updated, block = r.prepare_block({'file':'main.tex','kind':'slot','start':point,'end':point,
+                                         'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw)); r = review()
+        options = [{'label':label,'after':f'Added {label} response.\n','reason':label} for label in 'ABC']
+        updated, item = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                                   'before':'','options':options})
+        r.persist(updated, digest(r.raw)); r = review(); version = r.state['edits'][item['id']]['versions'][-1]
+        before = (main.read_bytes(), r.raw)
+        with patch('review_pdf.prune_build_cache', return_value=[]):
+            result = preview(self.root, '.codex-review/state.json', main, item['id'], version, 'missing-git',
+                             str(BIN / ('latexdiff'+EXE)), str(BIN / ('latexmk'+EXE)), compare_id=item['id'])
+        derived = (Path(result['output'])/'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
+        segment = derived.split('% TEXSCHOLAR-SYNC-BEGIN '+item['id'],1)[1].split('% TEXSCHOLAR-SYNC-END '+item['id'],1)[0]
+        self.assertIn('Addition only; no corresponding original text.', segment)
+        self.assertNotIn('Previous question.', segment); self.assertNotIn('Next question.', segment)
+        self.assertNotIn('doneissue', segment)
+        self.assertEqual([segment.count('% TEXSCHOLAR-OPTION '+label) for label in 'ABC'], [1,1,1])
+        self.assertEqual(derived.count('Previous question.'), 1); self.assertEqual(derived.count('Next question.'), 1)
+        self.assertEqual((main.read_bytes(), review().raw), before)
+        self.assertTrue(Path(result['pdf']).is_file())
+        protected = [Path(result['pdf']), Path(result['navigation']), Path(result['pdf']).with_suffix('.synctex.gz')]
+        previous = {path:path.read_bytes() for path in protected}
+        r = review(); updated, _ = r.propose({'after':'\\undefinedAIInsertionCommand{Broken}\n'}, item['id'])
+        r.persist(updated, digest(r.raw)); r = review(); new_version = r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache', return_value=[]):
+            with self.assertRaisesRegex(ValueError, 'LaTeX 编译失败'):
+                preview(self.root, '.codex-review/state.json', main, item['id'], new_version, 'missing-git',
+                        str(BIN / ('latexdiff'+EXE)), str(BIN / ('latexmk'+EXE)))
+        self.assertEqual({path:path.read_bytes() for path in protected}, previous)
+
 
     def test_excerpt_preview_tracks_selected_snapshot_and_saved_formal_source(self):
         from source_review import Review, digest, Conflict

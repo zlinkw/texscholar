@@ -1,5 +1,17 @@
 # 问题审核与段落审核能力对照及优化
 
+## AI阶段：审核PDF空插入比较范围与TeX结构
+
+2026-12-01用户要求修复0.9.78审核PDF生成器，真实项目D:/Overleaf/TMI-DA-Marked-up Copy全程只读。更新175的回复关联aq/ar/hd/he/hf/hg失败，原日志.latex-build/review-diff/hd-21y4e_6q/；review.log明确doneissue在1033行开始却被1074行codexreviewold结束，latexmk退出12。用户已定位hg空插入，block_id=d39f1073-6380-44b6-8fab-77808f3979f3，现场偏移61787，锚点匹配且无块冲突；最小新增句仍被真实paragraph_span→review_units扩大为4438字符旧文，跨相邻问题和宏参数。执行前只读刷新实际状态和来源，不能把偏移当新写入授权。基线f8b601bc9d9bf1130d06aacca651e165e2444180，已fetch核HEAD==origin/master且clean；普通Windows非托管仓库。AI返修0。
+
+沿既有总控local/01a212c7-d736-7503-ab7a-9717a426fefb及唯一执行Terra local/01a21288-5815-7312-b496-006ade07bede；总控维护plan/index与最终diff/跨模块缺口，Terra独占产品、测试、隔离编译/PDF检查、execution和功能Git。一个完整修复批，不按helper拆提交；本支持增量随成功功能批提交。真实论文/审核状态/候选编号及A/B/C/批注/决定/依赖均保留，不迁移、不合并独立候选、不清缓存或手改真状态；不触用户窗口/默认pipe/MCP/真实AI，不删除文件对象截图，不新增性能测试、改超时或退役，不改全局配置/技能/TeX。暂不重载或重启。
+
+- [ ] AI1 Terra在隔离夹具通过实际生成调用链复现：独立零长插入吞入相邻问题、片段从闭合花括号起导致深度错误；以现场只读副本复现六项失败，保留原日志和真实退出。检查paragraph_span、sentences/_unit_spans、review_units及最终包装，区分供分析的上下文与实际修改/显示范围；独立插入只显示新增内容，句中插入保留必要句子上下文，完整格式环境/宏参数及分组边界不能被对照包装切断。复用既有解析，不简单全空插入强制独立段落，不靠扩大至相邻审稿问题或候选合并绕过；结构确实无法安全呈现时明确错误且保留旧PDF，不静默失去变更。
+- [ ] AI2 Terra补实际preview/生成回归：空槽、句中插入、相邻审稿问题、格式环境、宏参数、多个独立候选以及A/B/C/注释/换行等受影响边界；分别核旧文/新增范围和TeX成对结构。用现场aq/ar/hd/he/hf/hg原候选在隔离副本真实latexmk成功退出、PDF包含六项正确范围且无邻项吞入，必要页面渲染实看；只读源/state/候选依赖前后保持。故意编译失败时已有输出PDF及导航保持；所有失败、argv/cwd/env/stdout/stderr/真实exit保留。每实际Python业务child正向断言FakeHost/专属隔离根/非默认endpoint，真实只读导入也限定根，不连接真稿MCP或host。定向本轮受影响测试，不重复无关功能/性能/清理；无界面布局变化不机械启动VSCode。总控冻租约后审核diff及原证据，只补未覆盖具体缺口。
+- [ ] AI3 最终审核明确通过后沿原流程由原Terra必要发行检查、一次构建、正式Release及同一VSIX安装；版本实际预核不冲突（预计0.9.79），总控独立交付meta与三docs集中结案。不包后冒烟，不重载或重启，不把隔离PDF生成当真项目已更新。
+
+证据根D:/latex-writing-checks/review-pdf-insertion-20261201，AI-*目录记录。普通pwsh7/显式UTF8/Python -B -X utf8/Git精确stage/commit/push master:master/fetch；远端前移或权限Hook拒绝停止相关操作，不reset/rebase/merge/force/改remote。完整AI1–AI2冻结交总控审核后另派AI3，无待用户选择；根因与实现未知先隔离验证，不以用户复现信息替代实际成功编译。
+
 ## AH阶段：外置审核状态与候选迁移读取兼容
 
 AH已完成，返修1；[0.9.78正式发行](https://github.com/zlinkw/texscholar/releases/tag/v0.9.78)并安装同一VSIX。唯一构建源码254e593db0df003717eb74d628bb60b905b0df57，附注tag对象ba9fe6040e2a7b7f80fdd4a616b7dff54c2edd56指向该提交；总控独立核tag注释、正式Release三附件API digest与本地SHA、实际manifest和source=vsix/pinned登记0.9.78均通过，controller-ah-release-meta.py exit0。复用AH-check8及R1-check4有效覆盖，发行MCP两项与工具13项、唯一构建和同包安装exit0；原失败及Node DEP0169警告保留。真实论文、批注、候选、依赖和宿主登记未改，R2-Q2/R4-Q1科研返修未执行；未重载或重启，活动宿主加载未知。plan/index/execution集中提交同步结案，无待用户决定或产品阻断。
