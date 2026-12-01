@@ -138,14 +138,15 @@ ${assets.script ? `<script nonce="${nonce}" src="${assets.script}"></script>` : 
 }
 
 function phaseHtml(nonce) {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);padding:1em}button,select{margin:.4em}pre{white-space:pre-wrap}</style></head><body><h2>论文审核 · 问题阶段</h2><label>问题 <select id="choice" aria-label="选择完整审稿问题"></select></label><pre id="quote"></pre><p id="phase"></p><button id="prepare">准备撰写回复</button><button id="exception">无需正文修改，直接回复</button><button id="check">本轮已核对</button><button id="open" hidden>打开待审候选</button><p id="status" role="status"></p><script nonce="${nonce}">
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);padding:1em}button,select{margin:.4em}pre{white-space:pre-wrap}</style></head><body><h2>论文审核 · 问题阶段</h2><label>问题 <select id="choice" aria-label="选择完整审稿问题"></select></label><p id="filter"></p><button id="clearFilter">清除筛选条件</button><pre id="quote"></pre><p id="phase"></p><button id="prepare">准备撰写回复</button><button id="exception">无需正文修改，直接回复</button><button id="check">本轮已核对</button><button id="open" hidden>打开待审候选</button><p id="status" role="status"></p><script nonce="${nonce}">
     const api=acquireVsCodeApi(), instance=String(Date.now())+Math.random(); let rows=[],session,scope,selected='';
     const el=id=>document.getElementById(id), send=(type,extra={})=>api.postMessage({type,instance,session,...scope,...extra});
     function draw(){const row=rows.find(r=>r.key===selected);if(!row)return;el('choice').value=selected;el('quote').textContent=row.question.quote;el('phase').textContent=row.question.id+' · '+(row.phase||'关联待核对')+(!row.readiness?.ready&&row.readiness?.reason?' · '+row.readiness.reason:'')+((row.readiness?.blockers||[]).length?' · 等待正文 '+row.readiness.blockers.join('、'):'')+(row.checked?' · 本轮已核对':row.recheck?' · 需再核对':'');el('prepare').hidden=!['可撰写回复','回复待更新'].includes(row.phase);el('prepare').textContent=row.phase==='回复待更新'?'准备更新回复':'准备撰写回复';el('exception').hidden=!!row.readiness?.ready||row.readiness?.reason==='关联问题待核对'||row.phase==='正文审核中';}
     el('choice').onchange=()=>{selected=el('choice').value;draw();send('phaseSelect',{questionKey:selected});};
+    el('clearFilter').onclick=()=>send('phaseClearFilter');
     for(const [id,type] of [['prepare','phasePrepare'],['exception','phaseException'],['check','phaseCheck']])el(id).onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send(type,{questionKey:row.key,snapshot:row.snapshot});};
     el('open').onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send('phaseOpen',{questionKey:row.key,snapshot:row.snapshot});};
-    window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;el('choice').replaceChildren();for(const row of rows){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file;el('choice').appendChild(o);}el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;else if(m.type==='phaseClosed'){for(const id of ['choice','prepare','exception','check','open'])el(id).disabled=true;el('status').textContent=m.message;}});
+    window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;el('choice').replaceChildren();for(const row of rows){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file;el('choice').appendChild(o);}const f=m.filter;el('filter').textContent='当前筛选：搜索 '+(f.query||'全部')+' · 类型 '+({manuscript:'正文',response:'回复'}[f.kind]||'全部')+' · 批注 '+(f.notes?'仅有批注':'全部');el('clearFilter').disabled=!(f.query||f.kind||f.notes);el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;else if(m.type==='phaseClosed'){for(const id of ['choice','prepare','exception','check','open','clearFilter'])el(id).disabled=true;el('status').textContent=m.message;}});
     api.postMessage({type:'phaseReady',instance});</script></body></html>`;
 }
 
@@ -508,7 +509,7 @@ function createWorkbench(vscode, context, services) {
         const session=services.session(active), rows=questionTable(active);
         const saved=context.workspaceState.get('reviewQuestionPosition', {})[JSON.stringify([active.repo,active.owner])];
         post({type:'phaseContent',scope:{repo:active.repo,owner:active.owner},session,questions:rows,
-            selected:questionPosition || (saved?.session===session ? saved.key : ''),hasCandidates:lastRecords.size>0});
+            selected:questionPosition || (saved?.session===session ? saved.key : ''),hasCandidates:lastRecords.size>0,filter:navigationFilter});
     }
     async function showPhases(scope) {
         if (!await allowSwitch()) return;
@@ -766,6 +767,7 @@ function createWorkbench(vscode, context, services) {
         if (phaseOnly) {
             if (message.type==='phaseReady') {client=message.instance;ready=true;sendPhases();return;}
             if (!active || message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==services.session(active)) return;
+            if (message.type==='phaseClearFilter') {navigationFilter={...navigationFilter,query:'',kind:'',notes:false};sendPhases();return;}
             const row=questionTable(active).find(item=>item.key===message.questionKey);
             if (!row) return;
             if (message.type==='phaseSelect') {

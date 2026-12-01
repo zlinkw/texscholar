@@ -735,6 +735,30 @@ test('workbench opens question stages without candidate identity', async () => {
     assert.equal(messages.findLast(m=>m.type==='content').c.id,'a');
 });
 
+test('phase page shows and explicitly clears inherited filters without changing question', async () => {
+    let receive; const messages=[],repo='/fixture',owner='state',session='s',values={};
+    const q={id:'Q2',file:'review.txt',quote:'Second question'},key=JSON.stringify([q.id,q.file,q.quote]);
+    const make=(id,location)=>({c:{repo,owner,id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,edit:{file:'main.tex',kind:'response',status:'pending',versions:['v1'],requests:[],location,questions:[q]},options:[{label:'A',after:'New'}]}});
+    let records=new Map([['a',make('a','old subject')]]),entries=[{id:'a',version:'v1',kind:'response'}];
+    const row=()=>({key,question:q,phase:'回复审核中',readiness:{ready:true},entries,snapshot:JSON.stringify(entries)});
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),questions:()=>[row()]};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=v;}}},services);
+    view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'card'});
+    await receive({type:'filter',instance:'card',id:'a',version:'v1',filter:{query:'old subject',kind:'manuscript',notes:true,queue:'active'}});
+    await view.showPhases({repo,owner});await receive({type:'phaseReady',instance:'phase'});
+    await receive({type:'phaseSelect',instance:'phase',repo,owner,session,questionKey:key});
+    records=new Map([['b',make('b','new response')]]);entries=[{id:'b',version:'v1',kind:'response'}];view.sync(records,{repo,owner});
+    assert.deepEqual(messages.findLast(m=>m.type==='phaseContent').filter,{query:'old subject',kind:'manuscript',notes:true,queue:'active'});
+    await receive({type:'phaseOpen',instance:'phase',repo,owner,session,questionKey:key,snapshot:row().snapshot});assert.equal(view.active.id,undefined);
+    await receive({type:'phaseClearFilter',instance:'phase',repo,owner,session});
+    const phase=messages.findLast(m=>m.type==='phaseContent');assert.equal(phase.selected,key);assert.deepEqual(phase.filter,{query:'',kind:'',notes:false,queue:'active'});
+    values.reviewPostponed={[JSON.stringify([repo,owner,session])]:['b']};
+    await receive({type:'phaseOpen',instance:'phase',repo,owner,session,questionKey:key,snapshot:row().snapshot});assert.equal(view.active.id,undefined);
+    values.reviewPostponed={};
+    await receive({type:'phaseOpen',instance:'phase',repo,owner,session,questionKey:key,snapshot:row().snapshot});assert.equal(view.active.id,'b');
+});
+
 test('advance respects excluded candidates in subsequent questions', async () => {
     for (const mask of ['postponed','filter','no-candidate-filter','conflict']) for (const mode of ['single','batch']) {
         let receive, view; const messages=[], session='s', repo='/fixture', owner='state';

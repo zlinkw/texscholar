@@ -410,8 +410,15 @@ function createInlineReview(vscode, context, execute = run) {
         }
         fileRows = [...files.values()];
         for (const stage of latestReviewState?.question_stages || []) {
+            if (!latestReviewScope) continue;
+            if (stage.readiness?.reason === '关联问题待核对') {
+                const item = new vscode.TreeItem(stage.question.id + ' · 关联问题待核对', vscode.TreeItemCollapsibleState.None);
+                item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'question-review', stage.question]);
+                item.tooltip = stage.question.quote; item.children = []; fileRows.push(item);
+                continue;
+            }
             const action = stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '回复待更新' ? 'update' : stage.phase === '正文待处理' ? 'exception' : undefined;
-            if (!action || !latestReviewScope) continue;
+            if (!action) continue;
             const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : action === 'update' ? '准备更新回复' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
             item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
             item.tooltip = stage.question.quote;

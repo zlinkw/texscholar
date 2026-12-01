@@ -198,6 +198,17 @@ test('workbench reopens question stages with no pending candidates', async () =>
     await f.receive({type:'ready',instance:'candidate'});assert.equal(f.packets.findLast(m=>m.type==='content').c.id,'a');
 });
 
+test('directory shows unmatched question without offering invalid exception', async () => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    const q={id:'Q1',file:'paper.tex',quote:'First sentence.'};f.edit.status='accepted';f.edit.questions=[q];
+    let reason='关联问题待核对';f.cardsTransform=p=>({...p,question_stages:[{question:q,phase:'正文待处理',readiness:{ready:false,reason,blockers:[]}}]});
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    assert(f.rows().some(row=>String(row.label).includes('关联问题待核对')&&!row.command));
+    assert(!f.rows().some(row=>row.command?.arguments?.[0]?.action==='exception'));
+    reason='正文修改被拒绝';await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    assert(f.rows().some(row=>row.command?.arguments?.[0]?.action==='exception'));
+});
+
 test('phase page opens only selected question and editor shortcut targets its source', async () => {
     const f=hostFixture({questionStore:true});await f.ui.ready;
     const q1={id:'Q1',file:'paper.tex',quote:'First'},q2={id:'Q2',file:'paper.tex',quote:'Second'},q3={id:'Q3',file:'paper.tex',quote:'Third'};
