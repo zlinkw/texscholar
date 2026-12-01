@@ -251,6 +251,20 @@ test('phase page opens only selected question and editor shortcut targets its so
     assert(g.backendCalls.some(call=>call.args.includes('decide')&&call.args.includes('2')));assert(!g.notices.some(message=>message.includes('缺少明确 ID')));
 });
 
+test('assistant routes shared reply through the other question prerequisite', async () => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    const q1={id:'Q1',file:'paper.tex',quote:'First sentence.'},q2={id:'Q2',file:'paper.tex',quote:'Second sentence.'};
+    f.edit.status='accepted';f.edit.questions=[q1];
+    f.allCards['3']={...structuredClone(f.data),edit:{...structuredClone(f.edit),status:'pending',questions:[q2]}};
+    f.allCards.a={...structuredClone(f.data),edit:{...structuredClone(f.edit),kind:'response',status:'pending',questions:[q1,q2],response_readiness:{ready:false,reason:'等待正文接收或核对关联',blockers:['3'],questions:[]}}};
+    f.cardsTransform=p=>({...p,question_stages:[{question:q1,phase:'回复审核中',readiness:{ready:true,blockers:[]}},{question:q2,phase:'正文审核中',readiness:{ready:false,blockers:['3']}}]});
+    f.vscode.window.showQuickPick=async choices=>choices.find(x=>x.row?.question.id==='Q1');
+    const task=await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root,true);
+    assert(task.goal.includes('先准备必要正文的返修'));assert(task.goal.includes('Q2'));assert(task.readRequest.ids.includes('3'));assert.match(task.preview,/3/);
+    f.allCards.a.edit.response_readiness={ready:true,blockers:[]};f.allCards['3'].edit.status='accepted';
+    const ready=await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root,true);assert(ready.goal.includes('待审回复及批注准备返修'));assert(ready.readRequest.ids.includes('a'));
+});
+
 test('assistant response command selects exact problem and routes blocked and update stages', async () => {
     const f=hostFixture(); await f.ui.ready;
     const q={id:'Q2',file:path.basename(f.file),quote:'Precise reviewer question'};

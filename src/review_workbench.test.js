@@ -35,6 +35,8 @@ test('question stage hides exception when question identity needs review', () =>
     const start=source.indexOf('function renderQuestionStage('),end=source.indexOf('\nfunction questionEntries(',start);
     vm.runInNewContext(source.slice(start,end),c);c.renderQuestionStage();assert(exception.hidden);assert.match(text.textContent,/关联问题待核对/);
     row.readiness.reason='正文被拒绝';c.renderQuestionStage();assert.equal(exception.hidden,false);
+    row.phase='回复审核中';row.readiness={ready:true};row.blockedResponses=[{id:'a',questions:[{id:'Q1'},{id:'Q2'}],readiness:{blockers:['3']}}];c.renderQuestionStage();
+    assert.match(text.textContent,/共享回复等待正文 3.*Q2/);assert.equal(prepare.hidden,false);assert.equal(prepare.textContent,'准备正文返修');
 });
 
 test('page actions pass displayed project to handoff and backup retry', async () => {

@@ -478,11 +478,12 @@ function renderQuestionStage(key) {
     const blockers = row.readiness?.blockers || [];
     $('questionStageText').textContent = row.question.id + ' · ' + (row.phase || '关联待核对') +
         (blockers.length ? ' · 等待正文 ' + blockers.join('、') : '') +
+        (row.blockedResponses?.length ? ' · 共享回复等待正文 ' + row.blockedResponses.flatMap(e=>e.readiness.blockers||[]).join('、') + ' · 关联问题 ' + [...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、') : '') +
         (row.readiness?.reason === '关联问题待核对' ? ' · 关联问题待核对' : '') +
         (row.needsReview ? ' · 回复需重新适配或复核' : '');
     const prepare=root.querySelector('[data-action="prepareResponse"]');
-    prepare.hidden = !['可撰写回复','回复待更新'].includes(row.phase);
-    prepare.textContent = row.phase === '回复待更新' ? '准备更新回复' : '准备撰写回复';
+    prepare.hidden = !row.blockedResponses?.length && !['可撰写回复','回复待更新'].includes(row.phase);
+    prepare.textContent = row.blockedResponses?.length ? '准备正文返修' : row.phase === '回复待更新' ? '准备更新回复' : '准备撰写回复';
     root.querySelector('[data-action="confirmResponseException"]').hidden = !!row.readiness?.ready || row.readiness?.reason === '关联问题待核对' || row.phase === '正文审核中';
 }
 function questionEntries() {

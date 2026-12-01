@@ -71,7 +71,8 @@ function questionRows(state, checked = {}, locations = new Map()) {
         row.entries.sort((a,b) => a.id.localeCompare(b.id, undefined, {numeric:true}));
         const stage = (state.question_stages || []).find(value => ['id','file','quote'].every(key => value.question[key] === row.question[key]));
         if (stage) Object.assign(row, {phase:stage.phase, readiness:stage.readiness, needsReview:stage.needs_review});
-        row.snapshot = JSON.stringify({entries:row.entries, phase:row.phase, readiness:row.readiness, needsReview:row.needsReview});
+        row.blockedResponses=row.entries.filter(e=>e.kind==='response' && OPEN.has(e.status) && e.readiness?.ready===false && (e.readiness.blockers?.length || e.readiness.questions?.length)).map(e=>({id:e.id,questions:e.questions,readiness:e.readiness}));
+        row.snapshot = JSON.stringify({entries:row.entries, phase:row.phase, readiness:row.readiness, needsReview:row.needsReview, blockedResponses:row.blockedResponses});
         return row;
     });
 }
@@ -974,6 +975,7 @@ function createInlineReview(vscode, context, execute = run) {
             const stage = (state.question_stages || []).find(item => sameQuestion(item.question));
             if (!session || state.session !== session || !stage) throw new Error('审核批次或问题已变化，请重新核对。');
             const row = questionRows(state).find(item => sameQuestion(item.question));
+            const blocked = row?.blockedResponses || [];
             for (const entry of row?.entries || []) cleanBuffers(c, entry.file);
             cleanBuffers(c, question.file);
             if (action === 'exception') {
@@ -982,20 +984,22 @@ function createInlineReview(vscode, context, execute = run) {
                 return '作者确认已保存；未撰写或接收回复。';
             }
             const expected = {update:'回复待更新', prepare:'可撰写回复', review:'回复审核中'};
-            if (action === 'manuscript' ? stage.readiness.ready : stage.phase !== expected[action] || !stage.readiness.ready) throw new Error('正文条件或回复状态已变化，请重新核对。');
-            const ids = (row?.entries || []).filter(entry => action === 'manuscript' ? entry.kind === 'manuscript' : entry.status === 'accepted' || action === 'review' && entry.kind === 'response').map(entry => entry.id);
+            if (action === 'manuscript' ? stage.readiness.ready && !blocked.length : stage.phase !== expected[action] || !stage.readiness.ready || blocked.length) throw new Error('正文条件或回复状态已变化，请重新核对。');
+            const ids = [...new Set([...(row?.entries || []).filter(entry => action === 'manuscript' ? entry.kind === 'manuscript' : entry.status === 'accepted' || action === 'review' && entry.kind === 'response').map(entry => entry.id), ...(action === 'manuscript' ? blocked.flatMap(entry=>entry.readiness.blockers || []) : [])])];
+            if (action === 'manuscript') for (const id of ids) if (state.edits[id]) cleanBuffers(c,state.edits[id].file);
             const request = {project:c.repo,state:c.owner,...(ids.length ? {ids} : {files:[question.file]}),expected_plugin_version:require('../package.json').version};
             const goal = action === 'manuscript' ? '先准备必要正文的返修，不生成回复候选' : action === 'review' ? '按所选问题的现有待审回复及批注准备返修，保留原编号' : action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选';
-            const text = `请为以下精确问题${goal}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n审核批次：${session}\n`;
+            const text = `请为以下精确问题${goal}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n共享回复的其他关联与阻断：${JSON.stringify(blocked)}\n审核批次：${session}\n`;
             const verify = async () => {
                 for (const entry of row?.entries || []) cleanBuffers(c, entry.file);
+                if (action === 'manuscript') for (const id of ids) if (state.edits[id]) cleanBuffers(c,state.edits[id].file);
                 cleanBuffers(c, question.file);
                 const fresh = await backend(c, ['status']);
                 if (fresh.sha256 !== state.sha256 || fresh.session !== session) throw new Error('审核状态已变化；未加入输入区。');
             };
             if (prepareOnly) return {goal:text, readRequest:request, verify,
                 preview:question.id + ' · ' + stage.phase + '\n' + question.quote +
-                    (stage.readiness.blockers?.length ? '\n等待正文：' + stage.readiness.blockers.join('、') : '')};
+                    (stage.readiness.blockers?.length || blocked.length ? '\n等待正文：' + [...new Set([...(stage.readiness.blockers || []),...blocked.flatMap(entry=>entry.readiness.blockers || [])])].join('、') + (blocked.length ? ' · 关联问题 ' + [...new Set(blocked.flatMap(entry=>entry.questions.map(q=>q.id)))].join('、') : '') : '')};
             if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有添加上下文命令；未发送。');
             const parent = path.join(c.repo, '.codex-review', 'requests');
             await fs.mkdir(parent, {recursive:true});
@@ -1514,7 +1518,7 @@ function createInlineReview(vscode, context, execute = run) {
             vscode.window.showInformationMessage('此问题本轮审核已结束，当前无需准备回复。');
             return;
         }
-        const action = !picked.row.readiness.ready ? 'manuscript' : picked.row.phase === '回复待更新' ? 'update' : picked.row.phase === '回复审核中' ? 'review' : 'prepare';
+        const action = !picked.row.readiness.ready || picked.row.blockedResponses?.length ? 'manuscript' : picked.row.phase === '回复待更新' ? 'update' : picked.row.phase === '回复审核中' ? 'review' : 'prepare';
         const message = await responseAction(c, picked.row.question, state.session, action, prepareOnly);
         if (prepareOnly) return message;
         vscode.window.showInformationMessage(message);
