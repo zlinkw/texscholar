@@ -27,10 +27,19 @@ function staleBatchSelections(selection, directory) {
     return [...selection.values()].filter(selected => !directory.some(item => item.id === selected.id && item.version === selected.version && !item.postponed && item.source_match !== false && item.readiness?.ready !== false && (item.options || ['A','B','C']).includes(selected.option)));
 }
 
-function nextQuestionItem(rows, eligible, key) {
+function nextQuestionItem(rows, eligible, key, directory, filter) {
     const index = rows.findIndex(row => row.key === key);
     const following = index < 0 ? rows : rows.slice(index + 1);
     for (const row of following) {
+        const candidates = directory.filter(item => row.entries.some(entry => entry.id === item.id));
+        if (candidates.length && !filterItems(candidates, {...filter, queue:'active'}).length) continue;
+        if (!candidates.length) {
+            const stage = {id:row.question.id, file:row.question.file, location:row.question.quote,
+                summary:row.question.quote, questions:[row.question.id], postponed:false,
+                kind:['可撰写回复','回复待更新','回复审核中'].includes(row.phase) ? 'response' : 'manuscript',
+                requests:row.entries.reduce((count, entry) => count + (entry.requests?.length || 0), 0)};
+            if (!filterItems([stage], {...filter, queue:'active'}).length) continue;
+        }
         const items = eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         const manuscript = items.find(value => value.kind === 'manuscript');
         const item = manuscript || (row.readiness?.ready === false ? undefined : items.find(value => value.kind === 'response'));
@@ -431,7 +440,7 @@ function createWorkbench(vscode, context, services) {
         }
         if (!next) next = related?.find(item => item.kind === 'response');
         if (!next && original) {
-            const following = nextQuestionItem(questionTable(c), eligible, original.key);
+            const following = nextQuestionItem(questionTable(c), eligible, original.key, directory(c), navigationFilter);
             if (following) {
                 next = following.item; questionPosition = following.row.key;
                 const positions = {...context.workspaceState.get('reviewQuestionPosition', {})};
@@ -1274,7 +1283,7 @@ function createWorkbench(vscode, context, services) {
                 }
                 if (!next && question) next = eligible.find(item=>relatedIds.has(item.id));
                 if (!next && question) {
-                    const following=nextQuestionItem(questionTable(c),eligible,question.key);
+                    const following=nextQuestionItem(questionTable(c),eligible,question.key,remaining,navigationFilter);
                     if (following) {
                         next=following.item; questionPosition=following.row.key;
                         if (context.workspaceState) {

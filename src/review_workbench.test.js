@@ -701,6 +701,36 @@ test('deciding a response advances to the next question before later responses',
     assert.equal(view.active.id,'2'); assert.equal(view.questionPosition,keys[1]); assert(records.has('b'));
 });
 
+test('advance respects excluded candidates in subsequent questions', async () => {
+    for (const mask of ['postponed','filter','no-candidate-filter','conflict']) for (const mode of ['single','batch']) {
+        let receive, view; const messages=[], session='s', repo='/fixture', owner='state';
+        const queue=JSON.stringify([repo,owner,session]);
+        const values={reviewPostponed:{[queue]:mask==='postponed'?['2']:[]}};
+        const workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
+        const keys=['Q1','Q2','Q3'].map(id=>JSON.stringify([id,'q',id]));
+        const make=(id,kind)=>({c:{repo,owner,id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,
+            edit:{file:'m',kind,status:'pending',versions:['v1'],requests:[],location:id==='2'?'other':'keep'},options:[{label:'A',after:'New'}]}});
+        const records=new Map([['a',make('a','response')],['2',make('2','manuscript')],['b',make('b','response')]]);
+        if(mask==='no-candidate-filter') records.delete('2');
+        if(mask==='conflict') records.get('2').data.edit.source_match=false;
+        const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+        const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),
+            style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+            directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),
+            questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},phase:i===0?'本轮审核结束':i===1?'正文审核中':'回复审核中',
+                readiness:{ready:i!==1,blockers:i===1?['2']:[]},entries:[{id:['a','2','b'][i]}],snapshot:'[]'})),
+            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {};}};
+        view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'page'});
+        await receive({type:'reviewMode',instance:'page',repo,owner,id:'a',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
+        if(mask==='filter'||mask==='no-candidate-filter')await receive({type:'filter',instance:'page',id:'a',version:'v1',filter:{query:'keep',kind:'',notes:false,queue:'active'}});
+        if(mode==='single')await receive({type:'accept',instance:'page',id:'a',version:'v1',option:'A'});
+        else await receive({type:'acceptBatch',instance:'page',id:'a',version:'v1',session,items:[{id:'a',version:'v1',option:'A'}],questionKey:keys[0]});
+        if(mask==='conflict') {assert.equal(view.questionPosition,keys[1]);assert.equal(messages.findLast(m=>m.type==='responsePhase').questionKey,keys[1]);}
+        else {assert.equal(view.active.id,'b',`${mask} ${mode}`);assert.equal(view.questionPosition,keys[2]);}
+        assert.equal(records.has('2'),mask!=='no-candidate-filter');
+    }
+});
+
 test('advance stops at next question needing preparation or a blocked decision', async () => {
     for (const phase of ['可撰写回复','正文待处理']) for (const mode of ['single','batch']) {
         let receive,view,prepared;const values={},messages=[],session='s';

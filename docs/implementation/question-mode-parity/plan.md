@@ -2,6 +2,8 @@
 
 ## AO阶段：剩余功能接线与状态生命周期闭环
 
+AO首次三批冻结3c60de7882be1945d6c14872f52b830484524e9a统一审核未通过，执行返修1。总控已审16文件最终差异及必要消费者，核AO1后端/MCP和真实隔离bare备份精简、AO2消息链/私有界面、AO3助手/备份导出及续链有效证据；原首败、AO3-ui7非预期只读GitHub查询404及ui8隔离修正保留。新增正常导航回归：nextQuestionItem在eligible无匹配时按phase直接停留，使有现存候选但被暂缓或当前筛选排除的下一问题仍截住推进。controller-ao-navigation.cjs实际createWorkbench单项/批量消息链，对暂缓和搜索筛选四组合均复现停Q2而非可审Q3，真实exit1；原argv/cwd/stdout/stderr在D:/latex-writing-checks/review-pdf-insertion-20261201/controller-ao-navigation。返修仅区分真正无候选准备/阻断阶段与已有候选主动排除范围，保留正文先于回复、共享问题、筛选/暂缓、草稿及较新导航；补四原红例及真正无候选准备/阻断的有界回归。原有效AO1/AO3和无布局变化UI证据复用，不重复整组，不提前发行。支持plan/index随成功返修批集中提交同步，冻结后总控复审再派AO4。
+
 2026-12-01用户批准七项排查结果及三批完整计划，明确“开始”。目标仅修正常功能、接线与顺序，不扩展兜底/异常捕获/重试/超时/性能或全仓重构。基线0df3079c2946a64f8957c1ad397dcea74c159197，当前HEAD==origin/master且clean，0.9.82已正式发行安装、AN执行返修2已结案；AO执行返修0。按下列三批连续实现、集中验证并各自提交同步；完整冻结交总控统一最终审核，通过后另派一次正式发行同包安装（预计0.9.83，实际预核），暂不重载或重启。无待用户选择。
 
 七项已批准缺口：①nextQuestionItem仅找现存候选，Q1回复接收后跳过正文已接收但无回复候选的Q2，进入Q3；真实工作台消息链内存夹具已复现active=b/Q3且无responsePhase。②cards将已拒绝旧回复计入needs_review，旧回复拒绝→正文更新→新回复接收后仍为回复待更新；D:/latex-writing-checks/review-pdf-insertion-20261201/AN-audit-rejected真实后端exit1，日志和FakeHost/根/私有endpoint证明保留。③sync_block生成内容已变化的新版时未传播deps陈旧；④普通正文依赖项成功返修后未解除旧freshness，后续精简仍被排除；AO-audit-dependencies实际后端两项均失败exit1，原argv/cwd/env/stdout/stderr/child-proof在同名目录，产品源码未改。⑤chooseTask的response分支提前handled返回，跳过共同queued(true)及版本/聊天目标准备；首次startup configure(connect=false)已核connected=false/config未创建，非真实MCP调用。⑥finishAction及exportCleanSource依赖activeTextEditor，审核页无活动源码编辑器时拿不到已有项目；备份实际入口函数内存调用已拒绝，导出同条件静态核实，尚非真实UI结果。⑦questionRows的snapshot仅entries，阶段/就绪变化可保持旧“本轮已核对”；实际questionRows及sameQuestionSnapshot内存检查已复现可撰写回复→正文待处理仍equal。①⑤⑥⑦原始结果在总控聊天，不能伪称均有磁盘日志或UI通过；⑦初次抽取函数误含下一const导致SyntaxError，修正夹具边界后真实复现，非产品失败。必要源码按需读取，不重灌AN历史。
