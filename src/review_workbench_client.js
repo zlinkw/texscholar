@@ -579,7 +579,7 @@ function renderQuestionMode() {
     questionObserver?.disconnect(); questionNodes.clear(); questionSources.clear();
     const choice = $('questionModeChoice'), previous = selectedQuestion;
     choice.replaceChildren();
-    const visible = questionRows.filter(row => row.entries.length);
+    const visible = questionRows;
     for (const row of visible) {
         const option=document.createElement('option'); option.value=row.key;
         const duplicates = visible.filter(other => other.question.id === row.question.id && other.question.file === row.question.file);

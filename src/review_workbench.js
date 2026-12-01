@@ -137,8 +137,21 @@ dialog{background:var(--vscode-editor-background);color:var(--vscode-editor-fore
 ${assets.script ? `<script nonce="${nonce}" src="${assets.script}"></script>` : ''}<script nonce="${nonce}">${diff}</script><script nonce="${nonce}">${math}</script><script nonce="${nonce}">${filterItems.toString()}\n${staleBatchSelections.toString()}\n${client}</script></body></html>`;
 }
 
+function phaseHtml(nonce) {
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);padding:1em}button,select{margin:.4em}pre{white-space:pre-wrap}</style></head><body><h2>论文审核 · 问题阶段</h2><label>问题 <select id="choice" aria-label="选择完整审稿问题"></select></label><pre id="quote"></pre><p id="phase"></p><button id="prepare">准备撰写回复</button><button id="exception">无需正文修改，直接回复</button><button id="check">本轮已核对</button><button id="open" hidden>打开待审候选</button><p id="status" role="status"></p><script nonce="${nonce}">
+    const api=acquireVsCodeApi(), instance=String(Date.now())+Math.random(); let rows=[],session,scope,selected='';
+    const el=id=>document.getElementById(id), send=(type,extra={})=>api.postMessage({type,instance,session,...scope,...extra});
+    function draw(){const row=rows.find(r=>r.key===selected);if(!row)return;el('choice').value=selected;el('quote').textContent=row.question.quote;el('phase').textContent=row.question.id+' · '+(row.phase||'关联待核对')+((row.readiness?.blockers||[]).length?' · 等待正文 '+row.readiness.blockers.join('、'):'')+(row.checked?' · 本轮已核对':row.recheck?' · 需再核对':'');el('prepare').hidden=!['可撰写回复','回复待更新'].includes(row.phase);el('prepare').textContent=row.phase==='回复待更新'?'准备更新回复':'准备撰写回复';el('exception').hidden=!!row.readiness?.ready||row.phase==='正文审核中';}
+    el('choice').onchange=()=>{selected=el('choice').value;draw();send('phaseSelect',{questionKey:selected});};
+    for(const [id,type] of [['prepare','phasePrepare'],['exception','phaseException'],['check','phaseCheck']])el(id).onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send(type,{questionKey:row.key,snapshot:row.snapshot});};
+    el('open').onclick=()=>send('phaseOpen');
+    window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;el('choice').replaceChildren();for(const row of rows){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file;el('choice').appendChild(o);}el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;});
+    api.postMessage({type:'phaseReady',instance});</script></body></html>`;
+}
+
 function createWorkbench(vscode, context, services) {
     let panel, active, loaded, dirty = false, noteDirty = false, handling = false, pending, hasPending = false;
+    let phaseOnly = false;
     let noteSelectionScope, noteItems = [];
     const pendingSynchronized = new Map();
     const translations = new Map();
@@ -491,6 +504,27 @@ function createWorkbench(vscode, context, services) {
         }
         if (translate) autoTranslate();
     }
+    function sendPhases() {
+        const session=services.session(active), rows=questionTable(active);
+        const saved=context.workspaceState.get('reviewQuestionPosition', {})[JSON.stringify([active.repo,active.owner])];
+        post({type:'phaseContent',scope:{repo:active.repo,owner:active.owner},session,questions:rows,
+            selected:questionPosition || (saved?.session===session ? saved.key : ''),hasCandidates:lastRecords.size>0});
+    }
+    async function showPhases(scope) {
+        if (!await allowSwitch()) return;
+        lastRecords=new Map();
+        ++showRequest; active={repo:scope.repo,owner:scope.owner}; loaded=undefined; phaseOnly=true;
+        dirty=noteDirty=false; questionPosition=''; ready=false; client=undefined;
+        if (!panel) {
+            panel=vscode.window.createWebviewPanel('texscholarReview','论文审核',vscode.ViewColumn.One,{enableScripts:true,localResourceRoots:[vscode.Uri.file(path.join(__dirname,'vendor','katex'))],retainContextWhenHidden:false});
+            panel.webview.onDidReceiveMessage(receive);
+            panel.onDidChangeViewState(({webviewPanel})=>{if(!webviewPanel.visible)ready=false;});
+            panel.onDidDispose(()=>{panel=active=loaded=pending=sourceSelection=undefined;phaseOnly=ready=hasPending=dirty=noteDirty=handling=false;
+                lastRecords=new Map();pendingSynchronized.clear();showRequest++;uiState=notice=client=reading=relatedReturn=restoredDraft=batchScope=pendingCardAction=pendingQuestion=pendingAdaptation=undefined;
+                batchItems=[];translationEpoch++;translations.clear();questionTranslations.clear();questionVisible.clear();paragraphVisible.clear();questionView='';});
+        } else panel.reveal();
+        panel.webview.html=phaseHtml(crypto.randomBytes(16).toString('hex'));
+    }
     async function allowSwitch() {
         if (!dirty && !noteDirty) return true;
         const before = key(active);
@@ -571,6 +605,7 @@ function createWorkbench(vscode, context, services) {
         if (request !== showRequest || session && services.session(c) !== session) return;
         const scope = selectionScope(c, session);
         if (batchScope !== scope) {batchScope = scope; batchItems = [];}
+        const wasPhase=phaseOnly; phaseOnly=false;
         active = {...c}; loaded = data; dirty = noteDirty = false; hasPending = false; sourceSelection = undefined;
         paragraphVisible.clear(); questionVisible.clear(); questionView=''; translationEpoch++;
         uiState = notice = handoffRetry = restoredDraft = undefined;
@@ -585,6 +620,10 @@ function createWorkbench(vscode, context, services) {
                 uiState = notice = client = reading = relatedReturn = restoredDraft = batchScope = pendingCardAction = pendingQuestion = pendingAdaptation = undefined; batchItems = []; translationEpoch++; translations.clear(); questionTranslations.clear(); questionVisible.clear(); paragraphVisible.clear(); questionView='';});
             const asset = name => panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname, 'vendor', 'katex', name))).toString();
             panel.webview.html = html(crypto.randomBytes(16).toString('hex'), {source: panel.webview.cspSource, css: asset('katex.min.css'), script: asset('katex.min.js')});
+        } else if (wasPhase) {
+            ready=false; panel.reveal();
+            const asset=name=>panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname,'vendor','katex',name))).toString();
+            panel.webview.html=html(crypto.randomBytes(16).toString('hex'),{source:panel.webview.cspSource,css:asset('katex.min.css'),script:asset('katex.min.js')});
         } else {panel.reveal(); sendContent();}
         const selected = services.activeChanged?.(active);
         if (advance) Promise.resolve(selected).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
@@ -593,6 +632,7 @@ function createWorkbench(vscode, context, services) {
     function sync(records, scope, synchronized = new Set()) {
         if (!active || active.repo !== scope.repo || active.owner !== scope.owner) return;
         lastRecords = records;
+        if (phaseOnly) {sendPhases(); return;}
         const next = records.get(active.id);
         post({type: 'directory', directory: directory()});
         post({type: 'feedbackRows', rows: services.feedbackRows?.(active) || []});
@@ -723,6 +763,31 @@ function createWorkbench(vscode, context, services) {
         });
     }
     async function receive(message) {
+        if (phaseOnly) {
+            if (message.type==='phaseReady') {client=message.instance;ready=true;sendPhases();return;}
+            if (!active || message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==services.session(active)) return;
+            if (message.type==='phaseOpen') {const next=lastRecords.values().next().value;if(next)await show(next.c);return;}
+            const row=questionTable(active).find(item=>item.key===message.questionKey);
+            if (!row) return;
+            if (message.type==='phaseSelect') {
+                questionPosition=row.key;
+                const positions={...context.workspaceState.get('reviewQuestionPosition',{})};
+                positions[JSON.stringify([active.repo,active.owner])]={session:message.session,key:row.key};
+                await context.workspaceState.update('reviewQuestionPosition',positions);return;
+            }
+            if (!['phasePrepare','phaseException','phaseCheck'].includes(message.type)) return;
+            if (row.snapshot!==message.snapshot) return post({type:'phaseResult',message:'问题已变化，请重新核对。'});
+            if (message.type==='phaseCheck') {
+                const scope=JSON.stringify([active.repo,active.owner,message.session]),saved={...context.workspaceState.get('reviewQuestionChecks',{})};
+                saved[scope]={...saved[scope],[row.key]:row.snapshot};await context.workspaceState.update('reviewQuestionChecks',saved);sendPhases();return;
+            }
+            try {
+                const action=message.type==='phaseException'?'exception':row.phase==='回复待更新'?'update':'prepare';
+                const result=await services.responseAction(active,row.question,message.session,action);
+                post({type:'phaseResult',message:result});
+            } catch(error) {post({type:'phaseResult',message:error.message});}
+            return;
+        }
         if (message.type === 'checkUpdates') {
             try {
                 await vscode.commands.executeCommand('localLatex.checkForUpdates');
@@ -1359,7 +1424,7 @@ function createWorkbench(vscode, context, services) {
         else post({type:'openAdaptation', c:active, session:target.session});
     }
     context.subscriptions.push({dispose() {panel?.dispose();}});
-    return {show, sync, observeSession, setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
+    return {show, showPhases, sync, observeSession, setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
         advanceAfter,
         coordinating(scope, busy) {

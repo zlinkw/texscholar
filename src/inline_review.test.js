@@ -130,6 +130,20 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
 
+test('workbench reopens question stages with no pending candidates', async () => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    const question={id:'Q2',file:path.basename(f.file),quote:'Precise reviewer question'};
+    f.edit.status='accepted';f.cardsTransform=packet=>({...packet,question_stages:[{question,phase:'可撰写回复',readiness:{ready:true,blockers:[]}}]});
+    const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);await f.ui.open();
+    await f.receive({type:'phaseReady',instance:'phase'});
+    assert.equal(f.packets.findLast(m=>m.type==='phaseContent').questions[0].question.id,'Q2');
+    f.closePanel();await f.ui.open();await f.receive({type:'phaseReady',instance:'reopened'});
+    assert.equal(f.packets.findLast(m=>m.type==='phaseContent').questions[0].question.id,'Q2');
+    f.allCards.a={...structuredClone(f.data),edit:{...structuredClone(f.edit),status:'pending',kind:'response',questions:[question]}};
+    await f.ui.refresh(scope);await f.receive({type:'phaseOpen',instance:'reopened',repo:f.root,owner:'reply.tex',session:'batch'});
+    await f.receive({type:'ready',instance:'candidate'});assert.equal(f.packets.findLast(m=>m.type==='content').c.id,'a');
+});
+
 test('assistant response command selects exact problem and routes blocked and update stages', async () => {
     const f=hostFixture(); await f.ui.ready;
     const q={id:'Q2',file:path.basename(f.file),quote:'Precise reviewer question'};

@@ -1145,8 +1145,12 @@ function createInlineReview(vscode, context, execute = run) {
     }));
     async function openWorkbench(arg) {
         await enableReview();
-        const c = arg?.repo ? arg : workbench.active || orderedRecords()[0]?.c;
-        if (!c) return vscode.window.showInformationMessage('没有待审候选。可先把插件三方案规则交给 AI 创建候选。');
+        const c = arg?.repo && arg.version ? arg : (records.has(workbench.active?.id) ? workbench.active : orderedRecords()[0]?.c);
+        if (!c) {
+            const scope=arg?.repo ? arg : latestReviewScope;
+            if (scope && latestReviewState?.question_stages?.length) {trusted(scope);return workbench.showPhases(scope);}
+            return vscode.window.showInformationMessage('没有待审候选。可先把插件三方案规则交给 AI 创建候选。');
+        }
         trusted(c);
         if (arg?.repo && arg.version) await readCurrent(c, false);
         if (arg?.option) previewChoices.set(choiceKey(c), {version: c.version, option: arg.option});

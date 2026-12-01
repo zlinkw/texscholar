@@ -701,6 +701,39 @@ test('deciding a response advances to the next question before later responses',
     assert.equal(view.active.id,'2'); assert.equal(view.questionPosition,keys[1]); assert(records.has('b'));
 });
 
+test('question selector retains a registered question without entries', () => {
+    const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const start=source.indexOf('function renderQuestionMode()'),end=source.indexOf('\nfunction ',start+1),nodes={};
+    const node=()=>({options:[],value:'',contains:()=>false,replaceChildren(){this.options=[];},appendChild(item){this.options.push(item);},append(){}});
+    const scope={$:id=>nodes[id]||(nodes[id]=node()),document:{createElement:node},questionObserver:undefined,questionNodes:new Map(),questionSources:new Map(),selectedQuestion:'Q2',
+        questionRows:[{key:'Q1',question:{id:'Q1',file:'q'},entries:[{id:'1'}]},{key:'Q2',question:{id:'Q2',file:'q'},entries:[]}],renderQuestionStage(){throw Error('choice complete');}};
+    vm.runInNewContext(source.slice(start,end)+';this.run=renderQuestionMode',scope);
+    assert.throws(()=>scope.run(),/choice complete/);assert.equal(scope.selectedQuestion,'Q2');assert(nodes.questionModeChoice.options.some(item=>item.value==='Q2'));
+});
+
+test('workbench opens question stages without candidate identity', async () => {
+    let receive,dispose,view,prepared;const values={},messages=[],session='round';
+    const workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
+    const keys=['Q1','Q2'].map(id=>JSON.stringify([id,'q',id]));
+    const rows=keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},entries:[],snapshot:'s'+i,phase:'可撰写回复',readiness:{ready:true}}));
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose:f=>{dispose=f;},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const candidate={c:{repo:'/fixture',owner:'state',id:'a',version:'v1'},data:{id:'a',version:'v1',original:'Old',edit:{file:'reply.tex',kind:'response',versions:['v1'],requests:[],questions:[]},options:[{label:'A',after:'New'}]}};
+    const services={session:()=>session,questions:()=>structuredClone(rows),directory:()=>[{id:'a',version:'v1',...candidate.data.edit}],read:async()=>structuredClone(candidate.data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,responseAction:async(c,q,s,action)=>{prepared={c,q,s,action};return 'prepared';}};
+    view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);await view.showPhases({repo:'/fixture',owner:'state'});await receive({type:'phaseReady',instance:'phase'});
+    const packet=messages.findLast(m=>m.type==='phaseContent');assert.equal(packet.questions.length,2);assert.deepEqual(packet.scope,{repo:'/fixture',owner:'state'});
+    await receive({type:'phaseSelect',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1]});
+    await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'stale'});
+    assert.equal(prepared,undefined);
+    await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
+    assert.equal(prepared.q.id,'Q2');assert.equal(prepared.action,'prepare');assert.equal(prepared.c.id,undefined);
+    dispose();await view.showPhases({repo:'/fixture',owner:'state'});await receive({type:'phaseReady',instance:'reopened'});
+    assert.equal(messages.findLast(m=>m.type==='phaseContent').selected,keys[1]);
+    view.sync(new Map([['a',candidate]]),{repo:'/fixture',owner:'state'});
+    await receive({type:'phaseOpen',instance:'reopened',repo:'/fixture',owner:'state',session});
+    assert.equal(view.active.id,'a');await receive({type:'ready',instance:'candidate'});
+    assert.equal(messages.findLast(m=>m.type==='content').c.id,'a');
+});
+
 test('advance respects excluded candidates in subsequent questions', async () => {
     for (const mask of ['postponed','filter','no-candidate-filter','conflict']) for (const mode of ['single','batch']) {
         let receive, view; const messages=[], session='s', repo='/fixture', owner='state';
