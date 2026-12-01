@@ -697,7 +697,8 @@ class Review:
             return a, b
         anchor = edit.get('anchor')
         needle = self.live_excerpt(edit, item)
-        if anchor and anchor['version'] == edit['versions'][-1]:
+        version = edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version']
+        if anchor and anchor['version'] == version:
             if anchor.get('conflict'):
                 raise Conflict(anchor['conflict'])
             if anchor['source'] == self.source_digest(text):
@@ -721,12 +722,12 @@ class Review:
             if not row['start'] <= a <= b <= row['end']:
                 raise Conflict('候选范围超出固定审核块。')
             snapshot = self.snapshot({'block.tex': text[row['start']:row['end']].encode('utf-8')}, 'verified review block')
-            edit['anchor'] = {'version': edit['versions'][-1], 'block_snapshot': snapshot,
+            edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'block_snapshot': snapshot,
                               'start': a-row['start'], 'end': b-row['start']}
             return
         context = self.snapshot({'left.txt': text[max(0, a-left_size):a].encode('utf-8'),
                                  'right.txt': text[b:b+right_size].encode('utf-8')}, 'verified location context')
-        edit['anchor'] = {'version': edit['versions'][-1], 'source': self.source_digest(text),
+        edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'source': self.source_digest(text),
                           'start': a, 'end': b, 'context': context}
 
     def prepare_block(self, spec):
@@ -1051,6 +1052,8 @@ class Review:
         return updated
 
     def payload(self, edit):
+        if not edit['versions'] and edit.get('accepted_fact'):
+            return {'after': edit['accepted_fact']['after']}
         item = json.loads(self.contents(edit["versions"][-1], "span.json"))
         if edit.get('accepted_option'):
             item['after'] = self.option_effect(edit, item, edit['versions'][-1], edit['accepted_option'])
@@ -1358,7 +1361,7 @@ class Review:
                 if edit['status'] != 'rejected' or not linked or not all(q in exceptions for q in linked):
                     blockers.append(id_)
                 continue
-            if not edit.get('versions'):
+            if not edit.get('versions') and not edit.get('accepted_fact'):
                 blockers.append(id_)
                 continue
             try:
@@ -1366,7 +1369,9 @@ class Review:
             except (Conflict, OSError, KeyError):
                 blockers.append(id_)
                 continue
-            accepted[id_] = {'version': edit['versions'][-1], 'option': edit.get('accepted_option')}
+            fact = edit.get('accepted_fact') if not edit['versions'] else None
+            accepted[id_] = {'version': fact['version'] if fact else edit['versions'][-1],
+                             'option': fact['option'] if fact else edit.get('accepted_option')}
         missing = [q['id'] for q in questions if not question_deps[q['id'] + '\0' + q['file'] + '\0' + q['quote']] and
                    not any(q in e.get('questions', []) for e in related.values()) and q not in exceptions]
         current_basis = {'questions': questions, 'accepted': accepted,
@@ -1931,7 +1936,7 @@ class Review:
         remaining = {}
         for id_, edit in self.state['edits'].items():
             rel = edit['file']
-            if id_ in decisions or edit['status'] not in PENDING and edit['status'] != 'accepted' or rel not in operations or not edit.get('versions'):
+            if id_ in decisions or edit['status'] not in PENDING and edit['status'] != 'accepted' or rel not in operations or not (edit.get('versions') or edit.get('accepted_fact')):
                 continue
             try:
                 remaining[id_] = self.locate_edit(sources[rel], edit)
@@ -1967,7 +1972,7 @@ class Review:
             edit = self.state['edits'][id_]
             ops = operations[edit['file']]
             if any(max(a, x) < min(b, y) or a == b and x < a < y or x == y and a < x < b for x, y, _, _ in ops):
-                edit['anchor'] = {'version': edit['versions'][-1], 'conflict': 'Source changed across this pending location; relocate explicitly'}
+                edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'conflict': 'Source changed across this pending location; relocate explicitly'}
                 continue
             start_shift = sum(len(value)-(y-x) for x,y,value,_ in ops if y <= a)
             end_shift = sum(len(value)-(y-x) for x,y,value,_ in ops if y <= b and (x < b or a == b))

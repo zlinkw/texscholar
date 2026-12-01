@@ -15,6 +15,22 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_author_checkpoint_compacts_accepted_question_without_losing_response_fact(self):
+        from review_checkpoint import compact
+        (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
+        q={'id':'Q','file':'review.tex','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');start=text.index('The model');end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(updated,digest(r.raw))
+        r=review();updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'The model is strong and fast.','questions':[q],
+            'options':[{'label':label,'after':'Selected '+label+'.','reason':label} for label in 'ABC']});r.persist(updated,digest(r.raw))
+        r=review();version=r.state['edits'][item['id']]['versions'][-1];updated,_=r.decide([item['id']],[],{item['id']:version},option='C');r.persist(updated,digest(r.raw))
+        r=review();r.state['pending_backup']={'commit':'fixture-commit','files':{},'accepted':{item['id']:version},'closed':{item['id']:{'status':'accepted','version':version}}}
+        r.git=lambda *args:b'fixture-commit\n';compact(r);r.persist({},digest(r.raw))
+        r=review();self.assertTrue(r.response_readiness([q])['ready']);self.assertEqual(r.state['edits'][item['id']]['accepted_fact']['option'],'C')
+        self.assertEqual(r.state['edits'][item['id']]['versions'],[])
+
     def test_accepted_independent_edits_in_one_block_remain_reply_prerequisites(self):
         path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8').replace('The model is strong and fast.', 'First old sentence. Second old sentence.'),encoding='utf-8')
         (self.root/'review.txt').write_text('Clarify both sentences.\n',encoding='utf-8')

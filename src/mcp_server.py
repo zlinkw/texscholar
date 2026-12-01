@@ -380,6 +380,16 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         result['items'][id_] = item
         if not edit['versions']:
             item['archived'] = True
+            fact = edit.get('accepted_fact')
+            if fact:
+                item.update(version=fact['version'], accepted_option=fact['option'], accepted_text=fact['after'])
+                text = read(edit['file'])
+                try:
+                    start, end = review.locate_edit(text, edit)
+                    item['source_match'] = True
+                    spans.setdefault(edit['file'], []).append(paragraph_context(text, start, end))
+                except Conflict as error:
+                    item.update(source_match=False, conflict=str(error))
             continue
         version = edit['versions'][-1]
         # Decided legacy prerequisites may predate the candidate migration.  Their

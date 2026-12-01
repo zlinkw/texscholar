@@ -108,6 +108,12 @@ def prune_completed(r):
     return {}, {'removed_notes':removed, 'files_deleted':False}
 
 
+def retain_accepted_fact(r, edit):
+    if edit['status'] == 'accepted' and edit.get('accepted_option') and edit.get('anchor'):
+        edit['accepted_fact'] = {'version': edit['versions'][-1], 'option': edit['accepted_option'],
+                                 'after': r.payload(edit)['after']}
+
+
 def compact_automatic(r):
     """Release accepted candidate references only after their verified saved backup."""
     r.assert_ready()
@@ -146,9 +152,12 @@ def compact_automatic(r):
     for id_ in compacted:
         edit = edits[id_]
         version = edit['versions'][-1]
+        retain_accepted_fact(r, edit)
         edit['versions'] = []
-        for key in ('requests', 'previous_feedback', 'accepted_option', 'option_migration', 'migration_item_id', 'anchor'):
+        for key in ('requests', 'previous_feedback', 'accepted_option', 'option_migration', 'migration_item_id'):
             edit.pop(key, None)
+        if not edit.get('accepted_fact'):
+            edit.pop('anchor', None)
         edit['checkpoint'] = commit
         if r.state.get('auto_backup_items', {}).get(id_) == version:
             r.state['auto_backup_items'].pop(id_)
@@ -189,14 +198,17 @@ def compact(r):
                     needed.add(dependency)
                     queue.append(dependency)
         for id_ in eligible:
-            if id_ not in needed:
+            if id_ not in needed and not edits[id_].get('questions'):
                 del edits[id_]
                 removed.append(id_)
             else:
                 # Keep dependency identity, not old candidate text or closed annotations.
+                if edits[id_]['versions']:
+                    retain_accepted_fact(r, edits[id_])
                 edits[id_]['versions'] = []
                 edits[id_].pop('requests', None)
                 edits[id_].pop('previous_feedback', None)
+                edits[id_].pop('accepted_option', None)
                 edits[id_].setdefault('checkpoint', commit)
                 minimal.append(id_)
     else:
@@ -218,6 +230,7 @@ def compact(r):
                     queue.append(dependency)
         for id_ in eligible - needed:
             edit = edits[id_]
+            retain_accepted_fact(r, edit)
             edit['versions'] = []
             edit.pop('requests', None)
             edit.pop('previous_feedback', None)
@@ -271,13 +284,15 @@ def referenced_objects(r):
     if r.state.get('transaction'):
         used.add(r.state['transaction']['commit'])
     # Scientific issue metadata can also hold local object identities outside core fields.
-    def references(value):
+    def references(value, field=None):
         if isinstance(value, dict):
-            for item in value.values():
-                references(item)
+            for key, item in value.items():
+                if key == 'version' and field in ('accepted_fact', 'accepted', 'anchor'):
+                    continue
+                references(item, key if field != 'accepted' else 'accepted')
         elif isinstance(value, list):
             for item in value:
-                references(item)
+                references(item, field)
         elif isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) and (r.object_root / (value + '.json')).exists():
             used.add(value)
     references(r.state)

@@ -499,6 +499,51 @@ test('saved backup proves fixed-block acceptance after a separate safe author ed
     await run(PYTHON,[...common,'--apply','--expect',latest.sha256,'begin','--round','round-2','--files','main.tex'],f.root);
 });
 
+test('accepted question facts survive a real saved backup and compact', async () => {
+    const f=await fixture('accepted-response-facts');
+    fs.writeFileSync(path.join(f.root,'main.tex'),'Alpha. Beta.\n','utf8');
+    fs.writeFileSync(path.join(f.root,'reply.tex'),'Thank you.\n','utf8');
+    fs.writeFileSync(path.join(f.root,'review.tex'),'Explain this.\n','utf8');
+    await f.git(['add','main.tex','reply.tex','review.tex']); await f.git(['commit','-m','fixture sources']); await f.git(['push','origin','master']);
+    const prepare=[
+        'import sys,json', 'from pathlib import Path', 'from source_review import Review,digest', 'root=Path(sys.argv[1])',
+        'def apply(method,*args,initialize=False):',
+        ' r=Review(root,".codex-review/state.json",sys.argv[2],initialize=initialize)',
+        ' with r.writer_lock():',
+        '  r=Review(root,".codex-review/state.json",sys.argv[2],initialize=initialize); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw))',
+        ' return result',
+        'apply("begin","round-1",["main.tex","reply.tex","review.tex"],initialize=True)',
+        'r=Review(root,".codex-review/state.json",sys.argv[2]); text=r.read("main.tex")',
+        'block=apply("prepare_block",{"file":"main.tex","kind":"paragraph","start":0,"end":len(text),"source_revision":r.source_digest(text)})',
+        'q={"id":"Q1","file":"review.tex","quote":"Explain this."}',
+        'for old in ("Alpha.","Beta."):',
+        ' apply("propose",{"file":"main.tex","kind":"manuscript","block_id":block["block_id"],"before":old,"questions":[q],"options":[{"label":x,"after":old+" "+x,"reason":x} for x in "ABC"]})',
+        'for id_,option in (("1","B"),("2","C")):',
+        ' r=Review(root,".codex-review/state.json",sys.argv[2]); apply("decide",[id_],[],{id_:r.state["edits"][id_]["versions"][-1]},option)',
+    ].join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',prepare,f.root,GIT],f.root);
+    const execute=(exe,args,cwd,input)=>f.execute(exe,exe===PYTHON?['-B',...args]:args,cwd,input);
+    const result=await automaticBackup(f.root,'.codex-review/state.json',{git:GIT,gh:'fixture-gh',python:PYTHON},()=>{},execute);
+    assert.deepEqual(result.compacted_ids,['1','2']);
+    const check=[
+        'import sys,json', 'from pathlib import Path', 'from source_review import Review,digest', 'from review_checkpoint import unused_objects', 'from mcp_server import ai_context',
+        'root=Path(sys.argv[1]); r=Review(root,".codex-review/state.json",sys.argv[2]); q={"id":"Q1","file":"review.tex","quote":"Explain this."}',
+        'assert r.response_readiness([q])["ready"]',
+        'assert [r.state["edits"][i]["accepted_fact"]["option"] for i in ("1","2")]==["B","C"]',
+        'assert all(not r.state["edits"][i]["versions"] for i in ("1","2"))',
+        'text=r.read("reply.tex"); changed,block=r.prepare_block({"file":"reply.tex","kind":"paragraph","start":0,"end":len(text),"source_revision":r.source_digest(text)}); r.persist(changed,digest(r.raw))',
+        'r=Review(root,".codex-review/state.json",sys.argv[2]); changed,result=r.propose({"file":"reply.tex","kind":"response","block_id":block["block_id"],"before":"Thank you.","after":"Thank you for the question.","questions":[q]}); r.persist(changed,digest(r.raw))',
+        'r=Review(root,".codex-review/state.json",sys.argv[2]); assert r.inspect(result["id"])["response_readiness"]["ready"]',
+        'context=ai_context(r,{"structure":[],"files":[]},ids=[result["id"]]); assert [context["items"][i]["accepted_option"] for i in ("1","2")]==["B","C"]',
+        'assert [context["items"][i]["accepted_text"] for i in ("1","2")]==["Alpha. B","Beta. C"]',
+        'unused={Path(x).stem for x in unused_objects(r)}; assert all(r.state["edits"][i]["accepted_fact"]["version"] in unused for i in ("1","2"))',
+        'p=root/"main.tex"; p.write_text(p.read_text(encoding="utf-8").replace("Alpha. B","Changed"),encoding="utf-8")',
+        'r=Review(root,".codex-review/state.json",sys.argv[2]); assert not r.inspect(result["id"])["response_readiness"]["ready"]',
+        'print(json.dumps({"reply":result["id"],"after_change_blocked":True}))',
+    ].join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',check,f.root,GIT],f.root);
+});
+
 test('automatic compact waits for verified backup and preserves held and shared candidates', async () => {
     const f=await fixture('automatic-compact');
     fs.writeFileSync(path.join(f.root,'main.tex'),'Alpha. Beta. Gamma. Delta.\n','utf8');
