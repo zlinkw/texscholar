@@ -34,7 +34,7 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
     fs.writeFileSync(file, value, 'utf8');
     if (state) fs.writeFileSync(owner, '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [];
-    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, sourceValue, cardsHook, cardsTransform, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, revealHook, statusHook, statusSession = 'batch';
+    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, revealHook, statusHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -69,7 +69,7 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
             getWorkspaceFolder: () => ({uri: uri(root)}),
             findFiles: async () => tex ? [uri(file), ...(state ? [uri(owner)] : [])] : [],
             getConfiguration: () => ({get: (key, fallback) => key === 'translation.autoTranslate' ? false : key === 'reviewPDF.autoUpdateAfterAccept' ? autoPDF : fallback, inspect: () => ({globalValue: undefined})}),
-            openTextDocument: async () => document, onDidChangeTextDocument: disposable, onDidSaveTextDocument: f => {saveHandler = f; return disposable();},
+            openTextDocument: async () => document, onDidChangeTextDocument: disposable, onDidChangeWorkspaceFolders:f=>{workspaceChanged=f;return disposable();}, onDidSaveTextDocument: f => {saveHandler = f; return disposable();},
             onDidChangeConfiguration: f => {configurationChanged = f; return disposable();},
             createFileSystemWatcher: () => ({dispose() {}, onDidChange: f => {if (!texChanged) texChanged = f; fileChanged = f; return disposable();}, onDidCreate: disposable, onDidDelete: disposable})},
         commands: {registerCommand: (id, handler) => {handlers.set(id, handler); return disposable();}, getCommands: async () => ['chatgpt.addFileToThread', 'workbench.action.moveEditorToNewWindow'],
@@ -88,11 +88,11 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
         if (args.includes('cards')) {
             const packet = {session: 'batch', sha256: 'fresh', edits: Object.fromEntries(Object.entries(allCards).map(([id, item]) => [id, item.edit])),
                 cards: Object.fromEntries(Object.entries(allCards).filter(([, item]) => ['pending', 'rework'].includes(item.edit.status))), sources: {[path.basename(file)]: sourceValue ?? value}};
-            const snapshot = JSON.stringify(cardsTransform ? cardsTransform(structuredClone(packet), args, input) : packet);
+            const snapshot = JSON.stringify(cardsTransform ? cardsTransform(structuredClone(packet), args, input, cwd) : packet);
             if (cardsHook) await cardsHook();
             return snapshot;
         }
-        if (args.includes('inspect')) return JSON.stringify(allCards[args[args.indexOf('--id') + 1]]);
+        if (args.includes('inspect')) return JSON.stringify(inspectHook ? inspectHook(cwd,args) : allCards[args[args.indexOf('--id') + 1]]);
         if (args.includes('feedback')) {const request={...input,id:'note-'+(edit.requests.length+1),version:input.version,status:'open'}; edit.requests.push(request); return JSON.stringify({card: data, request, owner_text: 'fixture owner'});}
         if (args.at(-1)==='status') {const result=JSON.stringify({session:statusSession,sha256:'fixture',edits:Object.fromEntries(Object.entries(allCards).map(([id,item])=>[id,item.edit]))}); if (statusHook) await statusHook(); return result;}
         if (args.includes('feedback-context')) {
@@ -124,11 +124,46 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
     if (initialMode) context.globalState.update('reviewMode',initialMode);
     const ui = createInlineReview(vscode, context, backend);
     return {root, file, original, editor, document, vscode, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, ui,
-        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
-        rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(),
+        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
+        rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event),
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
+
+test('workbench follows selected project without mixing matching item ids', async () => {
+    const f=hostFixture({questionStore:true,initialMode:'question'});f.edit.questions=[{id:'Q1',file:'review.txt',quote:'A question'}];await f.ui.ready;const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
+    fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
+    const uri=fsPath=>({scheme:'file',fsPath}),folderA={uri:uri(f.root)},folderB={uri:uri(other)};
+    f.vscode.workspace.workspaceFolders=[folderA,folderB];f.vscode.RelativePattern=class {constructor(base){this.base=base;}};
+    f.vscode.workspace.findFiles=async pattern=>[uri(path.join(pattern.base,'paper.tex')),uri(path.join(pattern.base,'reply.tex'))];
+    f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.toLowerCase().startsWith(other.toLowerCase())?folderB:folderA;
+    const documentB={...f.document,uri:uri(path.join(other,'paper.tex'))},editorB={...f.editor,document:documentB};
+    f.vscode.workspace.openTextDocument=async u=>u.fsPath.toLowerCase().startsWith(other.toLowerCase())?documentB:f.document;
+    f.cardsTransform=(packet,args,input,cwd)=>{if(cwd===other){packet.session='other-batch';packet.cards['1'].options[0].after='Other project option';packet.cards['1'].candidate='Other project option';}return packet;};
+    f.inspectHook=(cwd)=>{const data=structuredClone(f.data);if(cwd===other){data.options[0].after='Other project option';data.candidate='Other project option';}return data;};
+    await f.ui.open();await f.receive({type:'ready',instance:'page'});assert.equal(f.ui.workbench.active.repo,f.root);
+    await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,state:{c:f.ui.workbench.active,drafts:{A:'unsaved'}}});
+    f.vscode.window.activeTextEditor=editorB;await f.ui.open();assert.equal(f.ui.workbench.active.repo,f.root);assert.equal(f.ui.records.get('1').c.repo,f.root);
+    await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:false,state:{c:f.ui.workbench.active,drafts:{}}});
+    f.vscode.window.activeTextEditor=editorB;await f.handlers.get('localLatex.openReviewList')();
+    const target=f.rows()[0].children[0].command.arguments[0];assert.equal(target.repo,other);
+    await f.handlers.get('localLatex.reviewQuestionDirectory')(target);assert.equal(f.ui.workbench.active.repo,other);
+    assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
+    f.vscode.window.activeTextEditor=f.editor;await f.ui.open();assert.equal(f.ui.workbench.active.repo,f.root);
+    f.vscode.window.activeTextEditor=editorB;await f.ui.open({repo:f.root,owner:'reply.tex',id:'1',version:'v1'});assert.equal(f.ui.workbench.active.repo,f.root);
+    const empty=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'no-review-'));
+    fs.writeFileSync(path.join(empty,'paper.tex'),'Plain manuscript.\n','utf8');fs.writeFileSync(path.join(empty,'reply.tex'),'Plain reply.\n','utf8');
+    const emptyFolder={uri:uri(empty)};f.vscode.workspace.workspaceFolders.push(emptyFolder);
+    f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.startsWith(empty)?emptyFolder:u.fsPath.startsWith(other)?folderB:folderA;
+    f.vscode.window.activeTextEditor={...f.editor,document:{...f.document,uri:uri(path.join(empty,'paper.tex'))}};
+    await f.ui.open();assert.equal(f.ui.records.size,0);assert.match(f.packets.findLast(m=>m.type==='unavailable').message,/尚无审核状态/);
+    f.vscode.window.activeTextEditor=f.editor;await f.ui.open();assert.equal(f.ui.records.get('1').c.repo,f.root);
+    f.vscode.workspace.workspaceFolders=[folderB];f.workspaceChanged({removed:[folderA],added:[]});assert.equal(f.ui.records.size,0);
+    assert.match(f.packets.findLast(m=>m.type==='unavailable').message,/项目已关闭/);
+    f.vscode.window.activeTextEditor=undefined;f.vscode.workspace.workspaceFolders=[folderB,{uri:uri(path.join(other,'another'))}];
+    let picked=0;f.vscode.window.showWorkspaceFolderPick=async()=>{picked++;return undefined;};
+    await f.ui.open();assert.equal(picked,1);assert.equal(f.ui.records.size,0);
+});
 
 test('workbench reopens question stages with no pending candidates', async () => {
     const f=hostFixture({questionStore:true});await f.ui.ready;

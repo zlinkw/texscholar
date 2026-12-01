@@ -145,7 +145,7 @@ function phaseHtml(nonce) {
     el('choice').onchange=()=>{selected=el('choice').value;draw();send('phaseSelect',{questionKey:selected});};
     for(const [id,type] of [['prepare','phasePrepare'],['exception','phaseException'],['check','phaseCheck']])el(id).onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send(type,{questionKey:row.key,snapshot:row.snapshot});};
     el('open').onclick=()=>send('phaseOpen');
-    window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;el('choice').replaceChildren();for(const row of rows){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file;el('choice').appendChild(o);}el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;});
+    window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;el('choice').replaceChildren();for(const row of rows){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file;el('choice').appendChild(o);}el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;else if(m.type==='phaseClosed'){for(const id of ['choice','prepare','exception','check','open'])el(id).disabled=true;el('status').textContent=m.message;}});
     api.postMessage({type:'phaseReady',instance});</script></body></html>`;
 }
 
@@ -1424,7 +1424,9 @@ function createWorkbench(vscode, context, services) {
         else post({type:'openAdaptation', c:active, session:target.session});
     }
     context.subscriptions.push({dispose() {panel?.dispose();}});
-    return {show, showPhases, sync, observeSession, setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
+    return {show, showPhases, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
+        projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) post({type:phaseOnly?'phaseClosed':'unavailable',message});},
+        setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
         advanceAfter,
         coordinating(scope, busy) {

@@ -318,16 +318,19 @@ function createInlineReview(vscode, context, execute = run) {
             return point >= start && point < end || start === end && point === start;
         });
     }
-    async function discover(allowEmpty = false, requestedFolder) {
-        if (activeScope && (!requestedFolder || sameFile(activeScope.repo, requestedFolder.uri.fsPath))) return activeScope;
+    async function discover(allowEmpty = false, requestedFolder, choose = false) {
         if (!vscode.workspace.isTrusted) throw new Error('请先在受信任的本地论文工作区打开 .tex。');
         const doc = vscode.window.activeTextEditor?.document;
-        const folder = requestedFolder || (doc?.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)) || vscode.workspace.workspaceFolders?.[0];
+        const folders=(vscode.workspace.workspaceFolders || []).filter(item=>item.uri.scheme==='file');
+        const current=doc?.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(doc.uri);
+        const selected=activeScope && folders.find(item=>sameFile(activeScope.repo,item.uri.fsPath));
+        const folder = requestedFolder || current || selected || (folders.length===1 ? folders[0] : choose && folders.length>1 ? await vscode.window.showWorkspaceFolderPick({placeHolder:'选择论文项目'}) : undefined);
         if (!folder && allowEmpty) return;
         if (!folder) throw new Error('请先打开论文文件夹。');
         const repo = folder.uri.fsPath;
+        if (activeScope && sameFile(activeScope.repo,repo)) return activeScope;
         const files = await vscode.workspace.findFiles(new vscode.RelativePattern(repo, '**/*.tex'), EXCLUDE);
-        if (!files.length && allowEmpty) return;
+        if (!files.length && allowEmpty) return {repo, noTex:true};
         const owners = [];
         for (const [file, text] of await Promise.all(files.map(async file => [file, await fs.readFile(file.fsPath, 'utf8')]))) {
             if (text.includes('% CODEX-REVIEW-STATE-BEGIN') && text.includes('% CODEX-REVIEW-DATA ')) owners.push(file.fsPath);
@@ -450,11 +453,19 @@ function createInlineReview(vscode, context, execute = run) {
         await vscode.commands.executeCommand('texscholar.reviewList.focus');
         shownPanels.add(repo);
     }
-    async function enableReview(explicit = false) {
+    async function enableReview(explicit = false, requestedFolder) {
         if (!vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.length && !vscode.window.activeTextEditor) return;
-        const scope = await discover(true);
-        if (!scope) return;
-        if (scope.owner && (!activeScope || explicit)) {
+        const scope = await discover(true, requestedFolder, explicit);
+        if (!scope) return false;
+        const changed=!!activeScope && (!sameFile(activeScope.repo,scope.repo) || activeScope.owner!==scope.owner);
+        const shown=workbench.active, switchPage=shown && (!sameFile(shown.repo,scope.repo) || shown.owner!==scope.owner);
+        if (switchPage && !await workbench.approveSwitch()) return false;
+        if (scope.noTex) {
+            if (changed) clearScope('所选项目没有 LaTeX 文件；原项目草稿保留。');
+            if (explicit) vscode.window.showInformationMessage('请先打开包含 LaTeX 文件的论文文件夹。');
+            return false;
+        }
+        if (scope.owner && (!activeScope || changed || explicit)) {
             activeScope = {repo: scope.repo, owner: scope.owner};
             await refresh(activeScope, explicit);
             if (scope.owner === '.codex-review/state.json') {
@@ -463,7 +474,22 @@ function createInlineReview(vscode, context, execute = run) {
             }
             // Track external state-file changes without showing/moving its editor.
             await vscode.workspace.openTextDocument(uri(scope, scope.owner));
-        } else await showPanel(scope.repo, explicit);
+        } else {
+            if (!scope.owner && activeScope && changed) clearScope('所选项目尚无审核状态；原项目草稿保留。');
+            await showPanel(scope.repo, explicit);
+            if (!scope.owner) {
+                if (explicit) vscode.window.showInformationMessage('所选项目尚无审核状态。');
+                return false;
+            }
+        }
+        return true;
+    }
+    function clearScope(message) {
+        const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;
+        watcher?.dispose();stateWatcher?.dispose();watchedScope=undefined;
+        for(const item of evidenceWatchers.values())item.dispose();evidenceWatchers.clear();
+        changedFiles.clear();reviewFiles.clear();deferredFiles.clear();records.clear();
+        workbench.projectClosed(closed,message);updateList();decorate();
     }
     function relevantFile(file) {
         return watchedScope && (sameFile(file, path.join(watchedScope.repo, watchedScope.owner))
@@ -596,7 +622,7 @@ function createInlineReview(vscode, context, execute = run) {
     async function renderRefresh(c, explicitPanel = false, automatic = false, packet) {
         const started = performance.now();
         watchScope(c);
-        const oldRecords = new Map(records);
+        const oldRecords = new Map([...records].filter(([,record])=>sameFile(record.c.repo,c.repo) && record.c.owner===c.owner));
         if (packet) {
             const owner = await fs.readFile(path.join(c.repo, c.owner));
             if (crypto.createHash('sha256').update(owner).digest('hex') !== packet.sha256) packet = undefined;
@@ -1144,8 +1170,11 @@ function createInlineReview(vscode, context, execute = run) {
         if (activeScope && sameFile(root, activeScope.repo)) workbench.backupStatus?.(value);
     }));
     async function openWorkbench(arg) {
-        await enableReview();
-        const c = arg?.repo && arg.version ? arg : (records.has(workbench.active?.id) ? workbench.active : orderedRecords()[0]?.c);
+        const requested=arg?.repo && vscode.workspace.workspaceFolders?.find(folder=>sameFile(folder.uri.fsPath,arg.repo));
+        if (arg?.repo && !requested) throw new Error('论文项目已关闭，请重新选择。');
+        if (await enableReview(true,requested) === false) return;
+        const shown=workbench.active, current=records.get(shown?.id);
+        const c = arg?.repo && arg.version ? arg : (current && sameFile(current.c.repo,shown.repo) && current.c.owner===shown.owner ? current.c : orderedRecords()[0]?.c);
         if (!c) {
             const scope=arg?.repo ? arg : latestReviewScope;
             if (scope && latestReviewState?.question_stages?.length) {trusted(scope);return workbench.showPhases(scope);}
@@ -1477,12 +1506,10 @@ function createInlineReview(vscode, context, execute = run) {
     });
     command('localLatex.openReviewList', async () => {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
-        const scope = await discover(true);
-        if (!scope) return vscode.window.showInformationMessage('请先打开包含 LaTeX 文件的论文文件夹。');
         await enableReview(true);
     }, true);
     command('localLatex.reviewQuestionDirectory', async target => {
-        if (!workbench.active) {
+        if (!workbench.active || !sameFile(workbench.active.repo,target.repo) || workbench.active.owner!==target.owner) {
             const group = fileRows.find(row => {
                 const value = row.command?.arguments[0];
                 return value && value.repo === target.repo && value.owner === target.owner &&
@@ -1492,6 +1519,7 @@ function createInlineReview(vscode, context, execute = run) {
                 row.command.arguments[0].id === target.id && row.command.arguments[0].version === target.version);
             if (!item) throw new Error('问题或审核项已变化，请重新选择。');
             await openWorkbench(item.command.arguments[0]);
+            if (!workbench.active || !sameFile(workbench.active.repo,target.repo) || workbench.active.owner!==target.owner) return;
         }
         workbench.focusQuestion(target);
         questionDirectoryTarget = target;
@@ -1508,7 +1536,8 @@ function createInlineReview(vscode, context, execute = run) {
         const editor = vscode.window.activeTextEditor;
         if (!editor || editor.document.uri.scheme !== 'file' || editor.document.languageId !== 'latex')
             throw new Error('请在论文源码中选择需要审核的完整行。');
-        const c = activeScope || await discover();
+        if (await enableReview(true) === false) return;
+        const c = await discover();
         if (c.owner !== '.codex-review/state.json') throw new Error('请先显式迁移到外置审核状态。');
         const rel = path.relative(c.repo, editor.document.uri.fsPath).split(path.sep).join('/');
         if (rel.startsWith('../') || path.isAbsolute(rel)) throw new Error('所选文件不属于当前论文。');
@@ -1534,7 +1563,8 @@ function createInlineReview(vscode, context, execute = run) {
         vscode.window.showInformationMessage('审核块标记已保存；尚未创建或接收候选。');
     }), true);
     command('localLatex.migrateReviewState', () => exclusive(async () => {
-        const c = activeScope || await discover();
+        if (await enableReview(true) === false) return;
+        const c = await discover();
         if (c.owner === '.codex-review/state.json') throw new Error('当前项目已使用外置审核状态。');
         const preview = await backend(c, ['migrate-state']);
         const choice = await vscode.window.showWarningMessage('请核对完整迁移预览。确认后加入必要标记并切换审核状态，不接收候选。',
@@ -1636,6 +1666,10 @@ function createInlineReview(vscode, context, execute = run) {
         decorate(); setContext().catch(error => vscode.window.showErrorMessage(error.message));
         if (!activeScope && editor?.document.languageId === 'latex')
             startup = startup.then(() => enableReview()).catch(error => vscode.window.showErrorMessage(error.message));
+    }));
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(event => {
+        if (!activeScope || !event.removed.some(folder=>sameFile(folder.uri.fsPath,activeScope.repo))) return;
+        clearScope('论文项目已关闭；未保存的草稿保留，请先重新打开项目。');
     }));
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
         if (event.document.uri.scheme !== 'file') return;

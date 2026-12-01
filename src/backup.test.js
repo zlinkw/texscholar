@@ -561,6 +561,56 @@ test('accepted question facts survive a real saved backup and compact', async ()
     await run(PYTHON,['-B','-X','utf8','-c',check,f.root,GIT],f.root);
 });
 
+test('accepted manuscript and reply survive backup before a new batch', async () => {
+    const f=await fixture('complete-review-chain');
+    fs.writeFileSync(path.join(f.root,'reply.tex'),'Thank you.\n','utf8');
+    fs.writeFileSync(path.join(f.root,'review.tex'),'Explain this.\n','utf8');
+    await f.git(['add','reply.tex','review.tex']);await f.git(['commit','-m','question fixture']);await f.git(['push','origin','master']);
+    const common=[
+        'import sys,json','from pathlib import Path','from source_review import Review,digest','root=Path(sys.argv[1]);git=sys.argv[2]',
+        'q={"id":"Q1","file":"review.tex","quote":"Explain this."}',
+        'def current(init=False): return Review(root,".codex-review/state.json",git,initialize=init)',
+        'def apply(method,*args,init=False):',
+        ' r=current(init)',
+        ' with r.writer_lock():',
+        '  r=current(init);changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw))',
+        ' return result',
+        'def block(file,kind):',
+        ' r=current();text=r.read(file);return apply("prepare_block",{"file":file,"kind":kind,"start":0,"end":len(text),"source_revision":r.source_digest(text)})["block_id"]',
+    ];
+    const stage1=common.concat([
+        'apply("begin","old",["main.tex","reply.tex","review.tex"],init=True)',
+        'bid=block("main.tex","paragraph")',
+        'item=apply("propose",{"file":"main.tex","kind":"manuscript","block_id":bid,"before":"Original sentence.","after":"Accepted sentence.","questions":[q]})',
+        'r=current();apply("decide",[item["id"]],[],{item["id"]:r.state["edits"][item["id"]]["versions"][-1]})',
+    ]).join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',stage1,f.root,GIT],f.root);
+    const execute=(exe,args,cwd,input)=>f.execute(exe,exe===PYTHON?['-B',...args]:args,cwd,input);
+    const options={git:GIT,gh:'fixture-gh',python:PYTHON};
+    assert.deepEqual((await automaticBackup(f.root,'.codex-review/state.json',options,()=>{},execute)).compacted_ids,['1']);
+    const stage2=common.concat([
+        'r=current();assert r.response_readiness([q])["ready"] and not any(e["status"] in ("pending","rework") for e in r.state["edits"].values())',
+        'bid=block("reply.tex","paragraph")',
+        'item=apply("propose",{"file":"reply.tex","kind":"response","block_id":bid,"before":"Thank you.","after":"Thank you for the question.","questions":[q]})',
+        'r=current();assert r.inspect(item["id"])["response_readiness"]["ready"]',
+        'apply("decide",[item["id"]],[],{item["id"]:r.state["edits"][item["id"]]["versions"][-1]})',
+        'print(json.dumps({"accepted_reply":item["id"]}))',
+    ]).join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',stage2,f.root,GIT],f.root);
+    await automaticBackup(f.root,'.codex-review/state.json',options,()=>{},execute);
+    const stage3=common.concat([
+        'r=current();old=r.state["session"];bid=next(k for k,v in r.state["blocks"].items() if v["file"]=="main.tex")',
+        'apply("begin","new",["main.tex","reply.tex","review.tex"])',
+        'r=current();assert r.state["session"]!=old and not r.state["edits"]',
+        'item=apply("propose",{"file":"main.tex","kind":"manuscript","block_id":bid,"before":"Accepted sentence.","after":"New batch sentence.","questions":[q]})',
+        'r=current();assert item["id"]=="1" and "Thank you for the question." in r.read("reply.tex")',
+        'assert r.state["edits"]["1"]["questions"]==[q] and not r.response_readiness([q])["ready"]',
+        'print(json.dumps({"new_id":item["id"],"reply_preserved":True}))',
+    ]).join('\n');
+    await run(PYTHON,['-B','-X','utf8','-c',stage3,f.root,GIT],f.root);
+    assert.equal((await f.git(['rev-parse','HEAD'])).trim(),(await f.git(['rev-parse','origin/master'])).trim());
+});
+
 test('new batch saved baseline reaches actual backup and compaction', async () => {
     const f=await fixture('new-batch-backup');
     const setup=[
