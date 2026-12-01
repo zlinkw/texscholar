@@ -29,17 +29,29 @@ function staleBatchSelections(selection, directory) {
 
 function nextQuestionItem(rows, eligible, key) {
     const index = rows.findIndex(row => row.key === key);
-    const following = index < 0 ? rows : rows.slice(index + 1).concat(rows.slice(0, index));
+    const following = index < 0 ? rows : rows.slice(index + 1);
     for (const row of following) {
         const items = eligible.filter(item => row.entries.some(entry => entry.id === item.id));
-        const item = items.find(value => value.kind === 'manuscript') || items.find(value => value.kind === 'response');
+        const manuscript = items.find(value => value.kind === 'manuscript');
+        const item = manuscript || (row.readiness?.ready === false ? undefined : items.find(value => value.kind === 'response'));
         if (item) return {row, item};
+        if (['可撰写回复','回复待更新','正文待处理','正文审核中','回复审核中'].includes(row.phase)) return {row};
     }
+}
+
+function questionPhaseMessage(row) {
+    const blockers = row.readiness?.blockers || [];
+    if (row.phase === '可撰写回复') return '正文已接收；可准备撰写此问题的回复。';
+    if (row.phase === '回复待更新') return '正文已接收；可准备更新此问题的回复。';
+    return '当前问题尚未就绪；请核对阶段及阻断原因。' + (blockers.length ? ' 等待正文：' + blockers.join('、') + '。' : '');
 }
 
 function sameQuestionSnapshot(previous, current) {
     if (previous === current) return true;
-    const oldRows = JSON.parse(previous), newRows = JSON.parse(current);
+    const oldSnapshot = JSON.parse(previous), newSnapshot = JSON.parse(current);
+    if (Array.isArray(oldSnapshot) !== Array.isArray(newSnapshot)) return false;
+    if (!Array.isArray(oldSnapshot) && JSON.stringify([oldSnapshot.phase,oldSnapshot.readiness,oldSnapshot.needsReview]) !== JSON.stringify([newSnapshot.phase,newSnapshot.readiness,newSnapshot.needsReview])) return false;
+    const oldRows = Array.isArray(oldSnapshot) ? oldSnapshot : oldSnapshot.entries, newRows = Array.isArray(newSnapshot) ? newSnapshot : newSnapshot.entries;
     if (oldRows.length !== newRows.length) return false;
     return oldRows.every((old, i) => {
         const now = newRows[i], a = old.location, b = now.location;
@@ -426,9 +438,16 @@ function createWorkbench(vscode, context, services) {
                 positions[JSON.stringify([c.repo,c.owner])] = {session:services.session(c), key:questionPosition};
                 await context.workspaceState.update('reviewQuestionPosition', positions);
                 if (request !== showRequest) return;
+                if (!next) {
+                    hasPending = false;
+                    return post({type:'responsePhase', questionKey:following.row.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(following.row)});
+                }
             }
         }
-        if (!next) next = list.slice(index + 1).concat(list.slice(0, Math.max(0, index))).find(r => eligible.some(item => item.id === r.id));
+        if (!next) {
+            const associated = new Set(questionTable(c).flatMap(item => item.entries.map(entry => entry.id)));
+            next = list.slice(index + 1).find(r => eligible.some(item => item.id === r.id) && (!original || !associated.has(r.id)));
+        }
         hasPending = false;
         if (next) await show(lastRecords.get(next.id).c, undefined, true);
         else {const items = directory(); post({type: 'unavailable', message: `当前筛选范围没有下一活跃项；暂缓 ${items.filter(i => i.postponed).length} 项，定位冲突 ${items.filter(i => i.source_match === false).length} 项。未判定科学问题完成。`});}
@@ -579,11 +598,11 @@ function createWorkbench(vscode, context, services) {
             return;
         }
         if (!next) {
-            const rows = questionTable(active), row = rows.find(item => item.key === questionPosition && item.entries.some(entry => entry.id === active.id)) ||
+            const rows = questionTable(active), row = rows.find(item => item.key === questionPosition) ||
                 rows.find(item => item.entries.some(entry => entry.id === active.id));
-            if (row && ['可撰写回复','回复待更新','正文待处理'].includes(row.phase))
+            if (row && ['可撰写回复','回复待更新','正文待处理','正文审核中','回复审核中'].includes(row.phase))
                 post({type:'responsePhase', questionKey:row.key, questions:rows, unavailable:true,
-                    message:row.phase === '回复待更新' ? '正文已就绪；可准备更新回复。' : row.phase === '可撰写回复' ? '正文已就绪；可准备撰写回复。' : '正文尚未就绪；请核对阻断原因。'});
+                    message:questionPhaseMessage(row)});
             else post({type: 'unavailable', message: '当前项已处理或原文冲突；未覆盖任何未保存内容。'});
             return;
         }
@@ -1264,6 +1283,7 @@ function createWorkbench(vscode, context, services) {
                             await context.workspaceState.update('reviewQuestionPosition',positions);
                             if (request !== showRequest) return;
                         }
+                        if (!next) return post({type:'responsePhase',questionKey:following.row.key,questions:questionTable(c),unavailable:true,message:questionPhaseMessage(following.row)});
                     }
                 }
                 if (next) await show(lastRecords.get(next.id).c, undefined, true);

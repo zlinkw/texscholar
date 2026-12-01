@@ -254,7 +254,7 @@ function buttons() {
     $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
-    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
+    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
     for (const node of document.querySelectorAll('textarea.edit')) node.readOnly = !!waiting;
     for (const button of document.querySelectorAll('[data-action="save"]')) {
         const o = options.find(o => o.label === button.dataset.option);
@@ -699,6 +699,7 @@ function renderQuestionMode() {
     } else if ($('notesPanel').parentElement === $('questionNotesDock')) {
         $('previousFeedbackDock').after($('previousFeedback')); $('notesDock').after($('notesPanel'));
     }
+    $('questionNotesDock').hidden = unavailable;
     $('notesTitle').textContent = reviewMode === 'question' ? '当前审核项 ' + (current?.id || '') + ' 的返修批注' : '返修批注';
     $('questionModeView').hidden=reviewMode!=='question'; $('review').hidden=reviewMode==='question' || unavailable;
     document.querySelector('[data-action="paragraphMode"]').setAttribute('aria-pressed',String(reviewMode==='paragraph'));
@@ -1361,11 +1362,12 @@ window.addEventListener('message', ({data: message}) => {
         return;
     }
     if (message.type === 'responsePhase') {
+        if (message.unavailable) unavailable = true;
         selectedQuestion = message.questionKey;
         renderQuestionTable(message.questions);
         renderQuestionStage(message.questionKey);
         status(message.message);
-        if (message.unavailable) {$('empty').textContent=message.message; $('empty').hidden=false; $('review').hidden=true; unavailable=true; buttons();}
+        if (message.unavailable) {$('empty').textContent=message.message; $('empty').hidden=false; $('review').hidden=true; buttons();}
         return;
     }
     if (message.type === 'openAdaptation') {

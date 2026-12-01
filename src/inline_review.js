@@ -46,7 +46,8 @@ function questionRows(state, checked = {}, locations = new Map()) {
         if (!grouped.has(key)) grouped.set(key, {key, question, entries:[]});
         if (grouped.get(key).entries.some(entry => entry.id === id)) return;
         const source = state.cards[id];
-        const prior = checked[key] && JSON.parse(checked[key]).find(row => row.id === id)?.location;
+        const saved = checked[key] && JSON.parse(checked[key]);
+        const prior = (Array.isArray(saved) ? saved : saved?.entries)?.find(row => row.id === id)?.location;
         const locationKey = JSON.stringify([id, prior?.left, prior?.right]);
         if (!locations.has(locationKey)) locations.set(locationKey, reviewLocation(state, edit, source, prior));
         const location = locations.get(locationKey);
@@ -70,7 +71,7 @@ function questionRows(state, checked = {}, locations = new Map()) {
         row.entries.sort((a,b) => a.id.localeCompare(b.id, undefined, {numeric:true}));
         const stage = (state.question_stages || []).find(value => ['id','file','quote'].every(key => value.question[key] === row.question[key]));
         if (stage) Object.assign(row, {phase:stage.phase, readiness:stage.readiness, needsReview:stage.needs_review});
-        row.snapshot = JSON.stringify(row.entries);
+        row.snapshot = JSON.stringify({entries:row.entries, phase:row.phase, readiness:row.readiness, needsReview:row.needsReview});
         return row;
     });
 }

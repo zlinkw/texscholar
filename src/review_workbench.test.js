@@ -701,6 +701,35 @@ test('deciding a response advances to the next question before later responses',
     assert.equal(view.active.id,'2'); assert.equal(view.questionPosition,keys[1]); assert(records.has('b'));
 });
 
+test('advance stops at next question needing preparation or a blocked decision', async () => {
+    for (const phase of ['可撰写回复','正文待处理']) for (const mode of ['single','batch']) {
+        let receive,view,prepared;const values={},messages=[],session='s';
+        const workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
+        const keys=['Q1','Q2','Q3'].map(id=>JSON.stringify([id,'q',id]));
+        const make=id=>({c:{repo:'/fixture',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,edit:{file:'m',kind:'response',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New'}]}});
+        const records=new Map([['a',make('a')],['b',make('b')]]);
+        const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+        const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+            directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),
+            questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},phase:i===0?'本轮审核结束':i===1?phase:'回复审核中',readiness:i===1?{ready:phase==='可撰写回复',blockers:phase==='正文待处理'?['2']:[]}:undefined,
+                entries:[{id:['a','2','b'][i],version:'v1',kind:i===1?'manuscript':'response',status:i===1?'accepted':records.has(['a','2','b'][i])?'pending':'accepted'}],snapshot:'[]'})),
+            responseAction:async (c,q,s,action)=>{prepared={q,s,action};return 'prepared';},
+            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {};}};
+        view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'page'});
+        await receive({type:'reviewMode',instance:'page',repo:'/fixture',owner:'state',id:'a',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
+        if(mode==='single')await receive({type:'accept',instance:'page',id:'a',version:'v1',option:'A'});
+        else await receive({type:'acceptBatch',instance:'page',id:'a',version:'v1',session,items:[{id:'a',version:'v1',option:'A'}],questionKey:keys[0]});
+        const result=messages.findLast(m=>m.type==='responsePhase');assert.equal(result.questionKey,keys[1]);assert.equal(view.questionPosition,keys[1]);assert(records.has('b'));
+        assert.match(result.message,phase==='可撰写回复'?/准备撰写/:/等待正文：2/);
+        view.sync(records,{repo:'/fixture',owner:'state'});
+        assert.equal(messages.findLast(m=>m.type==='responsePhase').questionKey,keys[1], 'refresh keeps the selected next question');
+        if (phase==='可撰写回复') {
+            await receive({type:'prepareResponse',instance:'page',id:'a',version:'v1',questionKey:keys[1],snapshot:result.questions[1].snapshot,session});
+            assert.equal(prepared.q.id,'Q2');assert.equal(prepared.action,'prepare');assert.equal(prepared.s,session);
+        }
+    }
+});
+
 test('automatic advance becomes usable while the list reveal is still running', async () => {
     let receive, view, release; const messages=[];
     const make=id=>({c:{repo:'/fixture',owner:'reply.tex',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,
@@ -1207,13 +1236,15 @@ test('question review survives an unrelated prefix but not moving its fixed bloc
     const prefix='% TS-BLOCK-BEGIN id='+id+' kind=paragraph\n', content='Original.\n', suffix='% TS-BLOCK-END id='+id+'\n';
     const chunk=prefix+content+suffix, c={repo:'/move',owner:'state',id:'1',version:'v1'};
     const data={id:'1',version:'v1',original:'Original.',source_match:true,edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],block_id:id,requests:[],questions:[q]},options:[{label:'A',after:'New'}]};
-    const state={edits:{'1':data.edit},cards:{'1':data},sources:{'main.tex':chunk+'\nAuthor context.\n'}};
+    const state={edits:{'1':data.edit},cards:{'1':data},sources:{'main.tex':chunk+'\nAuthor context.\n'},question_stages:[{question:q,phase:'可撰写回复',readiness:{ready:true,blockers:[]}}]};
     function locate(){const text=state.sources['main.tex'], at=text.indexOf(chunk);data.block={id,parent:null,marker_start:at,marker_end:at+chunk.length};data.source={start:at+prefix.length,end:at+prefix.length+9};}
     locate();const records=new Map([['1',{c,data}]]), workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
     const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
     const services={session:()=> 's',questions:(_,checked)=>require('./inline_review').questionRows(state,checked),read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',...data.edit}]};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'p'});
     const first=messages.findLast(m=>m.type==='content').questions[0];await receive({type:'checkQuestion',instance:'p',id:'1',version:'v1',questionKey:first.key,snapshot:first.snapshot});
+    state.question_stages[0]={question:q,phase:'正文待处理',readiness:{ready:false,blockers:['2']}};view.sync(records,c);assert.equal(messages.findLast(m=>m.type==='questionRows').questions[0].recheck,true);
+    const changed=messages.findLast(m=>m.type==='questionRows').questions[0];await receive({type:'checkQuestion',instance:'p',id:'1',version:'v1',questionKey:changed.key,snapshot:changed.snapshot});
     state.sources['main.tex']='Unrelated prefix.\n\n'+state.sources['main.tex'];locate();view.sync(records,c);assert.equal(messages.findLast(m=>m.type==='questionRows').questions[0].checked,true);
     state.sources['main.tex']='Unrelated prefix.\n\nAuthor context.\nAnother paragraph.\n\n'+chunk;locate();view.sync(records,c);assert.equal(messages.findLast(m=>m.type==='questionRows').questions[0].recheck,true);
 });
