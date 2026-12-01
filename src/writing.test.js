@@ -169,7 +169,7 @@ test('task choices retain exact selection, project identity and distinct instruc
         selection:{start:0, end:2, isEmpty:false}};
     let picks = [], preview = '';
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:() => folder, findFiles:async () => ['main.tex']},
-        commands:{getCommands:async () => ['chatgpt.addFileToThread']},
+        commands:{getCommands:async () => ['chatgpt.addFileToThread'], executeCommand:async (...args) => {assert.deepEqual(args,['localLatex.prepareResponseFromAssistant','/paper']);}},
         window:{activeTextEditor:editor, showQuickPick:async choices => {if (choices[0].edit === false) return choices[0]; const id = picks.shift(); return choices.find(c => c.id === id);},
             showInputBox:async () => '', showInformationMessage:async value => {if (value === '核对本论文文件角色') return '使用现有角色'; preview=value; return '确认加入';}}};
     const context = {globalState:{get:() => undefined}};
@@ -194,7 +194,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     vscode.workspace.findFiles = async () => [{fsPath:'/paper/main.tex'}, {fsPath:'/paper/reply.tex'}];
     vscode.workspace.textDocuments = [];
     vscode.window.showQuickPick = async (choices, options) => options?.canPickMany ? choices : oldPick(choices, options);
-    picks = ['response','chooseFile'];
+    picks = ['polish','chooseFile'];
     const multi = await chooseTask(context, vscode, async () => ({status:'confirmed',authority:'paper',files:[
         {file:'main.tex',roles:['manuscript'],root:'main.tex'}, {file:'reply.tex',roles:['response'],root:null}]}));
     assert.match(preview, /reply\.tex：回复信/);
@@ -204,12 +204,13 @@ test('task choices retain exact selection, project identity and distinct instruc
     picks = ['custom','later']; vscode.window.showInputBox = async () => undefined;
     assert.equal(await chooseTask(context, vscode, readRoles), undefined);
     vscode.window.showInputBox = async () => '请讨论局限';
-    for (const id of ['rewrite','response','selection','custom']) {
+    picks = ['response'];
+    assert.deepEqual(await chooseTask(context, vscode, readRoles), {handled:true});
+    for (const id of ['rewrite','selection','custom']) {
         picks = id === 'selection' ? [id] : [id,'later'];
         const value = await chooseTask(context, vscode, readRoles);
         assert(value && value.goal.length, id + ' has a real instruction');
         if (id === 'selection') assert.equal(value.readRequest.scopes[0].quote,'原文');
-        if (id === 'response') assert(value.goal.includes('审稿意见'));
     }
     editor.selection.isEmpty = true;
     picks = ['selection'];

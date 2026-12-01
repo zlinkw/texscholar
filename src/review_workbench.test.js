@@ -2,6 +2,28 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {createWorkbench, html, filterItems, staleBatchSelections} = require('./review_workbench');
 
+test('same version readiness refresh reaches client without replacing drafts', async () => {
+    const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    let receive; const messages=[]; const c={repo:'/fixture',owner:'state',id:'a',version:'v1'};
+    const data={original:'old',source_match:true,response_readiness:{ready:true},edit:{file:'reply.tex',kind:'response',versions:['v1'],requests:[],questions:[]},options:[]};
+    const records=new Map([['a',{c,data:structuredClone(data)}]]);
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const state={get:(_,fallback)=>fallback,update:async()=>{}};
+    const services={session:()=> 's',read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],questions:()=>[]};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:state},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'page'});
+    const accept={dataset:{action:'accept'},hasAttribute:()=>true,disabled:false}, reject={dataset:{action:'reject'},hasAttribute:()=>true,disabled:false};
+    const elements={note:{value:''},blockSource:{},acceptRecommended:accept,operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
+    const client={data:structuredClone(data),draft:{A:'unsaved'},keepReading:f=>f(),renderNotes(){},renderQuestions(){},renderFeedbackManager(){},
+        waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
+        options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
+        document:{querySelector:()=>({disabled:false}),querySelectorAll:selector=>selector==='button[data-write]'||selector==='button[data-action]'||selector==='[data-action="accept"],[data-action="saveAccept"],[data-action="reject"]'?[accept,reject]:[]}};
+    const buttonStart=source.indexOf('function buttons()'),buttonEnd=source.indexOf('\nfunction style(',buttonStart);
+    vm.runInNewContext(source.slice(buttonStart,buttonEnd),client);
+    const start=source.indexOf("    if (message.type === 'notes')"),end=source.indexOf("    if (message.type === 'noteSaved'",start);
+    const consume=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',client);
+    for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,!ready);assert.equal(reject.disabled,!ready);assert.equal(client.draft.A,'unsaved');}
+});
+
 test('adaptation picker starts empty and explains when no request needs adaptation', () => {
     const vm=require('node:vm'), fs=require('node:fs'), source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     const elements={notesScope:{value:'all'},notesStatus:{},notesDialog:{open:false,showModal(){this.open=true;}}};

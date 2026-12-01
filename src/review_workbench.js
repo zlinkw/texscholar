@@ -597,7 +597,7 @@ function createWorkbench(vscode, context, services) {
             if (excerptsChanged) post({type:'excerptViews', views:loaded.excerpt_views || [], conflict:loaded.excerpt_conflict});
             if (evidenceChanged) post({type:'factEvidence', evidence:loaded.fact_evidence || []});
             if (locationChanged) post({type:'locationStatus', source_match:loaded.source_match, conflict:loaded.conflict, excerpt_conflict:loaded.excerpt_conflict, block:loaded.block});
-            post({type: 'notes', requests: loaded.edit.requests || [], previous_feedback: loaded.edit.previous_feedback, questions: loaded.edit.questions || [], fulfillment:loaded.fulfillment || [], feedback_associations:loaded.feedback_associations || []});
+            post({type: 'notes', requests: loaded.edit.requests || [], previous_feedback: loaded.edit.previous_feedback, questions: loaded.edit.questions || [], fulfillment:loaded.fulfillment || [], feedback_associations:loaded.feedback_associations || [], response_readiness:loaded.response_readiness});
             if (questionsChanged) autoTranslate();
         } else if (synchronized.has(active.id)) {
             const old = loaded;

@@ -109,9 +109,12 @@ def prune_completed(r):
 
 
 def retain_accepted_fact(r, edit):
-    if edit['status'] == 'accepted' and edit.get('accepted_option') and edit.get('anchor'):
-        edit['accepted_fact'] = {'version': edit['versions'][-1], 'option': edit['accepted_option'],
-                                 'after': r.payload(edit)['after']}
+    if edit['status'] == 'accepted' and edit.get('anchor'):
+        payload = r.payload(edit)
+        option = edit.get('accepted_option')
+        if option is not None or not payload.get('options'):
+            edit['accepted_fact'] = {'version': edit['versions'][-1], 'option': option,
+                                     'after': payload['after']}
 
 
 def compact_automatic(r):

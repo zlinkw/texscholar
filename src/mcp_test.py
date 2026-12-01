@@ -15,6 +15,34 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_implicit_single_acceptance_survives_both_checkpoint_paths(self):
+        from review_checkpoint import compact, compact_automatic
+        (self.root/'review.tex').write_text('Question one.\nQuestion two.\n',encoding='utf-8')
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        for number, original in enumerate(('The model is strong and fast.','Unchanged context after.'),1):
+            q={'id':f'Q{number}','file':'review.tex','quote':f'Question {"one" if number == 1 else "two"}.'}
+            r=review();text=r.read('main.tex');start=text.index(original);end=text.index('\n',start)+1
+            updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(updated,digest(r.raw))
+            r=review();updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':original,'after':f'Accepted single {number}.','questions':[q]});r.persist(updated,digest(r.raw))
+            r=review();version=r.state['edits'][item['id']]['versions'][-1];updated,_=r.decide([item['id']],[],{item['id']:version});r.persist(updated,digest(r.raw))
+            r=review();self.assertTrue(r.response_readiness([q])['ready']);self.assertNotIn('accepted_option',r.state['edits'][item['id']])
+            r.git=lambda *args:b'fixture-commit\n'
+            if number == 1:
+                r.backup_status=lambda:{'saved_done':{'commit':'fixture-commit','review':{'session':r.state['session'],'accepted':{item['id']:version},'sources':{'main.tex':{'blob':'fixture-commit'}}}}}
+                compact_automatic(r)
+            else:
+                r.state['pending_backup']={'commit':'fixture-commit','files':{},'accepted':{item['id']:version},'closed':{item['id']:{'status':'accepted','version':version}}}
+                compact(r)
+            r.persist({},digest(r.raw));r=review();fact=r.state['edits'][item['id']]['accepted_fact']
+            self.assertEqual(fact['after'],f'Accepted single {number}.');self.assertIsNone(fact['option']);self.assertTrue(r.response_readiness([q])['ready'])
+            context=self.server().call('read_context',{'project':str(self.root),'state':'.codex-review/state.json','ids':[item['id']]})['context']
+            self.assertEqual(context['items'][item['id']]['accepted_text'],f'Accepted single {number}.')
+        r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(updated,digest(r.raw))
+        r=review();updated,reply=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Thank you.','after':'Thank you, revised.','questions':[q]});r.persist(updated,digest(r.raw))
+        self.assertTrue(review().inspect(reply['id'])['response_readiness']['ready'])
+
     def test_accepted_reply_becomes_update_after_new_manuscript_acceptance(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}

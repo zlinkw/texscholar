@@ -1469,8 +1469,8 @@ window.addEventListener('message', ({data: message}) => {
         renderReadings(); return;
     }
     if (message.type === 'noteEdited') {data.edit.requests = message.requests; data.edit.previous_feedback = message.previous_feedback; if (!message.preserveInput) closeComposer(); renderNotes(message.requests);}
-    if (message.type === 'notes') {data.edit.requests = message.requests; data.edit.questions = message.questions; data.edit.previous_feedback = message.previous_feedback; data.fulfillment = message.fulfillment; data.feedback_associations = message.feedback_associations;
-        keepReading(() => {renderNotes(message.requests); renderQuestions(message.questions); renderFeedbackManager();}); return;}
+    if (message.type === 'notes') {data.edit.requests = message.requests; data.edit.questions = message.questions; data.edit.previous_feedback = message.previous_feedback; data.fulfillment = message.fulfillment; data.feedback_associations = message.feedback_associations; data.response_readiness = message.response_readiness;
+        keepReading(() => {renderNotes(message.requests); renderQuestions(message.questions); renderFeedbackManager(); buttons();}); return;}
     if (message.type === 'noteSaved' && !message.preserveInput) closeComposer();
     if (message.type === 'conflict') {
         conflict = true;

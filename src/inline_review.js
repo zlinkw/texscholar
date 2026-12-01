@@ -925,22 +925,24 @@ function createInlineReview(vscode, context, execute = run) {
             const stage = (state.question_stages || []).find(item => sameQuestion(item.question));
             if (!session || state.session !== session || !stage) throw new Error('审核批次或问题已变化，请重新核对。');
             const row = questionRows(state).find(item => sameQuestion(item.question));
-            for (const entry of row?.entries || []) if (entry.kind === 'manuscript') cleanBuffers(c, entry.file);
+            for (const entry of row?.entries || []) cleanBuffers(c, entry.file);
             cleanBuffers(c, question.file);
             if (action === 'exception') {
                 await backend(c, ['confirm-response-exception'], question, state.sha256);
                 await refresh(c);
                 return '作者确认已保存；未撰写或接收回复。';
             }
-            if (stage.phase !== (action === 'update' ? '回复待更新' : '可撰写回复') || !stage.readiness.ready) throw new Error('正文条件或回复状态已变化，请重新核对。');
+            const expected = {update:'回复待更新', prepare:'可撰写回复', review:'回复审核中'};
+            if (action === 'manuscript' ? stage.readiness.ready : stage.phase !== expected[action] || !stage.readiness.ready) throw new Error('正文条件或回复状态已变化，请重新核对。');
             if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有添加上下文命令；未发送。');
-            const ids = (row?.entries || []).filter(entry => entry.status === 'accepted').map(entry => entry.id);
+            const ids = (row?.entries || []).filter(entry => action === 'manuscript' ? entry.kind === 'manuscript' : entry.status === 'accepted' || action === 'review' && entry.kind === 'response').map(entry => entry.id);
             const parent = path.join(c.repo, '.codex-review', 'requests');
             await fs.mkdir(parent, {recursive:true});
             const folder = await fs.mkdtemp(path.join(parent, 'response-'));
             const file = path.join(folder, '准备回复.txt');
             const request = {project:c.repo,state:c.owner,...(ids.length ? {ids} : {files:[question.file]}),expected_plugin_version:require('../package.json').version};
-            await fs.writeFile(file, `请为以下精确问题${action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选'}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n审核批次：${session}\n`, 'utf8');
+            const goal = action === 'manuscript' ? '先准备必要正文的返修，不生成回复候选' : action === 'review' ? '按所选问题的现有待审回复及批注准备返修，保留原编号' : action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选';
+            await fs.writeFile(file, `请为以下精确问题${goal}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n审核批次：${session}\n`, 'utf8');
             const fresh = await backend(c, ['status']);
             if (fresh.sha256 !== state.sha256 || fresh.session !== session) throw new Error('审核状态已变化；未加入输入区。');
             await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
@@ -1430,6 +1432,20 @@ function createInlineReview(vscode, context, execute = run) {
         }
     });
     command('localLatex.reviewWorkbench', openWorkbench, true);
+    command('localLatex.prepareResponseFromAssistant', async repo => {
+        workbench.assertReloadSafe();
+        const folder = vscode.workspace.workspaceFolders.find(item => sameFile(item.uri.fsPath, repo));
+        if (!folder) throw new Error('论文项目已关闭，请重新选择。');
+        const c = await discover(false, folder);
+        const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
+        const rows = questionRows(state);
+        const picked = await vscode.window.showQuickPick(rows.map(row => ({label:row.question.id, description:row.phase, detail:row.question.quote, row})),
+            {title:'选择回复对应的审稿问题', placeHolder:'按选中问题的当前阶段准备任务'});
+        if (!picked) return;
+        const action = !picked.row.readiness.ready ? 'manuscript' : picked.row.phase === '回复待更新' ? 'update' : picked.row.phase === '回复审核中' ? 'review' : 'prepare';
+        const message = await responseAction(c, picked.row.question, state.session, action);
+        vscode.window.showInformationMessage(message);
+    }, true);
     command('localLatex.reviewResponseStage', async target => {
         if (!target || !['prepare','update','exception'].includes(target.action) || target.session !== batch ||
             target.repo !== latestReviewScope?.repo || target.owner !== latestReviewScope?.owner)

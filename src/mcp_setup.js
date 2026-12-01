@@ -79,6 +79,10 @@ async function chooseTask(context, vscode, readRoles) {
         if (JSON.stringify(updated) === JSON.stringify(roles)) return;
         roles = updated;
     }
+    if (task.id === 'response') {
+        await vscode.commands.executeCommand('localLatex.prepareResponseFromAssistant', folder.uri.fsPath);
+        return {handled:true};
+    }
     const inProject = editor && current && current.uri.fsPath === folder.uri.fsPath && editor.document.languageId === 'latex';
     const hasSelection = inProject && !editor.selection.isEmpty;
     const scopes = [
@@ -317,6 +321,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             if (!(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) throw new Error('请先打开含 .tex 的本地论文项目。');
             const selected = options.goal === undefined ? await chooseTask(context, vscode, dependencies.readRoles) : undefined;
             if (options.goal === undefined && !selected) return;
+            if (selected?.handled) return;
             const goal = options.goal ?? selected.goal;
             if (!goal?.trim()) return;
             const commands = await vscode.commands.getCommands(true);

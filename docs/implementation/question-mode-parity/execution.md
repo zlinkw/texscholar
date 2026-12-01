@@ -1,4 +1,9 @@
 # 问题审核能力对照执行记录
+AN返修1（待总控复审）：单方案实际无显式option接收时，精简保留真实版本、正文与空方案字段，不猜多方案；`AN-R1-check2` 两项实际MCP定向exit 0，覆盖单方案自动及作者主动精简、read_context和后续回复生成，检查点Git为隔离桩。同版本刷新将回复就绪传给客户端并即时重算按钮，保留草稿；AI助手实际选择精确问题并按阶段共用回复准备入口，未就绪先准备正文返修，已有回复按当前阶段处理，相关源未保存时阻止交接。`AN-R1-node4` 三项宿主、真实客户端消息与按钮函数消费及任务选择定向exit 0。
+
+`AN-R1-ui14` 正常Development、专属profile/pipe和私有未切桌面实际鼠标经AI助手选任务及精确问题，分别核未就绪正文返修附件与B/C接收后就绪回复附件；host/observer/outer均exit 0，Default前中后HWND均2885966、宿主不在Default。隔离文件角色及其确认、MCP登记与Codex附件为本地桩，未实网AI；实际业务Python子进程正向核FakeHost、隔离根与私有endpoint。三图已实看，位于 `C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/`，分别为 `ui-18b9c3db80024159830d49cb05d74384.png`、`ui-a09e6b1a04a745dcbf5864124e5bc2a7.png`、`ui-c0ebfd94ac8d4fc9abcec77d5e7271e8.png`。全部运行参数及日志在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AN-R1-*`。
+
+首败保留：UI1/6启动或隔离夹具失败、UI2–8选择器/夹具问题、UI9/10等待与选择器问题；UI11/12/13功能完成但Default前台发生变化，outer exit 1，原因未知，不当作隔离通过；其中先前MCP登记隔离桩加载顺序错误引起业务子进程被隔离断言拒绝，UI14修正测试桩顺序后通过。用户真实论文和状态未改，无实网AI、清理、发行、重载。
 AN3（三批待总控统一审核，执行返修0）：已接收回复在关联正文新接收后进入“回复待更新”，按当前保存内容准备新编号候选，原回复及决定保留；完全覆盖旧已接收位置且问题关联一致的新接收项替代旧版本作为后续依据，部分重叠保留冲突核对。工作台、目录、回复任务及所选批注交接携带阶段与精确问题，正文未就绪引导先处理正文。`AN3-check3` 两项实际MCP定向exit 0；`AN3-node2` 七项宿主与任务定向exit 0。`AN-ui7` 正常Development、私有未切桌面真实鼠标完成正文B/C接收→隔离bare Git备份并精简→准备和本地夹具生成回复a→接收→新正文4接收→准备更新并生成新回复b→接收→下一问题3；原a保留，最终1/2/4/a/b已接收、3待审，1选B、2选C。AI输出与Codex附件使用本地桩，不代表真实AI服务。host/observer/outer均exit 0，Default前中后HWND均15991058，宿主不在Default；三张实际截图已逐张实看，路径与argv/cwd/env/退出和子进程隔离证明见 `D:/latex-writing-checks/review-pdf-insertion-20261201/AN-ui7`。最后将替代条件从重叠收紧为完全覆盖后重跑MCP两项；UI7中的完整替换满足该条件。备份日志实际记录1/2、a及4的检查点，不声称b已备份。
 
 首败均保留：`AN3-node` 原测试文案断言与任务描述调整不一致，修正文案后`AN3-node2`通过；`AN-ui1`、`AN-ui2` 观察器点击时序失败；`AN-ui3` 发现正文接收后未停留更新阶段，修正后通过；`AN-ui4`及`AN-ui6`功能操作完成但Default前台HWND发生变化、outer exit 1，原因未确定，不能称其隔离检查通过；最终`AN-ui7`上述完整隔离检查通过。无实网AI、真实论文写入、默认pipe、删除、发行或重载。

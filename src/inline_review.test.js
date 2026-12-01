@@ -130,6 +130,25 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
 
+test('assistant response command selects exact problem and routes blocked and update stages', async () => {
+    const f=hostFixture(); await f.ui.ready;
+    const q={id:'Q2',file:path.basename(f.file),quote:'Precise reviewer question'};
+    f.edit.questions=[q]; let ready=false;
+    f.cardsTransform = packet => ({...packet,sha256:'fixture',question_stages:[{question:q,phase:ready?'回复待更新':'正文审核中',readiness:{ready,blockers:ready?[]:['1']}}]});
+    f.vscode.window.showQuickPick = async choices => choices.find(choice=>choice.row?.question.id==='Q2');
+    await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
+    let attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
+    let text=fs.readFileSync(attachment,'utf8');
+    assert.match(text,/先准备必要正文的返修，不生成回复候选/); assert.match(text,/Precise reviewer question/); assert.match(text,/"ids":\["1"\]/);
+    f.edit.status='accepted'; ready=true;
+    await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
+    attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath; text=fs.readFileSync(attachment,'utf8');
+    assert.match(text,/使用新编号，保留旧已接收回复/); assert.match(text,/回复待更新/);
+    const count=f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length;
+    f.document.isDirty=true; await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
+    assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,count);assert(f.notices.some(message=>/未保存/.test(message)));
+});
+
 test('selected earlier feedback is handed off for current-source adaptation without rebinding it', async () => {
     const f=hostFixture(); await f.ui.ready;
     const current=f.rows()[0].children[0].command.arguments[0];
