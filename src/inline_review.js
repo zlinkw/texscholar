@@ -51,7 +51,7 @@ function questionRows(state, checked = {}, locations = new Map()) {
         if (!locations.has(locationKey)) locations.set(locationKey, reviewLocation(state, edit, source, prior));
         const location = locations.get(locationKey);
         grouped.get(key).entries.push({id, kind:edit.kind, file:edit.file, status:edit.status, version:edit.versions.at(-1),
-            conflict:source ? source.source_match === false : undefined, freshness:edit.freshness, location,
+            conflict:source ? source.source_match === false : undefined, freshness:edit.freshness, readiness:edit.response_readiness, location,
             requests:unresolvedFeedback(edit).map(row => row.note), questions:edit.questions || []});
     }
     for (const [id, edit] of Object.entries(state.edits)) {
@@ -384,7 +384,7 @@ function createInlineReview(vscode, context, execute = run) {
             const old = previousItems.get(itemId);
             const item = old?.parent === files.get(entry.key) ? old : new vscode.TreeItem(label, collapse);
             item.id = itemId; item.label = label; item.collapsibleState = collapse;
-            const state = notes.length || data.edit.status === 'rework' ? '返修' : '待审';
+            const state = data.response_readiness ? (data.response_readiness.ready ? '可审核' : data.response_readiness.reason) : notes.length || data.edit.status === 'rework' ? '返修' : '待审';
             item.description = (record.displayConflict ? '原文位置待核对' : state) + (notes.length ? ` · ${notes.length} 条批注` : '');
             item.tooltip = `${c.id} · ${file} · 候选 v${data.edit.generation ?? data.edit.versions.length}`;
             item.command = questionMode ? {command:'localLatex.reviewQuestionDirectory',title:'定位问题卡片',arguments:[{...c,session:batch,questionKey:entry.key}]} : {command: 'localLatex.reviewWorkbench', title: '打开论文审核页', arguments: [c]};
@@ -762,23 +762,23 @@ function createInlineReview(vscode, context, execute = run) {
         const c = decisionContext(arg), data = await currentFromRecords(c);
         if (data.options?.length > 1 && !c.option) {await openWorkbench(c); return;}
         const navigation = pdfMetadata.get(c.repo + '|' + c.id) || context.workspaceState?.get('reviewPDFMeta', {})[c.repo + '|' + c.id];
-        const ordered = orderedRecords(), index = ordered.findIndex(record => record.c.id === c.id);
-        const following = ordered.slice(index + 1).map(record => record.c.id);
+        const ticket = !c.workbench && workbench.captureAdvance(c);
         const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(data.options?.length && data.options.length > 1 ? ['--option', c.option || 'A'] : data.options?.length && c.option ? ['--option', c.option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
         vscode.window.showInformationMessage(`${c.id} 已接收并保存；Git 备份已在后台排队，未决批注保留。`);
         scheduleBackup(c);
         if (result.cards_error) vscode.window.showErrorMessage('接收已保存，但刷新卡片失败：' + result.cards_error);
         await refresh(c, false, false, result.cards_packet);
-        const next = following.map(id => records.get(id)).find(Boolean);
-        if (next && !c.workbench) await openWorkbench(next.c);
+        if (ticket) await workbench.advanceAfter(ticket, 'accept');
         if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation);
     }
     async function reject(arg) {
         const c = decisionContext(arg), data = await currentFromRecords(c, false);
+        const ticket = !c.workbench && workbench.captureAdvance(c);
         cleanBuffers(c, data.edit.file);
         const result = await backend(c, ['decide', '--reject', c.id, '--version', c.version, '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
         if (result.cards_error) vscode.window.showErrorMessage('拒绝已保存，但刷新卡片失败：' + result.cards_error);
         await refresh(c, false, false, result.cards_packet);
+        if (ticket) await workbench.advanceAfter(ticket, 'reject');
         vscode.window.showInformationMessage(`${c.id} 候选已拒绝，原文保留；不代表科学问题已解决，未提交 Git 或推送。`);
     }
     function scheduleBackup(c, trigger = '接收') {
@@ -964,7 +964,7 @@ function createInlineReview(vscode, context, execute = run) {
         openQuestionEntry: async (c, id, version) => openRelatedItem({...c,id,version}),
         trace: value => diagnostics?.appendLine(JSON.stringify(value)),
         directory: () => Object.entries(latestReviewState?.edits || {}).map(([id, edit]) => ({id, file: edit.file, kind: edit.kind, status: edit.status,
-            version: edit.versions.at(-1), source_match: edit.source_match, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length})),
+            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length})),
         pdfStatus: c => {
             const entry = workbenchPDFStatus.get(choiceKey(c));
             return entry && entry.version === c.version && entry.option === selectedOption(c) ? entry.text : 'PDF 尚未核对／待更新';

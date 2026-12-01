@@ -75,12 +75,14 @@ class MCP(unittest.TestCase):
         self.assertEqual({name:(self.root/name).read_bytes() for name in sources},sources)
         r=review(); changed,_=r.decide([], [manuscript['id']], {manuscript['id']:versions[manuscript['id']]}); r.persist(changed,digest(r.raw))
         self.assertFalse(review().inspect(reply['id'])['response_readiness']['ready'])
+        self.assertFalse(review().cards()['edits'][reply['id']]['response_readiness']['ready'])
         self.assertNotIn('confirm_response_exception', [tool[0] for tool in TOOLS])
         r=review(); changed,_=r.confirm_response_exception(question); r.persist(changed,digest(r.raw))
         self.assertIn('重新适配', review().inspect(reply['id'])['response_readiness']['reason'])
         r=review(); changed, revised=r.propose({'options':[{'label':'A','after':'Response after author decision.','reason':'fixture'}],
             'fewer_options_reason':'fixture'}, reply['id']); r.persist(changed,digest(r.raw))
         self.assertTrue(review().inspect(reply['id'])['response_readiness']['ready'])
+        self.assertTrue(review().cards()['edits'][reply['id']]['response_readiness']['ready'])
         self.assertEqual(revised['id'], reply['id'])
         self.assertNotEqual(review().state['edits'][reply['id']]['versions'][-1], version)
 

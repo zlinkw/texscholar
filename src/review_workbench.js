@@ -24,7 +24,17 @@ function filterItems(items, filter) {
 }
 
 function staleBatchSelections(selection, directory) {
-    return [...selection.values()].filter(selected => !directory.some(item => item.id === selected.id && item.version === selected.version && !item.postponed && item.source_match !== false && (item.options || ['A','B','C']).includes(selected.option)));
+    return [...selection.values()].filter(selected => !directory.some(item => item.id === selected.id && item.version === selected.version && !item.postponed && item.source_match !== false && item.readiness?.ready !== false && (item.options || ['A','B','C']).includes(selected.option)));
+}
+
+function nextQuestionItem(rows, eligible, key) {
+    const index = rows.findIndex(row => row.key === key);
+    const following = index < 0 ? rows : rows.slice(index + 1).concat(rows.slice(0, index));
+    for (const row of following) {
+        const items = eligible.filter(item => row.entries.some(entry => entry.id === item.id));
+        const item = items.find(value => value.kind === 'manuscript') || items.find(value => value.kind === 'response');
+        if (item) return {row, item};
+    }
 }
 
 function sameQuestionSnapshot(previous, current) {
@@ -159,8 +169,8 @@ function createWorkbench(vscode, context, services) {
     const options = data => data.options || [{label: 'A', after: data.candidate, reason: '已有单方案', changes: data.changes}];
     const queueKey = c => JSON.stringify([c.repo, c.owner, services.session(c)]);
     const postponed = c => context.workspaceState.get('reviewPostponed', {})[queueKey(c)] || [];
-    const directory = () => {
-        const set = new Set(active && services.session && context.workspaceState ? postponed(active) : []);
+    const directory = (scope = active) => {
+        const set = new Set(scope && services.session && context.workspaceState ? postponed(scope) : []);
         return services.directory().filter(item => lastRecords.has(item.id)).map(item => {
             const record = lastRecords.get(item.id), unbound = !(record.data.edit.questions || []).length;
             return {...item, postponed: set.has(item.id), ...(unbound ? {card:{original:record.data.original,options:options(record.data),fact_evidence:record.data.fact_evidence || [],excerpt_views:record.data.excerpt_views || [],excerpt_conflict:record.data.excerpt_conflict,postponed:set.has(item.id)}} : {})};
@@ -299,7 +309,7 @@ function createWorkbench(vscode, context, services) {
         if (noteSelectionScope !== scope) {noteSelectionScope = scope; noteItems = [];}
         const {file, kind, block_id, location: originalLocation, display_location, versions, generation, requests, questions, previous_feedback} = loaded.edit;
         const location = display_location || originalLocation;
-        return {type: 'content', c: active, data: {original: loaded.original, source_match: loaded.source_match, conflict: loaded.conflict, block: loaded.block, edit: {file, kind, block_id, location, versions, generation, requests, questions, previous_feedback}, intent: loaded.intent, fulfillment: loaded.fulfillment || [], feedback_associations: loaded.feedback_associations || [], fact_evidence: loaded.fact_evidence || [], excerpt_views: loaded.excerpt_views || [], excerpt_conflict: loaded.excerpt_conflict, fewer_options_reason: loaded.fewer_options_reason},
+        return {type: 'content', c: active, data: {original: loaded.original, source_match: loaded.source_match, conflict: loaded.conflict, response_readiness:loaded.response_readiness, block: loaded.block, edit: {file, kind, block_id, location, versions, generation, requests, questions, previous_feedback}, intent: loaded.intent, fulfillment: loaded.fulfillment || [], feedback_associations: loaded.feedback_associations || [], fact_evidence: loaded.fact_evidence || [], excerpt_views: loaded.excerpt_views || [], excerpt_conflict: loaded.excerpt_conflict, fewer_options_reason: loaded.fewer_options_reason},
             options: options(loaded), directory: directory(), session, batchItems, noteItems, feedbackRows: services.feedbackRows?.(active) || [], navigationFilter, style: services.style(), toolbar, stashes: storedDrafts(active), questions: questionTable(active),
             sourceSelection, resume: uiState, reading, mode: context.globalState?.get('reviewMode', 'paragraph') || 'paragraph', questionViewStyle:context.globalState?.get('reviewQuestionViewStyle','snippets') || 'snippets',
             questionPosition: services.session?.(active) && services.session(active) === context.workspaceState?.get('reviewQuestionPosition', {})[JSON.stringify([active.repo,active.owner])]?.session
@@ -382,19 +392,21 @@ function createWorkbench(vscode, context, services) {
                 start: span.start, end: span.end, quote: span.quote,
                 ...(question ? {question} : {}), ...(value.side === 'translation' ? {provider: value.provider} : {})}};
     }
-    async function decideAndAdvance(c, action, option) {
-        const list = filterItems(directory(), {...navigationFilter, queue:'active'}), index = list.findIndex(r => r.id === c.id);
+    function captureAdvance(c) {
+        const list = filterItems(directory(c), {...navigationFilter, queue:'active'}), index = list.findIndex(r => r.id === c.id);
         const rows = questionTable(c);
         const original = rows.find(row => row.key === questionPosition && row.entries.some(entry => entry.id === c.id)) ||
             rows.find(row => row.entries.some(entry => entry.id === c.id));
-        const request = showRequest;
-        await services[action]({...c, option, workbench: true});
+        return {c, list, index, original, request:showRequest, kind:lastRecords.get(c.id)?.data.edit.kind};
+    }
+    async function advanceAfter(ticket, action) {
+        const {c, list, index, original, request, kind} = ticket;
         if (request !== showRequest) return;
-        const eligible = filterItems(directory(), {...navigationFilter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && lastRecords.has(r.id));
+        const eligible = filterItems(directory(c), {...navigationFilter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && lastRecords.has(r.id));
         const row = original && questionTable(c).find(item => item.key === original.key);
         const related = row && eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         let next = related?.find(item => item.kind === 'manuscript');
-        if (!next && row && action === 'accept' && loaded.edit.kind === 'manuscript' &&
+        if (!next && row && action === 'accept' && kind === 'manuscript' &&
             (row.phase === '可撰写回复' || row.phase === '回复审核中' && navigationFilter.kind === 'manuscript')) {
             hasPending = false;
             return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true,
@@ -406,10 +418,25 @@ function createWorkbench(vscode, context, services) {
                 message:'正文尚未就绪；请核对阻断编号、返修或由作者确认无需修改。'});
         }
         if (!next) next = related?.find(item => item.kind === 'response');
+        if (!next && original) {
+            const following = nextQuestionItem(questionTable(c), eligible, original.key);
+            if (following) {
+                next = following.item; questionPosition = following.row.key;
+                const positions = {...context.workspaceState.get('reviewQuestionPosition', {})};
+                positions[JSON.stringify([c.repo,c.owner])] = {session:services.session(c), key:questionPosition};
+                await context.workspaceState.update('reviewQuestionPosition', positions);
+                if (request !== showRequest) return;
+            }
+        }
         if (!next) next = list.slice(index + 1).concat(list.slice(0, Math.max(0, index))).find(r => eligible.some(item => item.id === r.id));
         hasPending = false;
         if (next) await show(lastRecords.get(next.id).c, undefined, true);
         else {const items = directory(); post({type: 'unavailable', message: `当前筛选范围没有下一活跃项；暂缓 ${items.filter(i => i.postponed).length} 项，定位冲突 ${items.filter(i => i.source_match === false).length} 项。未判定科学问题完成。`});}
+    }
+    async function decideAndAdvance(c, action, option) {
+        const ticket = captureAdvance(c);
+        await services[action]({...c, option, workbench: true});
+        return advanceAfter(ticket, action);
     }
     async function handoffSavedNote(c, row, session) {
         try {
@@ -1204,7 +1231,8 @@ function createWorkbench(vscode, context, services) {
                 if (!Array.isArray(items) || !items.length || items.some(i => !lastRecords.has(i.id) || lastRecords.get(i.id).c.version !== i.version)) throw new Error('选中项已过期，请重新核对。');
                 const deferred=context.workspaceState ? postponed(c) : [];
                 if (items.some(i=>deferred.includes(i.id) || lastRecords.get(i.id).data.source_match===false)) throw new Error('所选项已暂缓或定位冲突；请先恢复或修复，未接收任何项。');
-                const question = message.questionKey && questionTable(c).find(row => row.key === message.questionKey);
+                const questionKey = message.questionKey || questionPosition;
+                const question = questionKey ? questionTable(c).find(row => row.key === questionKey && (message.questionKey || row.entries.some(entry => entry.id === c.id))) : undefined;
                 const questionIds = message.questionKey === '__unbound__' ? new Set(directory().filter(item => !questionTable(c).some(row => row.entries.some(entry => entry.id === item.id))).map(item=>item.id)) : new Set(question?.entries.map(entry=>entry.id) || []);
                 if (message.questionOnly && (!message.questionKey || items.some(item=>!questionIds.has(item.id)))) throw new Error('问题范围已变化，请重新选择；未接收任何项。');
                 const request = showRequest;
@@ -1216,24 +1244,25 @@ function createWorkbench(vscode, context, services) {
                 try {
                 const remaining = directory();
                 const eligible = filterItems(remaining, {...navigationFilter, queue:'active'}).filter(item=>item.source_match!==false && lastRecords.has(item.id));
-                const updatedQuestion = message.questionKey && questionTable(c).find(row => row.key === message.questionKey);
-                let next = message.questionKey ? eligible.find(item=>questionIds.has(item.id) && item.kind === 'manuscript') : eligible[0];
+                const updatedQuestion = question && questionTable(c).find(row => row.key === question.key);
+                const relatedIds = new Set(question?.entries.map(entry=>entry.id) || []);
+                let next = question ? eligible.find(item=>relatedIds.has(item.id) && item.kind === 'manuscript') : eligible[0];
                 if (!next && updatedQuestion && (updatedQuestion.phase === '可撰写回复' ||
                     updatedQuestion.phase === '回复审核中' && navigationFilter.kind === 'manuscript' ||
                     ['正文待处理','正文审核中'].includes(updatedQuestion.phase))) {
                     return post({type:'responsePhase', questionKey:updatedQuestion.key, questions:questionTable(c), unavailable:true,
                         message:updatedQuestion.phase === '可撰写回复' ? '正文已接收；可准备撰写此问题的回复。' : '当前问题仍需核对，请查看阶段及阻断原因。'});
                 }
-                if (!next && message.questionKey) next = eligible.find(item=>questionIds.has(item.id));
-                if (!next && message.questionKey && message.questionKey!=='__unbound__') {
-                    const rows=questionTable(c), index=rows.findIndex(row=>row.key===message.questionKey);
-                    const following=rows.slice(index+1).find(row=>row.entries.some(entry=>eligible.some(item=>item.id===entry.id)));
+                if (!next && question) next = eligible.find(item=>relatedIds.has(item.id));
+                if (!next && question) {
+                    const following=nextQuestionItem(questionTable(c),eligible,question.key);
                     if (following) {
-                        next=eligible.find(item=>following.entries.some(entry=>entry.id===item.id));
+                        next=following.item; questionPosition=following.row.key;
                         if (context.workspaceState) {
                             const positions={...context.workspaceState.get('reviewQuestionPosition', {})};
-                            positions[JSON.stringify([c.repo,c.owner])]={session,key:following.key};
+                            positions[JSON.stringify([c.repo,c.owner])]={session,key:following.row.key};
                             await context.workspaceState.update('reviewQuestionPosition',positions);
+                            if (request !== showRequest) return;
                         }
                     }
                 }
@@ -1302,6 +1331,8 @@ function createWorkbench(vscode, context, services) {
     }
     context.subscriptions.push({dispose() {panel?.dispose();}});
     return {show, sync, observeSession, setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
+        captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
+        advanceAfter,
         coordinating(scope, busy) {
             if (busy) coordinatingScope = scope;
             else if (coordinatingScope === scope) coordinatingScope = undefined;

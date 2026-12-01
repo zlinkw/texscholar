@@ -234,7 +234,7 @@ function draftWarning() {
 function cardButtonDisabled(button) {
     const targetCurrent = current && button.dataset.target === current.id && button.dataset.targetVersion === current.version;
     const mismatch = button.dataset.targetMismatch === 'true' || targetCurrent && data?.source_match === false;
-    return !!waiting || button.dataset.intent === 'accept' && (coordinating || transactionBlocked || mismatch || button.dataset.postponed==='true' || targetCurrent && (unavailable || conflict)) ||
+    return !!waiting || button.dataset.intent === 'accept' && (coordinating || transactionBlocked || mismatch || button.dataset.postponed==='true' || button.dataset.responseBlocked==='true' || targetCurrent && (unavailable || conflict)) ||
         button.dataset.intent === 'preview' && mismatch;
 }
 function buttons() {
@@ -249,11 +249,12 @@ function buttons() {
         if (coordinating && coordinatedWrites.has(button.dataset.action)) button.disabled = true;
     }
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
+    if (data?.response_readiness?.ready === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="reject"]')) b.disabled = true;
     $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
-    $('acceptRecommended').title = options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
+    $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
-    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : '';
+    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
     for (const node of document.querySelectorAll('textarea.edit')) node.readOnly = !!waiting;
     for (const button of document.querySelectorAll('[data-action="save"]')) {
         const o = options.find(o => o.label === button.dataset.option);
@@ -382,7 +383,7 @@ function filterDirectory() {
     $('directoryResults').replaceChildren();
     for (const item of found) {
         const node = document.createElement('button'); node.className = 'secondary'; node.dataset.action = 'switch'; node.dataset.target = item.id;
-        node.textContent = item.id + (item.postponed ? ' · 暂缓' : '') + ' · ' + (item.source_match === false ? '定位冲突（需要重新定位）' : item.status === 'rework' ? '返修' : '待审') + ' · ' + item.file + (item.location ? ' · ' + item.location : '') + (item.requests ? ' · 批注 ' + item.requests : '') + (item.summary ? '\n' + item.summary : '');
+        node.textContent = item.id + (item.postponed ? ' · 暂缓' : '') + ' · ' + (item.source_match === false ? '定位冲突（需要重新定位）' : item.readiness ? (item.readiness.ready ? '回复可审核' : item.readiness.reason + ' ' + (item.readiness.blockers || []).join(',')) : item.status === 'rework' ? '返修' : '待审') + ' · ' + item.file + (item.location ? ' · ' + item.location : '') + (item.requests ? ' · 批注 ' + item.requests : '') + (item.summary ? '\n' + item.summary : '');
         node.disabled = !!waiting;
         const row = document.createElement('div'), check = document.createElement('input'), choice = document.createElement('select');
         check.type = 'checkbox'; check.setAttribute('aria-label', '选择 ' + item.id);
@@ -607,7 +608,7 @@ function renderQuestionMode() {
             const card=document.createElement('article'), title=document.createElement('h4');
             card.dataset.questionTarget=entry.id; card.dataset.questionVersion=entry.version;
             const activeDraft=questionEntryDraft(entry);
-            title.textContent=entry.id + ' · ' + entry.file + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
+            title.textContent=entry.id + ' · ' + entry.file + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.readiness ? ' · ' + (entry.readiness.ready ? '回复可审核' : entry.readiness.reason + ' ' + (entry.readiness.blockers || []).join(',')) : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
             if (entry.version) title.title='完整版本：'+entry.version;
             card.appendChild(title);
             if (entry.card) {
@@ -641,6 +642,7 @@ function renderQuestionMode() {
                         button.dataset.target=entry.id; button.dataset.targetVersion=entry.version; button.dataset.questionKey=selectedQuestion; button.dataset.option=option.label;
                         button.dataset.targetMismatch=String(!!entry.conflict || entry.source_match===false);
                         button.dataset.postponed=String(!!entry.card.postponed);
+                        button.dataset.responseBlocked=String(entry.readiness?.ready === false);
                         if (intent==='accept' && entry.card.postponed) button.title='本项已暂缓；请打开本项并恢复到活跃队列。';
                         button.textContent=label; if (intent!=='accept') button.className='secondary'; actions.appendChild(button);
                         button.disabled=cardButtonDisabled(button);

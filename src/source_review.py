@@ -2608,6 +2608,8 @@ class Review:
             reuse_diff = bool(reuse and reuse.get(id_) == edit['versions'][-1])
             data = self.inspect(id_, source=True, reuse_diff=True) if reuse_diff else self.inspect(id_, source=True)
             edit['source_match'] = data['source_match']
+            if 'response_readiness' in data:
+                edit['response_readiness'] = data['response_readiness']
             if not data['source_match']:
                 edit['conflict'] = data['conflict']
                 data['source'] = {'start': 0, 'end': 0, 'side': 'original', 'text': self.original[edit['file']].decode('utf-8-sig')}

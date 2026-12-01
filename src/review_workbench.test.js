@@ -325,6 +325,9 @@ test('hidden stale batch choices remain selected until explicitly reconsidered',
     assert.deepEqual(staleBatchSelections(selection,directory.filter(item=>item.id!=='a')).map(item=>item.id),['3','a']);
     assert.deepEqual(staleBatchSelections(new Map([['b',{id:'b',version:'v1',option:'A'}]]),[{id:'b',version:'v1',options:['A'],postponed:true}]).map(item=>item.id),['b']);
     assert.deepEqual(staleBatchSelections(new Map([['b',{id:'b',version:'v1',option:'A'}]]),[{id:'b',version:'v1',options:['A'],source_match:false}]).map(item=>item.id),['b']);
+    const blocked = new Map([['b',{id:'b',version:'v1',option:'A'}]]);
+    assert.deepEqual(staleBatchSelections(blocked,[{id:'b',version:'v1',options:['A'],readiness:{ready:false,reason:'等待正文'}}]).map(item=>item.id),['b']);
+    assert.equal(blocked.size,1, 'blocked selection remains visible until the author removes it');
 });
 
 test('coordination follows the active scope and old completion cannot release a newer operation', async () => {
@@ -653,6 +656,27 @@ test('shared manuscript follows the selected associated question and falls back 
             assert(records.has('2'));
         }
     }
+});
+
+test('deciding a response advances to the next question before later responses', async () => {
+    let receive,view; const values={}, session='s';
+    const workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
+    const keys=['Q1','Q2','Q3'].map(id=>JSON.stringify([id,'q',id]));
+    const make=(id,kind)=>({c:{repo:'/fixture',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,
+        edit:{file:'m',kind,status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A',changes:[]}]}});
+    const records=new Map([['a',make('a','response')],['2',make('2','manuscript')],['b',make('b','response')]]);
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{
+        cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage(){}}})}};
+    const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),
+        style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+        directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),
+        questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},phase:i===0?'本轮审核结束':'正文审核中',
+            entries:[{id:['a','2','b'][i],version:'v1',kind:i===1?'manuscript':'response',status:records.has(['a','2','b'][i])?'pending':'accepted'}],snapshot:'[]'})),
+        accept:async c=>{records.delete(c.id);view.sync(records,c);}};
+    view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'page'});
+    await receive({type:'reviewMode',instance:'page',repo:'/fixture',owner:'state',id:'a',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
+    await receive({type:'accept',instance:'page',id:'a',version:'v1',option:'A'});
+    assert.equal(view.active.id,'2'); assert.equal(view.questionPosition,keys[1]); assert(records.has('b'));
 });
 
 test('automatic advance becomes usable while the list reveal is still running', async () => {

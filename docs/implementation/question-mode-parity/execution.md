@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AN2（待AN3及总控审核）：回复就绪信息由后端cards传到工作台、目录和问题卡；阻断项保留所选身份并阻止整批接收，旧内容与批注仍可查看。决定后按已选问题的正文、回复和问题顺序推进，单项/顶部与编辑器决定复用相同推进，批量按精确问题使用同一后续问题选择；手动导航筛选不变。`AN2-check6` 总控共享项红例及七项工作台定向、`AN2-check7` 六项inline及两项隔离MCP均exit 0；覆盖回复a后进下一问题正文2、共享问题、准备阶段、筛选/草稿/新版导航、批量选择保留和阻断数据。`AN2-check` 首次批量测试暴露空问题键错误，修复后通过，原日志保留。业务Python子进程核FakeHost、AN根与私有endpoint，argv/cwd/env/stdout/stderr/exit在AN2-*；实际完整界面链留AN3验收。
+
 AN1（待后续批及总控审核）：自动和作者成果检查点精简时保留实际已接收版本、方案、正文片段和精确锚点，释放完整候选历史引用；旧数据无证明时不补造。回复准入及按需AI上下文读取精简事实和现稿，正文变化仍阻断；独立变更后已接收锚点按既有事务重绑定。`AN1-check3` 实际隔离Git裸远端备份B/C接收→自动精简→回复生成→现稿改变阻断、AI上下文及候选对象不再被引用通过；`AN1-check` 原自动精简保护和相关MCP用例通过；`AN1-check4` 作者主动成果精简及旧检查点保护通过。首次 `AN1-check2` AI上下文夹具漏提供roles.files导致exit 1，修正夹具后通过，原日志保留。各业务Python子进程核FakeHost、AN根和私有endpoint，实际argv/cwd/env/stdout/stderr/exit在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AN1-*`；未删除对象，不触真实论文。
 
 总控AM交付核对结案：实核本地/远端附注tag对象7925df68064f0695824c2c344945570c55d63f39、源码目标45f2b39a555de98febea930c3288f437ea20c735及SOURCE-COMMIT/双包SHA；controller-am-release-meta.py实际读取正式Release API确认非草稿/非预发行、恰三附件digest逐一等于同一本地文件SHA，实际manifest与extensions.json登记local-research.latex-writing-tools 0.9.81/source=vsix/pinned，exit0。原API/argv/cwd/退出与结果见D:/latex-writing-checks/review-pdf-insertion-20261201/controller-am-release*，发行检查/唯一构建/安装实际exit0与Node DEP0169警告保留AM-delivery-*。AM执行返修1及总控共享问题首败/通过、所有前期失败保留；复用有效后端/MCP/导航和正常Development真实鼠标证据，不重复功能/UI/构建/性能或包后烟。plan/index/execution集中同步结案，真实论文/state/候选批注决定依赖及用户窗口未改，不重载或重启、活动宿主加载未知，无在途。
