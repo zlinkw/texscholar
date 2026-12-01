@@ -2090,6 +2090,7 @@ class Review:
         shown = json.loads(self.contents(version, 'span.json'))
         started = time.perf_counter()
         options = shown.get('options', [{'label': 'A', 'after': result['candidate'], 'reason': '已有单方案；可由 AI 重新生成三方案'}])
+        result['explicit_options'] = 'options' in shown
         projected = [self.option_view(edit, shown, version, o) for o in options]
         result['options'] = [dict(o) if reuse_diff else {**o, 'changes': word_changes(result['original'], o['after'])} for o in projected]
         result['fewer_options_reason'] = shown.get('fewer_options_reason', '')

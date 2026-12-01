@@ -1,4 +1,14 @@
 # 问题审核能力对照执行记录
+AR1（AR2–AR5及总控最终审核待完成，执行返修0）：现任唯一执行角色 local/01a22f9c-226b-7691-9b11-803ad714e3c8，独占产品、测试、隔离PDF/UI/备份、execution与Git租约；总控 local/01a232d7-8003-7a51-a519-c2c6b086a0e2。已批准五批连续实施，不提前发行。唯一显式方案的源码接收准确传A，旧单候选保留无option契约；完整审核页关联问题失配隐藏无效例外，正文被拒且问题有效时保留；依赖需复核和关联编号传至工作台、目录、问题卡及所选批注交接，同版本更新不丢草稿，接收不自动解除复核。
+
+`AR1-check1` 两项实际后端（单方案与旧契约、A→B→C变化/返修/再变及独立项）、两项工作台和三项宿主定向exit 0；业务Python实际child正向FakeHost、AR1根和私有endpoint。实际argv/cwd/env/stdout/stderr/exit及proof保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR1-check1`；总控 `AR-audit1` 原红例和首败保留。真实界面按整阶段组合验收，不将本批消息链冒称界面验证；不触真实论文、默认pipe或发行。
+
+
+AR只读检查完成，方案待审，未实施：现任总控local/01a232d7-8003-7a51-a519-c2c6b086a0e2已按caveman核gpt-6.1-sol/high、match/continue，旧总控交权完成后已归档；唯一Terra保持冻结空闲，未派新任务。基线HEAD及本地origin/master均f36c86003b56b311d577dbb2dcffcf376261e8e9，本轮未fetch远端，产品未改。完整范围、8项已证问题及5功能批/统一验收见plan的AR节，不以当前检查授权产品修复或发行。
+
+证据在D:/latex-writing-checks/review-pdf-insertion-20261201/AR-audit1。frontend/backend与frontend2/backend2均实际exit1；frontend3亦exit1，补证完整宿主新批接收读取旧持久PDF关联、A页批注交接随B编辑器取项目。结果JSON、脚本、原stdout/stderr/argv/cwd/真实退出均保留。后端实际child正向核FakeHostSession/AR专属根/非默认私有endpoint；I1后端真实Conflict与前端漏--option对应，前端TypeError仅夹具副作用。I4证needs-recheck缺少页面呈现，不将仍允许作者接收当新增禁令依据。I5共享回复readiness=false而单问题阶段/助手按true准备返修；I6角色图与PDF图在import/subimport/无括号input不一致，未实编。I7实际compact和_render报KeyError source_match，Git确认元数据为桩，TeX未调用；I8初始函数探针由frontend3完整消息链补证，PDF执行和备份为明确桩。没有本轮UI、真实服务、构建、发行、安装或重载。
+
+检查过程真实失败另保留在工具输出：running_summary初次参数schema不符后已按labels成功更新；safe-delete-paths首次别名路径不存在后改用已列正确技能路径；tools/auto_backup.py、review_pdf_navigation.js等猜测路径不存在，随后按实际src/auto_backup.py、src/pdf_navigation.js读取。上述不是产品失败或新增问题。没有执行文件/目录/对象/截图删除，真实论文/state和宿主登记未改。计划及本条为待审记录，后续随获准完整功能批同步，不另为接替或检查记录做微提交。
 
 总控AQ交付核对结案：实核本地/远端附注tag对象d8ab4ce8a86faa52752e38abe606e9420996b8e9、源码目标8fe3923a2af8dddb9f503180c15c833a05e6ac15及SOURCE-COMMIT/双包SHA；controller-aq-release-meta.py实际读取正式Release API确认非草稿/非预发行、恰三附件digest逐一等于同一本地文件SHA，实际manifest及extensions.json登记local-research.latex-writing-tools 0.9.85/source=vsix/pinned，exit0。原API/argv/cwd/退出及结果见D:/latex-writing-checks/review-pdf-insertion-20261201/controller-aq-release*、controller-aq-meta-run*和controller-aq-tag-meta.json，必要发行检查/唯一构建/同包安装实际exit0与Node DEP0169警告保留AQ-delivery-*。AQ执行返修1，两总控红例、局部/界面首败及返修通过均保留；总控已审最终diff和必要消费者，复用有效后端/MCP、保存刷新、重新准备/精确打开及源码快捷键真实交互，筛选清除与目录修正已核，不重复功能/UI/性能或包后冒烟。真实论文/state/候选批注决定依赖及用户窗口未改，不重载或重启，活动宿主加载未知；全部租约交回、无在途，plan/index/execution集中提交同步结案。
 

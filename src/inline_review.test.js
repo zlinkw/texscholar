@@ -835,6 +835,27 @@ test('new bottom panel is declared and no native comment toolbar remains', () =>
     assert(manifest.contributes.keybindings.some(b => b.command === 'localLatex.inlinePreview' && b.key === 'ctrl+alt+d'));
 });
 
+test('dependency freshness reaches directory and question entries without blocking acceptance', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
+    const q={id:'Q1',file:'paper.tex',quote:'First sentence.'};f.edit.questions=[q];f.edit.freshness='needs-recheck';f.edit.deps=['7'];
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    assert.match(f.rows()[0].children[0].description,/依赖已变化，需复核.*7/);
+    const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready'});
+    const packet=f.packets.findLast(m=>m.type==='content');assert.equal(packet.data.edit.freshness,'needs-recheck');assert.deepEqual(packet.data.edit.deps,['7']);
+    assert.equal(packet.directory[0].freshness,'needs-recheck');assert.equal(packet.questions[0].entries[0].freshness,'needs-recheck');
+});
+
+test('single explicit option is sent while legacy single candidate keeps its contract', async () => {
+    for (const explicit of [true,false]) {
+        const f=hostFixture({autoPDF:false});await f.ui.ready;
+        f.data.options=[f.data.options[0]];f.data.explicit_options=explicit;
+        await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+        const c=f.rows()[0].children[0].command.arguments[0];await f.handlers.get('localLatex.inlineAccept')(c);
+        const args=f.backendCalls.findLast(call=>call.args.includes('decide')).args;
+        assert.equal(args.includes('--option'),explicit);if(explicit) assert.equal(args[args.indexOf('--option')+1],'A');
+    }
+});
+
 test('accept shortcut binds the visible card instead of an unrelated editor cursor', async () => {
     const f = hostFixture({autoPDF:false}); await f.ui.ready;
     f.allCards.ds = structuredClone(f.data);

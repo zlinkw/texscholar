@@ -342,9 +342,9 @@ function createWorkbench(vscode, context, services) {
         const session = services.session?.(active), scope = selectionScope(active, session);
         if (batchScope !== scope) {batchScope = scope; batchItems = [];}
         if (noteSelectionScope !== scope) {noteSelectionScope = scope; noteItems = [];}
-        const {file, kind, block_id, location: originalLocation, display_location, versions, generation, requests, questions, previous_feedback} = loaded.edit;
+        const {file, kind, block_id, location: originalLocation, display_location, versions, generation, requests, questions, previous_feedback, freshness, deps} = loaded.edit;
         const location = display_location || originalLocation;
-        return {type: 'content', c: active, data: {original: loaded.original, source_match: loaded.source_match, conflict: loaded.conflict, response_readiness:loaded.response_readiness, block: loaded.block, edit: {file, kind, block_id, location, versions, generation, requests, questions, previous_feedback}, intent: loaded.intent, fulfillment: loaded.fulfillment || [], feedback_associations: loaded.feedback_associations || [], fact_evidence: loaded.fact_evidence || [], excerpt_views: loaded.excerpt_views || [], excerpt_conflict: loaded.excerpt_conflict, fewer_options_reason: loaded.fewer_options_reason},
+        return {type: 'content', c: active, data: {original: loaded.original, source_match: loaded.source_match, conflict: loaded.conflict, response_readiness:loaded.response_readiness, block: loaded.block, edit: {file, kind, block_id, location, versions, generation, requests, questions, previous_feedback, freshness, deps}, intent: loaded.intent, fulfillment: loaded.fulfillment || [], feedback_associations: loaded.feedback_associations || [], fact_evidence: loaded.fact_evidence || [], excerpt_views: loaded.excerpt_views || [], excerpt_conflict: loaded.excerpt_conflict, fewer_options_reason: loaded.fewer_options_reason},
             options: options(loaded), directory: directory(), session, batchItems, noteItems, feedbackRows: services.feedbackRows?.(active) || [], navigationFilter, style: services.style(), toolbar, stashes: storedDrafts(active), questions: questionTable(active),
             sourceSelection, resume: uiState, reading, mode: context.globalState?.get('reviewMode', 'paragraph') || 'paragraph', questionViewStyle:context.globalState?.get('reviewQuestionViewStyle','snippets') || 'snippets',
             questionPosition: services.session?.(active) && services.session(active) === context.workspaceState?.get('reviewQuestionPosition', {})[JSON.stringify([active.repo,active.owner])]?.session
@@ -666,7 +666,7 @@ function createWorkbench(vscode, context, services) {
             if (excerptsChanged) post({type:'excerptViews', views:loaded.excerpt_views || [], conflict:loaded.excerpt_conflict});
             if (evidenceChanged) post({type:'factEvidence', evidence:loaded.fact_evidence || []});
             if (locationChanged) post({type:'locationStatus', source_match:loaded.source_match, conflict:loaded.conflict, excerpt_conflict:loaded.excerpt_conflict, block:loaded.block});
-            post({type: 'notes', requests: loaded.edit.requests || [], previous_feedback: loaded.edit.previous_feedback, questions: loaded.edit.questions || [], fulfillment:loaded.fulfillment || [], feedback_associations:loaded.feedback_associations || [], response_readiness:loaded.response_readiness});
+            post({type: 'notes', requests: loaded.edit.requests || [], previous_feedback: loaded.edit.previous_feedback, questions: loaded.edit.questions || [], freshness:loaded.edit.freshness, deps:loaded.edit.deps, fulfillment:loaded.fulfillment || [], feedback_associations:loaded.feedback_associations || [], response_readiness:loaded.response_readiness});
             if (questionsChanged) autoTranslate();
         } else if (synchronized.has(active.id)) {
             const old = loaded;

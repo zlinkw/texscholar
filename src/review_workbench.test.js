@@ -22,6 +22,19 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const start=source.indexOf("    if (message.type === 'notes')"),end=source.indexOf("    if (message.type === 'noteSaved'",start);
     const consume=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',client);
     for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,!ready);assert.equal(reject.disabled,!ready);assert.equal(client.draft.A,'unsaved');}
+    records.get('a').data.edit.freshness='needs-recheck';records.get('a').data.edit.deps=['1'];view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));
+    assert.match(elements.operationStatus.textContent,/依赖已变化，需复核.*1/);assert.equal(accept.disabled,false);assert.equal(client.draft.A,'unsaved');
+    delete records.get('a').data.edit.freshness;view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));assert.doesNotMatch(elements.operationStatus.textContent,/需复核/);
+});
+
+test('question stage hides exception when question identity needs review', () => {
+    const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const exception={},prepare={},root={dataset:{},querySelector:s=>s.includes('prepareResponse')?prepare:exception},text={};
+    const row={key:'q',question:{id:'Q1'},entries:[{id:'1'}],phase:'正文待处理',readiness:{ready:false,reason:'关联问题待核对',blockers:[]}};
+    const c={questionRows:[row],reviewMode:'question',selectedQuestion:'q',current:{id:'1'},$:id=>id==='questionStage'?root:text};
+    const start=source.indexOf('function renderQuestionStage('),end=source.indexOf('\nfunction questionEntries(',start);
+    vm.runInNewContext(source.slice(start,end),c);c.renderQuestionStage();assert(exception.hidden);assert.match(text.textContent,/关联问题待核对/);
+    row.readiness.reason='正文被拒绝';c.renderQuestionStage();assert.equal(exception.hidden,false);
 });
 
 test('adaptation picker starts empty and explains when no request needs adaptation', () => {

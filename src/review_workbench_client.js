@@ -254,7 +254,7 @@ function buttons() {
     $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
-    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
+    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.edit?.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : !unavailable && data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
     for (const node of document.querySelectorAll('textarea.edit')) node.readOnly = !!waiting;
     for (const button of document.querySelectorAll('[data-action="save"]')) {
         const o = options.find(o => o.label === button.dataset.option);
@@ -383,7 +383,7 @@ function filterDirectory() {
     $('directoryResults').replaceChildren();
     for (const item of found) {
         const node = document.createElement('button'); node.className = 'secondary'; node.dataset.action = 'switch'; node.dataset.target = item.id;
-        node.textContent = item.id + (item.postponed ? ' · 暂缓' : '') + ' · ' + (item.source_match === false ? '定位冲突（需要重新定位）' : item.readiness ? (item.readiness.ready ? '回复可审核' : item.readiness.reason + ' ' + (item.readiness.blockers || []).join(',')) : item.status === 'rework' ? '返修' : '待审') + ' · ' + item.file + (item.location ? ' · ' + item.location : '') + (item.requests ? ' · 批注 ' + item.requests : '') + (item.summary ? '\n' + item.summary : '');
+        node.textContent = item.id + (item.postponed ? ' · 暂缓' : '') + ' · ' + (item.source_match === false ? '定位冲突（需要重新定位）' : item.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (item.deps?.length ? ' · 关联 ' + item.deps.join('、') : '') : item.readiness ? (item.readiness.ready ? '回复可审核' : item.readiness.reason + ' ' + (item.readiness.blockers || []).join(',')) : item.status === 'rework' ? '返修' : '待审') + ' · ' + item.file + (item.location ? ' · ' + item.location : '') + (item.requests ? ' · 批注 ' + item.requests : '') + (item.summary ? '\n' + item.summary : '');
         node.disabled = !!waiting;
         const row = document.createElement('div'), check = document.createElement('input'), choice = document.createElement('select');
         check.type = 'checkbox'; check.setAttribute('aria-label', '选择 ' + item.id);
@@ -478,11 +478,12 @@ function renderQuestionStage(key) {
     const blockers = row.readiness?.blockers || [];
     $('questionStageText').textContent = row.question.id + ' · ' + (row.phase || '关联待核对') +
         (blockers.length ? ' · 等待正文 ' + blockers.join('、') : '') +
+        (row.readiness?.reason === '关联问题待核对' ? ' · 关联问题待核对' : '') +
         (row.needsReview ? ' · 回复需重新适配或复核' : '');
     const prepare=root.querySelector('[data-action="prepareResponse"]');
     prepare.hidden = !['可撰写回复','回复待更新'].includes(row.phase);
     prepare.textContent = row.phase === '回复待更新' ? '准备更新回复' : '准备撰写回复';
-    root.querySelector('[data-action="confirmResponseException"]').hidden = !!row.readiness?.ready || row.phase === '正文审核中';
+    root.querySelector('[data-action="confirmResponseException"]').hidden = !!row.readiness?.ready || row.readiness?.reason === '关联问题待核对' || row.phase === '正文审核中';
 }
 function questionEntries() {
     if (selectedQuestion === '__unbound__') {
@@ -610,7 +611,7 @@ function renderQuestionMode() {
             const card=document.createElement('article'), title=document.createElement('h4');
             card.dataset.questionTarget=entry.id; card.dataset.questionVersion=entry.version;
             const activeDraft=questionEntryDraft(entry);
-            title.textContent=entry.id + ' · ' + entry.file + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.readiness ? ' · ' + (entry.readiness.ready ? '回复可审核' : entry.readiness.reason + ' ' + (entry.readiness.blockers || []).join(',')) : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
+            title.textContent=entry.id + ' · ' + entry.file + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.freshness === 'needs-recheck' ? ' · 依赖已变化，需复核' + (entry.deps?.length ? ' · 关联 ' + entry.deps.join('、') : '') : '') + (entry.readiness ? ' · ' + (entry.readiness.ready ? '回复可审核' : entry.readiness.reason + ' ' + (entry.readiness.blockers || []).join(',')) : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
             if (entry.version) title.title='完整版本：'+entry.version;
             card.appendChild(title);
             if (entry.card) {
@@ -1471,7 +1472,7 @@ window.addEventListener('message', ({data: message}) => {
         renderReadings(); return;
     }
     if (message.type === 'noteEdited') {data.edit.requests = message.requests; data.edit.previous_feedback = message.previous_feedback; if (!message.preserveInput) closeComposer(); renderNotes(message.requests);}
-    if (message.type === 'notes') {data.edit.requests = message.requests; data.edit.questions = message.questions; data.edit.previous_feedback = message.previous_feedback; data.fulfillment = message.fulfillment; data.feedback_associations = message.feedback_associations; data.response_readiness = message.response_readiness;
+    if (message.type === 'notes') {data.edit.requests = message.requests; data.edit.questions = message.questions; data.edit.previous_feedback = message.previous_feedback; data.edit.freshness = message.freshness; data.edit.deps = message.deps; data.fulfillment = message.fulfillment; data.feedback_associations = message.feedback_associations; data.response_readiness = message.response_readiness;
         keepReading(() => {renderNotes(message.requests); renderQuestions(message.questions); renderFeedbackManager(); buttons();}); return;}
     if (message.type === 'noteSaved' && !message.preserveInput) closeComposer();
     if (message.type === 'conflict') {

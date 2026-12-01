@@ -82,6 +82,15 @@ class NativeReview(unittest.TestCase):
         r=review();changed,result=r.sync_block(a,r.state['edits'][a]['versions'][-1],r.source_digest(r.read('main.tex')));r.persist(changed,digest(r.raw))
         self.assertFalse(result['changed']);self.assertTrue(all('freshness' not in review().state['edits'][i] for i in (b,c)))
 
+    def test_inspect_distinguishes_explicit_single_option_from_legacy(self):
+        r=self.review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
+            'options':[{'label':'A','after':'The model is reliable and fast.','reason':'Clearer'}], 'fewer_options_reason':'One applicable option'});r.persist(changed,digest(r.raw))
+        r=self.review();self.assertTrue(r.inspect(item['id'])['explicit_options'])
+        changed,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
+        r=self.review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','before':'Unchanged context after.','after':'Revised context.'});r.persist(changed,digest(r.raw))
+        r=self.review();self.assertFalse(r.inspect(item['id'])['explicit_options'])
+        changed,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
+
     def test_manage_feedback_exact_batch_and_protect_begin(self):
         from unittest.mock import patch
         ids = [self.proposal(), self.apply('propose', {'file':'reply.tex', 'kind':'response',
