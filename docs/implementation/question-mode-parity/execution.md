@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AJ4 发行预核：本地及远端 v0.9.79 标签不存在，dist/v0.9.79 不存在，远端 master 为 2a59d58b37219536ace11ce3c45ea1c50792f4d7；Release API 返回预期 404，真实 exit 1。各 argv/cwd/stdout/stderr/exit 保存在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AJ-delivery-preflight`。统一审核已通过，复用 AI/AJ 功能及界面证据，版本更新后仅执行规定发行检查，成功后一次构建、发行及同包安装，不重载或重启。
+
+`AJ-delivery-checks` 版本与 MCP、运行资源和源码测试入口闭包核验 exit 0；隔离 MCP 两项及发行工具13项均 exit 0。实际 Python 子进程内核 FakeHost、专属测试根和非默认 endpoint，stdio registrations 与 CLI project 在该根内；完整参数及日志见该目录。工具测试中的网络重试文字为模拟输出，非实际 GitHub 请求。
+
 AJ1–AJ3（返修0，待总控审核）：翻译按可唯一归属的分段保留服务返回；标识缺失或错位时显示已有译文及缺失提示，无法归属内容明确标为不代表本项，空响应报错，不猜补公式。单条和批量不完整译文可重试，客户端与宿主均禁止其作为批注选区；完整译文继续原路径及版本、来源、草稿保护。顶部固定“接收推荐项”复用当前项 accept A，“拒绝所有项”复用当前项 reject，缺 A 禁用，原卡片与旧工具栏配置保留。README 已说明范围。
 
 `AJ-red1` 实际翻译调用以错位标识复现整批丢失，exit 1；`AJ-check1` 首轮两项旧断言失败，修正预期后 `AJ-check4` 最终翻译12项 exit 0，覆盖完整／缺失／错位、分段归属及乱序、无法归属附加内容、空返回、单次请求与恢复；每 Python 业务子进程核 FakeHost、专属根及非默认 endpoint。`AJ-node1` 一项旧错误文案断言失败，恢复兼容措辞后 `AJ-node2` 受影响18项 exit 0，含部分译文不可选及重试、翻译版本与草稿、问题卡身份及旧工具栏配置。实际参数、环境、日志和退出保留 `D:/latex-writing-checks/review-pdf-insertion-20261201/AJ-*`；包装清单已核现有三个运行文件与相关测试入口，未构建发行。
