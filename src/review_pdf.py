@@ -890,11 +890,20 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     relative = document.relative_to(review.repo)
     data = {'edit': {'file': relative.as_posix()}} if source_only else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
-    if not source_only and not data['source_match']:
-        context.update(stage='候选定位', file=data['edit']['file'])
-        raise Conflict(data['conflict'])
-    if not source_only and (version != data['edit']['versions'][-1] or data['edit']['status'] not in allowed):
-        raise ValueError('候选或原文已经变化，请刷新原文卡片。')
+    if not source_only:
+        edit = data['edit']
+        if data.get('archived'):
+            fact = edit.get('accepted_fact')
+            if not refresh_accepted or edit['status'] != 'accepted' or not fact or version != fact['version']:
+                raise ValueError('候选或原文已经变化，请刷新原文卡片。')
+            context.update(stage='候选定位', file=edit['file'])
+            review.locate_edit(review.read(edit['file']), edit)
+        else:
+            if not data['source_match']:
+                context.update(stage='候选定位', file=edit['file'])
+                raise Conflict(data['conflict'])
+            if version != edit['versions'][-1] or edit['status'] not in allowed:
+                raise ValueError('候选或原文已经变化，请刷新原文卡片。')
     appearance, preview_macros, preview_legend = display_style(style)
     request_raw = None
     if request_file:

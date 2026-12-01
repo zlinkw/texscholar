@@ -978,6 +978,52 @@ class ReviewPDF(unittest.TestCase):
         self.assertEqual((main.read_bytes(), (self.root / 'reply.tex').read_bytes()), all_accepted)
         self.assertEqual(finished['pdf'], result['pdf'])
 
+    def test_accepted_refresh_after_checkpoint_compaction_keeps_pending_candidate(self):
+        from unittest.mock import patch
+        from review_checkpoint import compact_automatic
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def open_review(): return Review(self.root, '.codex-review/state.json', 'unused-git')
+        def propose(before, after):
+            r = open_review(); source = r.read('main.tex'); start = source.index(before); end = source.index('\n', start) + 1
+            changed, block = r.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                               'source_revision':r.source_digest(source)})
+            r.persist(changed, digest(r.raw)); r = open_review()
+            changed, item = r.propose({'file':'main.tex', 'kind':'manuscript', 'block_id':block['block_id'], 'before':before, 'after':after})
+            r.persist(changed, digest(r.raw)); return item['id']
+        first = propose('The model is strong and fast.', 'The model is reliable and compact.')
+        second = propose('Unchanged context after.', 'The pending context changes.')
+        r = open_review(); version = r.inspect(first)['version']
+        changed, _ = r.decide([first], [], {first:version}); r.persist(changed, digest(r.raw))
+        r = Review(self.root, '.codex-review/state.json', 'unused-git')
+        r.backup_status = lambda: {'saved_done':{'commit':'fixture-commit', 'review':{
+            'session':r.state['session'], 'accepted':{first:version}, 'sources':{'main.tex':{'blob':'fixture-blob'}}}}}
+        r.git = lambda *args: ('fixture-blob' if args[-1].endswith(':main.tex') else 'fixture-commit').encode()
+        changed, result = compact_automatic(r)
+        self.assertEqual(result['compacted_ids'], [first])
+        r.persist(changed, digest(r.raw))
+        self.assertTrue(Review(self.root, '.codex-review/state.json', 'unused-git').inspect(first, version)['archived'])
+        before = (self.root / 'main.tex').read_bytes(), (self.root / '.codex-review/state.json').read_bytes()
+        with patch('review_pdf.prune_build_cache', return_value=[]):
+            pdf = preview(self.root, '.codex-review/state.json', self.root / 'main.tex', first, version, 'unused-git',
+                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), refresh_accepted=True)
+        self.assertEqual(pdf['shown_ids'], [second])
+        text = ' '.join(page.extract_text() for page in PdfReader(pdf['pdf']).pages)
+        self.assertIn('reliable and compact', text)
+        self.assertIn('pending context changes', text)
+        self.assertEqual(before, ((self.root / 'main.tex').read_bytes(), (self.root / '.codex-review/state.json').read_bytes()))
+        stable = Path(pdf['pdf']).read_bytes()
+        with patch('review_pdf.prune_build_cache', return_value=[]):
+            with self.assertRaisesRegex(ValueError, '候选或原文已经变化'):
+                preview(self.root, '.codex-review/state.json', self.root / 'main.tex', first, 'wrong-version', 'unused-git',
+                        str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), refresh_accepted=True)
+            main = self.root / 'main.tex'
+            main.write_text(main.read_text(encoding='utf-8').replace('reliable and compact', 'author edited'), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '正文已修改'):
+                preview(self.root, '.codex-review/state.json', main, first, version, 'unused-git',
+                        str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), refresh_accepted=True)
+        self.assertEqual(Path(pdf['pdf']).read_bytes(), stable)
+
     def test_abstract_and_quote_keep_their_wrappers_once_and_compare_only_modified_sentences(self):
         main = self.root / 'main.tex'
         source = (r'\documentclass[twocolumn]{article}' + '\n' +

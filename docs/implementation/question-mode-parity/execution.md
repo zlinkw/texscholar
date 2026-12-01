@@ -1,4 +1,14 @@
 # 问题审核能力对照执行记录
+AR5（五批待总控统一审核，执行返修0）：精简后的已接收项用保存事实及原锚点校验后刷新PDF；错误版本或正文变化明确拒绝并保留旧PDF。关联按repo、owner、session、编号隔离，新批同编号不继承旧文档，旧PDF及手动打开保留。`AR5-check5` 实际latexmk验证精简后待审候选及错误版本/正文变化保护，检查点元数据为桩；`AR5-backup1` 真实隔离bare Git备份、精简及编译exit 0；`AR5-node5` 两项排队及批次隔离exit 0。清理为无操作桩，GitHub资格为本地桩。
+
+整链联验又发现共享回复Q1/Q2中仅Q2的旧正文被新正文替代时，原逻辑错误要求新正文同时关联Q1，误阻旧编号；现按该旧正文实际关联的问题判断继承，不猜无关联的前置。`AR5-shared1` 实际后端覆盖正文3接收、原回复a按现稿返修接收及两问题就绪exit 0，`AR5-mcp1` 两项受影响MCP消费者exit 0。`AR-ui22` 实际鼠标及本地确定返修夹具复现并完成此链，截图 `ui-426239c8dd714358ba465a1c25103ad1.png`、`ui-fc62f66c2e1d470c9571c9f981a2b6bd.png`、`ui-7dac9382dd614f9a8719ac95925974de.png` 已实看；用户自行发送AI未发生。
+
+`AR-ui31` 同一正常Development私有未切桌面实际点击：先有PDF、再次更新时隔离门控占队、接收1、真实bare备份精简1、释放门控后实际编译并只显示待审2；明确新批复用1前定位提示无关联，再生成paper.tex的PDF、定位及接收后自动更新paper.tex，原main PDF仍存在。第二次更新由额外私有CDP实际鼠标补点，原命令输出保留；新批候选由本地确定夹具生成。两次实际备份commit及五次PDF实参在该目录；`AR5-render/main-1.png`、`paper-1.png` 原生渲染逐张实看。PDF定位为保护Default桌面而将URI传递定向到专用私有pipe，实际SyncTeX、viewer回调和Workshop定位执行；未测试系统级外部URI路由。`AR-ui21` 实际点击生成含import子文件候选PDF并定位，画布截图 `ui-67896ae49be44d67b5378d591125804f.png` 已实看，使用相同私有URI路由桩和局部import.sty，非全局安装。
+
+其他正常Development私有桌面鼠标界面：`AR-ui18` 唯一显式A接收；`AR-ui23` 保存问题原文变化后完整页显示失配且无效例外隐藏；`AR-ui24` 依赖变化提示；`AR-ui26` 项目B→A切换，截图逐张实看；对应 `done.json` 保存精确路径。以上最终UI的host/observer/outer实际exit 0、Default前中后HWND 2885966一致、宿主不在Default且结束，Python业务child通过独占根/FakeHost/非默认endpoint及明确-B -X utf8。截图 `AR-ui31` 第三张在PDF画布加载前拍下，仅作窗口证据，内容另见上述原生渲染和AR-ui21，不冒称画布已显示。
+
+原失败均保留：`AR5-check1` 隔离根断言错误、check2夹具缺方法、check3错误转换无块旧记录，node1/3测试断言/夹具失配；修正后check5/node5通过。早期AR-ui2/4/5/8/9/12等实际以python和PYTHONDONTWRITEBYTECODE运行但未显式传-B，不作为最终合规覆盖，已由上述最终UI补验。ui1少方案理由、ui3错误容器超时、ui7构造路径错误、ui10问题引文夹具失配、ui11工作区启动脚本未替换、ui13未打开PDF菜单且未显式-B、ui16私有定位桥未回调（人工写入失败标记令夹具退出）、ui25观察器执行上下文失效、ui28切批后旧上下文失效、ui29/30菜单未正确打开导致选择器超时，原结果均保留且不改签；两次PowerShell构造命令解析失败未执行操作。ui14/15用于PDF菜单诊断，ui17初次截图画布尚未加载，ui21按画布就绪实看。截图及日志均不删除；不触真实论文、默认pipe、实网AI、全局TeX或重载。
+
 AR4（AR5及总控审核待完成）：审核PDF复用角色识别的字面包含解析，支持import/subimport、无括号input和嵌套相对路径，跳过注释及verbatim；普通input/include/subfile保持。`AR4-check4` 图解析、主文档和三子文件四候选（子文件比较A/B/C）、独立回复边界及正式源码编译四项exit 0；实际SyncTeX定位嵌套子文件第1页。`AR4-check6` 回复主文件import子文件候选实际编译与导航exit 0。主文档及回复PDF原生页面 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR4-render2/page-1.png`、`AR4-render3/page-1.png` 已实看，前者四项及A/B/C可见、后者原文与新增可见；不称已在VS Code点击定位，完整界面另验。
 
 首败保留：`AR4-check1` 夹具未将子文件登记到批次，exit 1；check2实际latexmk exit 12，TinyTeX缺import.sty；按CTAN公开版本6.2原文件仅下载至 `D:/latex-writing-checks/review-pdf-insertion-20261201/AR4-test-dependency/import.sty`，通过子进程TEXINPUTS使用，不安装全局TeX，check3/4通过。check5回复夹具未先准备稳定块exit 1，check6修正夹具通过。一次只读搜索误在C盘范围搜索导致权限提示，已中止，未改文件。实际Python子进程正向核FakeHost、AR4根及非默认endpoint，argv/cwd/env/stdout/stderr/exit、原编译日志和渲染记录保留AR4-*；清理使用无操作桩，不碰真稿。

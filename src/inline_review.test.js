@@ -740,6 +740,31 @@ test('manual PDF commands coalesce with accepted refresh without holding the dec
     assert(f.backendCalls.findLast(call => call.args.some(a => String(a).endsWith('review_pdf.py'))).args.includes('--refresh-accepted'));
 });
 
+test('PDF associations belong to the current review session', async () => {
+    const f = hostFixture({questionStore:true}); await f.ui.ready;
+    const first = f.ui.records.get('1').c;
+    await f.ui.preview(first);
+    const calls = () => f.backendCalls.filter(call => call.args.some(a => String(a).endsWith('review_pdf.py')));
+    assert.equal(calls().length, 1);
+    f.cardsTransform = packet => ({...packet, session:'new-batch'});
+    f.data.version = 'v2'; f.edit.versions = ['v2'];
+    await f.ui.refresh({repo:f.root, owner:'reply.tex'});
+    const current = f.ui.records.get('1').c;
+    await f.handlers.get('localLatex.inlineLocatePDF')(current);
+    assert(f.notices.some(message => /尚无该文件的审核 PDF/.test(message)));
+    await f.ui.accept({...current, option:'A'}); await f.ui.whenPDFIdle();
+    assert.equal(calls().length, 1, 'acceptance in a new batch cannot update the previous batch PDF');
+    f.cardsTransform = packet => ({...packet, session:'third-batch'});
+    f.edit.status = 'pending'; f.edit.versions = ['v3']; f.data.version = 'v3';
+    f.value = f.original;
+    await f.ui.refresh({repo:f.root, owner:'reply.tex'});
+    const next = f.ui.records.get('1').c;
+    await f.ui.preview(next);
+    await f.ui.accept({...next, option:'B'}); await f.ui.whenPDFPrepared(); await f.ui.whenPDFIdle();
+    assert.equal(calls().length, 3, 'new session establishes its own association and updates it after acceptance');
+    assert(calls().at(-1).args.includes('--refresh-accepted'));
+});
+
 test('formal PDF action remains available for a conflicted candidate and never changes its decision', async () => {
     const f = hostFixture(); await f.ui.ready;
     const c = f.rows()[0].children[0].command.arguments[0];

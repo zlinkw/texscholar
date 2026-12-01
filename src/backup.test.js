@@ -636,6 +636,42 @@ test('new batch saved baseline reaches actual backup and compaction', async () =
     assert.equal(state.edits['1'].status,'accepted');assert(state.edits['1'].accepted_fact);
 });
 
+test('accepted PDF refresh follows actual backup compaction with another pending candidate', async () => {
+    const f=await fixture('compacted-pdf');
+    fs.writeFileSync(path.join(f.root,'main.tex'),'\\documentclass{article}\n\\begin{document}\nOriginal sentence.\n\nPending sentence.\n\\end{document}\n','utf8');
+    await f.git(['add','main.tex']); await f.git(['commit','-m','PDF fixture']); await f.git(['push','origin','master']);
+    const setup=[
+        'import sys,json','from pathlib import Path','from source_review import Review,digest','root=Path(sys.argv[1]);git=sys.argv[2]',
+        'def current(init=False): return Review(root,".codex-review/state.json",git,initialize=init)',
+        'def apply(method,*args,init=False):',
+        ' r=current(init);changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result',
+        'apply("begin","round",["main.tex"],init=True)',
+        'def propose(before,after):',
+        ' r=current();text=r.read("main.tex");start=text.index(before);end=text.index("\\n",start)+1',
+        ' block=apply("prepare_block",{"file":"main.tex","kind":"paragraph","start":start,"end":end,"source_revision":r.source_digest(text)})',
+        ' return apply("propose",{"file":"main.tex","kind":"manuscript","block_id":block["block_id"],"before":before,"after":after})["id"]',
+        'first=propose("Original sentence.","Accepted sentence.");second=propose("Pending sentence.","Pending revised.")',
+        'r=current();version=r.state["edits"][first]["versions"][-1];apply("decide",[first],[],{first:version})',
+        'print(json.dumps({"first":first,"version":version,"second":second}))',
+    ].join('\n');
+    const ids=JSON.parse(await run(PYTHON,['-B','-X','utf8','-c',setup,f.root,GIT],f.root));
+    const execute=(exe,args,cwd,input)=>f.execute(exe,exe===PYTHON?['-B',...args]:args,cwd,input);
+    const result=await automaticBackup(f.root,'.codex-review/state.json',{git:GIT,gh:'fixture-gh',python:PYTHON},()=>{},execute);
+    assert.deepEqual(result.compacted_ids,[ids.first]);
+    const compile=[
+        'import sys,json,os','from pathlib import Path','from unittest.mock import patch','from source_review import Review','from review_pdf import preview',
+        'root=Path(sys.argv[1]);git=sys.argv[2];first=sys.argv[3];version=sys.argv[4];second=sys.argv[5]',
+        'r=Review(root,".codex-review/state.json",git);assert r.inspect(first,version)["archived"]',
+        'tex=Path(os.environ["LOCAL_LATEX_TEXBIN"]);ext=".exe" if os.name=="nt" else ""',
+        'with patch("review_pdf.prune_build_cache",return_value=[]):',
+        ' result=preview(root,".codex-review/state.json",root/"main.tex",first,version,git,str(tex/("latexdiff"+ext)),str(tex/("latexmk"+ext)),refresh_accepted=True)',
+        'assert result["shown_ids"]==[second];print(json.dumps({"pdf":result["pdf"],"navigation":result["navigation"],"shown_ids":result["shown_ids"]}))',
+    ].join('\n');
+    const pdf=JSON.parse(await run(PYTHON,['-B','-X','utf8','-c',compile,f.root,GIT,ids.first,ids.version,ids.second],f.root));
+    assert(fs.existsSync(pdf.pdf)); assert(fs.existsSync(pdf.navigation));
+    assert.equal((await f.git(['rev-parse','HEAD'])).trim(),(await f.git(['rev-parse','origin/master'])).trim());
+});
+
 test('dependency rework survives actual accepted backup and compaction', async () => {
     const f=await fixture('dependency-rework-backup');
     fs.writeFileSync(path.join(f.root,'main.tex'),'Alpha strong model.\n\nBeta.\n\nGamma.\n','utf8');

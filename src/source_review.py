@@ -1373,11 +1373,12 @@ class Review:
         blockers, accepted = sorted(declared - set(related)), {}
         for id_, edit in related.items():
             successor = edits.get(edit.get('superseded_by'))
-            if successor and successor['status'] == 'accepted' and all(q in successor.get('questions', []) for q in questions):
+            linked = [q for q in questions if q in edit.get('questions', []) or
+                      id_ in question_deps[q['id'] + '\0' + q['file'] + '\0' + q['quote']]]
+            if successor and successor['status'] == 'accepted' and linked and all(q in successor.get('questions', []) for q in linked):
                 continue
             if edit['status'] != 'accepted':
-                linked = [q for q in questions if q in edit.get('questions', []) or
-                          id_ in question_deps[q['id'] + '\0' + q['file'] + '\0' + q['quote']]] or questions
+                linked = linked or questions
                 if edit['status'] != 'rejected' or not linked or not all(q in exceptions for q in linked):
                     blockers.append(id_)
                 continue

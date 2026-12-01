@@ -207,6 +207,9 @@ function createInlineReview(vscode, context, execute = run) {
     const acceptedPDFPreparations = new Set();
     const previewChoices = new Map(), workbenchPDFStatus = new Map(), pdfIntents = new Map();
     let latestReviewState, latestReviewScope, questionLocations = new Map();
+    const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
+    const pdfKey = (c, session, id = c.id) => JSON.stringify([c.repo, c.owner, session, id]);
+    const pdfNavigation = (c, session) => session && (pdfMetadata.get(pdfKey(c, session)) || context.workspaceState?.get('reviewPDFMeta', {})[pdfKey(c, session)]);
     const titleTranslations = new Map();
     let titleRun;
     const locationTitle = edit => edit.location_zh || titleTranslations.get(edit.location) || edit.location;
@@ -810,7 +813,7 @@ function createInlineReview(vscode, context, execute = run) {
     async function accept(arg) {
         const c = decisionContext(arg), data = await currentFromRecords(c);
         if (data.options?.length > 1 && !c.option) {await openWorkbench(c); return;}
-        const navigation = pdfMetadata.get(c.repo + '|' + c.id) || context.workspaceState?.get('reviewPDFMeta', {})[c.repo + '|' + c.id];
+        const session = pdfSession(c), navigation = pdfNavigation(c, session);
         const ticket = !c.workbench && workbench.captureAdvance(c);
         const option = c.option || (data.explicit_options && data.options.length === 1 ? data.options[0].label : undefined);
         const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
@@ -819,7 +822,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (result.cards_error) vscode.window.showErrorMessage('接收已保存，但刷新卡片失败：' + result.cards_error);
         await refresh(c, false, false, result.cards_packet);
         if (ticket) await workbench.advanceAfter(ticket, 'accept');
-        if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation);
+        if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation, session);
     }
     async function reject(arg) {
         const c = decisionContext(arg), data = await currentFromRecords(c, false);
@@ -868,8 +871,8 @@ function createInlineReview(vscode, context, execute = run) {
             vscode.window.showErrorMessage('接收已保存，但刷新审核页失败；请重新读取状态，勿重复接收：' + error.message);
             return {...result, refresh_error:error.message};
         }
-        const navigation = items.map(i => pdfMetadata.get(i.repo + '|' + i.id)).find(Boolean);
-        if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation);
+        const navigation = items.map(i => pdfNavigation(i, session)).find(Boolean);
+        if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation, session);
         return result;
     }
     async function relocate(c) {
@@ -1160,7 +1163,7 @@ function createInlineReview(vscode, context, execute = run) {
         saved(c, option, compare) {if (selectedOption(c) === option) requestWorkbenchPDF(c, option, compare, false);},
         preview: requestWorkbenchPDF,
         locate: async (c, option) => {
-            const navigation = pdfMetadata.get(c.repo + '|' + c.id) || context.workspaceState?.get('reviewPDFMeta', {})[c.repo + '|' + c.id];
+            const navigation = pdfNavigation(c, pdfSession(c));
             if (!navigation) throw new Error('当前项还没有审核 PDF，请先点击更新 PDF。');
             await require('./pdf_navigation').locate(vscode, context, navigation, {...c, option});
         },
@@ -1229,6 +1232,7 @@ function createInlineReview(vscode, context, execute = run) {
         return (roots.length === 1 ? roots[0] : await vscode.window.showQuickPick(roots, {placeHolder: '选择实际所属的可编译主文档'}))?.file;
     }
     async function requestWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
+        const session = pdfSession(c);
         const intent = crypto.randomUUID(); pdfIntents.set(c.repo, intent);
         try {
             previewChoices.set(choiceKey(c), {version: c.version, option});
@@ -1258,10 +1262,10 @@ function createInlineReview(vscode, context, execute = run) {
             const requestFile = await write;
             if (!requestFile || pdfIntents.get(c.repo) !== intent) return;
             await schedulePDF((sourceOnly ? 'source|' : '') + document, async isCurrent => {
-                if (!isCurrent() || pdfIntents.get(c.repo) !== intent) return;
+                if (!isCurrent() || pdfIntents.get(c.repo) !== intent || pdfSession(c) !== session) return;
                 pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 正在更新；可以继续审核');
-                await generatePDF(c, document, false, requestFile, sourceOnly, isCurrent);
-                if (isCurrent() && pdfIntents.get(c.repo) === intent) pdfStatus(c, sourceOnly ? '正式 PDF 最新；不含未接收候选' : 'PDF 最新');
+                await generatePDF(c, document, false, requestFile, sourceOnly, () => isCurrent() && pdfSession(c) === session, session);
+                if (isCurrent() && pdfIntents.get(c.repo) === intent && pdfSession(c) === session) pdfStatus(c, sourceOnly ? '正式 PDF 最新；不含未接收候选' : 'PDF 最新');
             });
         } catch (error) {if (pdfIntents.get(c.repo) === intent) pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 更新失败；已有 PDF 为旧版：' + error.message);}
     }
@@ -1287,12 +1291,12 @@ function createInlineReview(vscode, context, execute = run) {
             }
         }).finally(() => {pdfRun = undefined; if (pdfRequests.size) startPDFQueue();});
     }
-    function scheduleAcceptedPDF(c, navigation) {
-        const task = queueAcceptedPDF(c, navigation).catch(error => vscode.window.showErrorMessage(error.message));
+    function scheduleAcceptedPDF(c, navigation, session) {
+        const task = queueAcceptedPDF(c, navigation, session).catch(error => vscode.window.showErrorMessage(error.message));
         acceptedPDFPreparations.add(task);
         task.finally(() => acceptedPDFPreparations.delete(task));
     }
-    async function queueAcceptedPDF(c, navigation) {
+    async function queueAcceptedPDF(c, navigation, session) {
         const saved = JSON.parse(await fs.readFile(navigation, 'utf8'));
         if (!saved.document) {
             vscode.window.showInformationMessage('此审核 PDF 来自旧版，请手动生成一次以建立自动更新关联。');
@@ -1300,15 +1304,15 @@ function createInlineReview(vscode, context, execute = run) {
         }
         const status = text => {
             pdfStatus(c, text);
-            for (const record of records.values()) if (pdfMetadata.get(record.c.repo + '|' + record.c.id) === navigation)
+            for (const record of records.values()) if (pdfNavigation(record.c, session) === navigation)
                 pdfStatus(record.c, text);
         };
         schedulePDF(saved.document, async isCurrent => {
-            if (!config().get('reviewPDF.autoUpdateAfterAccept', true)) return;
+            if (!config().get('reviewPDF.autoUpdateAfterAccept', true) || pdfSession(c) !== session) return;
             status('接收已保存；PDF 正在后台更新');
-            try {await generatePDF(c, saved.document, true, undefined, false, isCurrent);}
+            try {await generatePDF(c, saved.document, true, undefined, false, () => isCurrent() && pdfSession(c) === session, session);}
             catch (error) {
-                if (!isCurrent()) return;
+                if (!isCurrent() || pdfSession(c) !== session) return;
                 const message = '接收已保存；已有 PDF 为旧版：' + error.message;
                 status(message); vscode.window.showErrorMessage(message);
                 throw error;
@@ -1317,11 +1321,15 @@ function createInlineReview(vscode, context, execute = run) {
     }
     async function preview(arg) {
         const c = contextFor(arg), data = await current(c);
+        const session = pdfSession(c);
         const document = await resolvePDFDocument(c);
         if (!document) return;
-        return schedulePDF(document, isCurrent => generatePDF(c, document, false, undefined, false, isCurrent));
+        return schedulePDF(document, isCurrent => {
+            if (pdfSession(c) !== session) return;
+            return generatePDF(c, document, false, undefined, false, () => isCurrent() && pdfSession(c) === session, session);
+        });
     }
-    async function generatePDF(c, document, automatic, requestFile, sourceOnly = false, isCurrent = () => true) {
+    async function generatePDF(c, document, automatic, requestFile, sourceOnly = false, isCurrent = () => true, session = pdfSession(c)) {
         const started = performance.now();
         const cfg = config();
         await vscode.window.withProgress({location: vscode.ProgressLocation.Notification,
@@ -1335,12 +1343,13 @@ function createInlineReview(vscode, context, execute = run) {
             if (!isCurrent()) return;
             if (!automatic && !sourceOnly) await current(c);
             if (result.warning) vscode.window.showWarningMessage(result.warning);
-            if (result.navigation && !sourceOnly) {
+            if (result.navigation && !sourceOnly && session) {
                 const saved = {...context.workspaceState?.get('reviewPDFMeta', {})};
-                for (const [key, file] of Object.entries(saved)) if (file === result.navigation) delete saved[key];
-                for (const [key, file] of pdfMetadata) if (file === result.navigation) pdfMetadata.delete(key);
+                const scope = JSON.stringify([c.repo, c.owner, session]).slice(0, -1) + ',';
+                for (const [key, file] of Object.entries(saved)) if (key.startsWith(scope) && file === result.navigation) delete saved[key];
+                for (const [key, file] of pdfMetadata) if (key.startsWith(scope) && file === result.navigation) pdfMetadata.delete(key);
                 for (const id of result.shown_ids || [c.id]) {
-                    const key = c.repo + '|' + id;
+                    const key = pdfKey(c, session, id);
                     pdfMetadata.set(key, result.navigation); saved[key] = result.navigation;
                     const peer = records.get(id), rendered = result.inputs?.items?.[id];
                     if (peer && rendered?.version === peer.c.version && rendered.option === selectedOption(peer.c)) pdfStatus(peer.c, 'PDF 最新', rendered.option);
@@ -1649,8 +1658,7 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.inlineLocatePDF', async arg => {
         const c = contextFor(arg);
         await current(c);
-        const key = c.repo + '|' + c.id;
-        const meta = pdfMetadata.get(key) || context.workspaceState?.get('reviewPDFMeta', {})[key];
+        const meta = pdfNavigation(c, pdfSession(c));
         if (!meta) throw new Error('尚无该文件的审核 PDF，请先用生成／更新按钮打开。');
         await require('./pdf_navigation').locate(vscode, context, meta, c);
     });

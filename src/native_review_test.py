@@ -13,6 +13,39 @@ ROOT = Path(os.environ['SOURCE_REVIEW_FIXTURES']); ROOT.mkdir(parents=True, exis
 
 
 class NativeReview(unittest.TestCase):
+    def test_shared_response_tracks_successor_for_only_its_linked_question(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        (self.root/'review.txt').write_text('Question one.\nQuestion two.\n', encoding='utf-8')
+        q1 = {'id':'Q1','file':'review.txt','quote':'Question one.'}
+        q2 = {'id':'Q2','file':'review.txt','quote':'Question two.'}
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        def apply(method, *args):
+            r=review(); changed,result=getattr(r,method)(*args); r.persist(changed,digest(r.raw)); return result
+        def propose(file, before, after, questions, kind='manuscript', block_id=None):
+            if block_id is None:
+                r=review(); source=r.read(file); start=source.index(before); end=source.index('\n',start)+1
+                block_id=apply('prepare_block',{'file':file,'kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source)})['block_id']
+            return apply('propose',{'file':file,'kind':kind,'block_id':block_id,'before':before,'after':after,'questions':questions})['id']
+        def accept(*ids):
+            r=review(); apply('decide',list(ids),[],{id_:r.state['edits'][id_]['versions'][-1] for id_ in ids})
+        first=propose('main.tex','The model is strong and fast.','First accepted.',[q1])
+        second=propose('main.tex','Unchanged context after.','Second accepted.',[q2])
+        accept(first,second)
+        reply=propose('reply.tex','Thank you.','Shared response.',[q1,q2],'response')
+        block=review().state['edits'][second]['block_id']
+        successor=propose('main.tex','Second accepted.','Second revised.',[q2],block_id=block)
+        self.assertEqual(review().inspect(reply)['response_readiness']['blockers'],[successor])
+        accept(successor)
+        readiness=review().inspect(reply)['response_readiness']
+        self.assertEqual(readiness['blockers'],[])
+        self.assertEqual(readiness['reason'],'正文接收结果已变化，回复需要重新适配')
+        apply('propose',{'after':'Shared response updated.'},reply)
+        self.assertTrue(review().inspect(reply)['response_readiness']['ready'])
+        accept(reply)
+        self.assertEqual(review().state['edits'][reply]['status'],'accepted')
+        self.assertTrue(review().response_readiness([q1])['ready'])
+        self.assertTrue(review().response_readiness([q2])['ready'])
+
     def test_new_batch_clears_old_question_dependencies_without_binding_reused_id(self):
         self.install_sidecar(dict(self.review().state, schema=3))
         (self.root/'reviewer.txt').write_text('Please explain reliability.\n',encoding='utf-8')
