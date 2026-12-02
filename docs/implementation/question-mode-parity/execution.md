@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AW-B1 实施：无候选编号的回复交接按所选问题文件与原文生成精确 scope，保留已有编号范围；所选批注交接分离不含其他批注的 read_context 和按编号／批注版本／批注身份精确读取的 read_feedback，原按编号读法保留。任务和批注附件按 MCP 实际返回区分旧附件及旧服务，不笼统要求重启。AW-B1-check2 受影响非性能 Node 172 项 exit 0，check1 的两项 MCP 测试 exit 0；check1 的 Node 首轮 exit 1 是原断言未包含新增 include_feedback 参数，已更新后通过。
+
+AW-B1-ui1 真实隔离界面仅勾选同项旧版批注并交接，实际附件原样输入 AW-B1-mcp1 的 stdio initialize、tools/list、tools/call，读回旧版原文与选区、仅所选批注；新旧版本分支分别返回 task_version_outdated 和 plugin_version_mismatch，宿主／observer／outer 均 0。AW-B1-ui2 因夹具新增 TeX 时未登记其角色，prepare 真实 exit 1；ui3 修正后从真实界面选择三个仅固定块关联的问题，生成 TXT、MD、TeX 三份附件，AW-B1-mcp2 原样读取附件中的三条首次请求，stdio 实际返回对应原文。ui3 host／observer 0，outer 因退出后 Default 前景 HWND 变化为 1、原因未知；输入桌面保持 Default、私有宿主不在 Default、桌面关闭且无剩余窗口，不改签。界面截图已实看，自动翻译 false 和标题／单段／批量启动阻断已核。真实失败、命令环境、全部 stdio 请求／响应及业务 Python 自身 FakeHost／AW 专属根／非默认端点证明保留于 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B1-*。
+
 AV 交付完成。0.9.91 从 `117cc5bc4c1433bfc55b4b7ed425af6f6da85128` 构建一次，退出码 0。总控独立核对远端附注标签 `dacda3630caaf4f727b1556a662e8d794d7e95b4` 指向该源码，正式发布页的 VSIX、源码 ZIP 和 SHA256SUMS.txt 三份附件摘要逐一匹配本地文件。同一 VSIX 常规安装退出码 0，本机 manifest 和扩展登记均为 0.9.91，来源 vsix，已固定版本。安装日志保留 DEP0169 警告，现场命令与结果在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AV-delivery-*`。未重载或重启，当前活动进程加载版本未知。
 
 AV 最终复审通过，返修 1；冻结源码 cc6b7d3f40524b722a4a0c86b61bbb72a8a75b34。发行预核远端 master 同此提交，本地输出及本地／远端 v0.9.91 tag 不存在，Release 查询真实 HTTP 404、exit 1；预核日志在 AV-delivery-preflight。按授权准备 0.9.91，同包发行与安装结果由总控集中核签，不重载或重启。

@@ -35,7 +35,7 @@ OPTION = schema({'label': {'type': 'string', 'enum': ['A', 'B', 'C']}, 'after': 
                  'summary': {'type': 'string', 'description': 'Optional short headline only when reason needs a longer explanation; do not repeat reason.'}}, ['label', 'after', 'reason'])
 QUESTION = schema({k: STRING for k in ('id', 'file', 'quote')}, ['id', 'file', 'quote'])
 BASE = {'project': STRING, 'state': STRING,
-        'expected_plugin_version': {'type': 'string', 'description': 'Version from the current plugin task/feedback packet. A mismatch requires restarting Codex MCP, not CLI fallback.'}}
+        'expected_plugin_version': {'type': 'string', 'description': 'Version from the current plugin task/feedback packet. Follow the mismatch response: refresh an older packet or restart the older MCP service; do not use CLI fallback.'}}
 POOL = {'type': 'object', 'additionalProperties': QUESTION, 'description': 'Explicit shared question excerpts for this request only; references never auto-pair.'}
 WRITE = {**BASE, 'expected_sha256': STRING, 'apply': {'type': 'boolean', 'default': True}, 'question_pool': POOL}
 STRINGS = {'type': 'array', 'items': STRING}
@@ -49,6 +49,7 @@ EXCERPT_SPEC = schema({'file':STRING, 'block_id':STRING, 'start':{'type':'intege
     'sources':{'type':'array','minItems':1,'items':EXCERPT_SOURCE}, 'approved_preview':STRING},
     ['file','block_id','start','end','before','source_revision','root_revision','mode','sources'])
 FEEDBACK_RECEIPTS = {'type': 'array', 'items': schema({'id': STRING, 'version': STRING, 'fingerprint': STRING}, ['id', 'version', 'fingerprint'])}
+FEEDBACK_SELECTION = {'type': 'array', 'items': schema({'id': STRING, 'version': STRING, 'request': STRING}, ['id', 'version', 'request'])}
 REFERENCES = {'type': 'array', 'items': schema({'kind': {'type': 'string', 'enum': ['label', 'citation', 'macro']}, 'key': STRING, 'files': STRINGS}, ['kind', 'key', 'files'])}
 FULFILLMENT = schema({'request': STRING, 'request_version': STRING, 'request_text': STRING,
     'option': {'type':'string', 'enum':['A','B','C']}, 'start': {'type':'integer'}, 'end': {'type':'integer'}, 'quote': STRING,
@@ -58,7 +59,8 @@ EVIDENCE_SCOPES = {'type':'array', 'items':schema({'file':STRING, 'start':{'type
 BACKGROUND_ENTRY = schema({'kind':{'type':'string','enum':['background','method','data','constraints','other']}, 'text':STRING,
     'evidence':{'type':'string','enum':['author','source','unconfirmed']}, 'source':STRING, 'scope':STRING}, ['kind','text','evidence','source'])
 PERSONAL_ENTRY = schema({'category':{'type':'string','enum':['writing','response','review','other']}, 'text':STRING, 'enabled':{'type':'boolean'}}, ['category','text','enabled'])
-READ = {**BASE, **RULES, 'ids': STRINGS, 'files': STRINGS, 'scopes': SCOPES, 'known_feedback': FEEDBACK_RECEIPTS, 'references': REFERENCES, 'evidence_scopes':EVIDENCE_SCOPES}
+READ = {**BASE, **RULES, 'ids': STRINGS, 'files': STRINGS, 'scopes': SCOPES, 'known_feedback': FEEDBACK_RECEIPTS, 'references': REFERENCES, 'evidence_scopes':EVIDENCE_SCOPES,
+        'include_feedback': {'type':'boolean', 'description':'Set false when using read_feedback with explicitly selected note identities.'}}
 FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change_index':{'type':'integer'},
     'kind':{'type':'string','enum':['number','citation','math','term']}, 'change_old':{'type':'array','items':{'type':'array'}},
     'change_new':{'type':'array','items':{'type':'array'}}, 'file':STRING, 'start':{'type':'integer'},
@@ -77,7 +79,7 @@ SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'respo
 TOOLS = [
     ('get_instructions', 'Read requested rule modules; pass known_rules from an earlier receipt to omit unchanged modules. Core is always required. Specific SKILL changes require author approval.', schema(RULES), True),
     ('read_context', 'FIRST: specify ids for revisions, scopes for exact source/cursor/section, or files for full files. No ids means no implicit pending items unless files are specified. Read author requirements and instructions through their dedicated tools. Pass known_feedback only when the full prose and notes are already in context.', schema(READ, ['project']), True),
-    ('read_feedback', 'Read missing feedback generations, grouped once per ID/version; every note retains its exact option/selection. Optional ids scope.', schema({**BASE, 'ids': STRINGS}, ['project', 'state']), True),
+    ('read_feedback', 'Read feedback generations grouped by ID/version. Optional ids scope or exact notes identities retain their original option and selection.', schema({**BASE, 'ids': STRINGS, 'notes': FEEDBACK_SELECTION}, ['project', 'state']), True),
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
     ('read_file_roles', 'Read exact registered project file roles and structure before author-confirmed changes.', schema(BASE, ['project']), True),
@@ -225,9 +227,17 @@ def verify_read(review):
         raise ToolConflict('Reviewer question changed during reading; reread the requested scope', 'context_changed', {'action': 'read_context', 'automatic_retry': False})
 
 
-def feedback_packet(review, ids=None):
+def feedback_packet(review, ids=None, selections=None):
     review.assert_ready()
     groups = {}
+    if selections is not None:
+        if not isinstance(selections, list) or not selections or any(not isinstance(n, dict) or set(n) != {'id','version','request'} or any(not isinstance(n[k], str) or not n[k] for k in n) for n in selections):
+            raise Conflict('Provide exact nonempty feedback identities')
+        wanted = {(n['id'], n['version'], n['request']) for n in selections}
+        if len(wanted) != len(selections):
+            raise Conflict('Duplicate feedback identity')
+        found = set()
+        ids = list(dict.fromkeys(n['id'] for n in selections))
     for id_ in (selected_ids(review, ids) if ids is not None else review.state['edits']):
         edit = review.state['edits'][id_]
         notes = feedback_notes(edit)
@@ -237,6 +247,11 @@ def feedback_packet(review, ids=None):
             if not (note.get('held', False) or note['status'] in ('open', 'addressed-pending-review')):
                 continue
             version = note['version']
+            identity = (id_, version, note['id'])
+            if selections is not None and identity not in wanted:
+                continue
+            if selections is not None:
+                found.add(identity)
             if version not in edit['versions']:
                 raise Conflict('Feedback refers to a missing candidate generation; preserve it for reconciliation')
             key = (id_, version)
@@ -253,6 +268,8 @@ def feedback_packet(review, ids=None):
                 groups[key].setdefault('immutable_candidates_for_notes', {})[label] = {
                     'text':review.option(payload, label)['after'],
                     'scope':'仅用于核对批注原版选区；其中旧机器注释不是当前正文或已批准规则。'}
+    if selections is not None and found != wanted:
+        raise Conflict('Selected feedback changed or is unavailable; choose it again')
     verify_read(review)
     return {'items': list(groups.values()), 'sha256': digest(review.raw)}
 
@@ -302,7 +319,7 @@ def expand_questions(value, pool, field):
     return {**{k: v for k, v in value.items() if k != 'question_refs'}, 'questions': [*direct, *[pool[ref] for ref in refs]]}
 
 
-def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=None):
+def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=None, include_feedback=True):
     """AI projection: exact text/metadata, never display diffs or duplicate ledger history."""
     review.assert_ready()
     texts, spans, selections = {}, {}, []
@@ -372,6 +389,8 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         edit = edits[id_]
         item = {key: value for key, value in edit.items() if key not in ('versions', 'requests', 'questions', 'previous_feedback', 'option_migration')}
         item.update(id=id_, requests=[{**note, 'purpose':note.get('purpose', 'revision')} for note in edit.get('requests', []) if note['status'] == 'open'])
+        if not include_feedback:
+            item.pop('requests')
         if edit.get('kind') == 'response':
             item['response_readiness'] = review.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
             if item['response_readiness']['ready'] and edit.get('freshness') == 'needs-recheck':
@@ -612,6 +631,8 @@ class Server:
                     result = migration_recover(root, approved) if apply else recovery_preview(root, owner)
             return {**result, 'applied':True} if apply else {'preview':result, 'applied':False}
         if name == 'read_context':
+            if 'include_feedback' in args and type(args['include_feedback']) is not bool:
+                raise Conflict('include_feedback must be a boolean')
             receipts = args.get('known_feedback', [])
             if not isinstance(receipts, list) or any(not isinstance(r, dict) or set(r) != {'id', 'version', 'fingerprint'}
                 or any(not isinstance(v, str) or not v for v in r.values()) for r in receipts):
@@ -676,7 +697,7 @@ class Server:
                                 'state': state, 'automatic_retry': False})
         if name == 'read_context':
             ids = args.get('ids') if 'ids' in args or 'files' in args else []
-            result = ai_context(review, roles, ids, args.get('files'), args.get('scopes'), args.get('known_feedback')) if review.state else {**review.status(), **initial_source_context(root, roles, args)}
+            result = ai_context(review, roles, ids, args.get('files'), args.get('scopes'), args.get('known_feedback'), args.get('include_feedback', True)) if review.state else {**review.status(), **initial_source_context(root, roles, args)}
             rules = args if review.state else {**args, 'modules': [*args.get('modules', []), 'writing']}
             references = self.references(root, args)
             verify_read(review)
@@ -684,7 +705,9 @@ class Server:
                       **(rule_packet(rules) if 'modules' in args or 'known_rules' in args else {})}
             return packet
         if name == 'read_feedback':
-            packet = feedback_packet(review, args.get('ids'))
+            if 'notes' in args and 'ids' in args:
+                raise Conflict('Choose ids or exact notes, not both')
+            packet = feedback_packet(review, args.get('ids'), args.get('notes'))
             return {**packet, 'plugin_version': VERSION}
         if name not in {'begin_review', 'prepare_block', 'prepare_excerpt', 'reassociate_block', 'sync_block', 'propose_options', 'rework_options', 'link_questions', 'relocate_options', 'reject_options'}:
             raise Conflict('Unknown or unavailable AI tool; decisions remain author actions')

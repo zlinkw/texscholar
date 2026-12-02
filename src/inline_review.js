@@ -1099,7 +1099,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (action === 'manuscript' ? stage.readiness.ready && !blocked.length : stage.phase !== expected[action] || !stage.readiness.ready || blocked.length) throw new Error('正文条件或回复状态已变化，请重新核对。');
             const ids = [...new Set([...(row?.entries || []).filter(entry => action === 'manuscript' ? entry.kind === 'manuscript' : entry.status === 'accepted' || action === 'review' && entry.kind === 'response').map(entry => entry.id), ...(action === 'manuscript' ? blocked.flatMap(entry=>entry.readiness.blockers || []) : [])])];
             if (action === 'manuscript') for (const id of ids) if (state.edits[id]) cleanBuffers(c,state.edits[id].file);
-            const request = {project:c.repo,state:c.owner,...(ids.length ? {ids} : {files:[question.file]}),expected_plugin_version:require('../package.json').version};
+            const request = {project:c.repo,state:c.owner,ids,scopes:[{file:question.file,quote:question.quote}],expected_plugin_version:require('../package.json').version};
             const goal = action === 'manuscript' ? '先准备必要正文的返修，不生成回复候选' : action === 'review' ? '按所选问题的现有待审回复及批注准备返修，保留原编号' : action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选';
             const text = `请为以下精确问题${goal}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，按需读取问题、作者笔记和已接收保存正文，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n共享回复的其他关联与阻断：${JSON.stringify(blocked)}\n审核批次：${session}\n`;
             const verify = async () => {
@@ -1553,7 +1553,8 @@ function createInlineReview(vscode, context, execute = run) {
         const folder = await fs.mkdtemp(path.join(parent, 'batch-'));
         const file = path.join(folder, '返修批注.txt');
         const ids = requested ? requested.map(item => item.id) : [...new Set(items.map(item => item.id))];
-        const readRequest = {project:c.repo,state:c.owner,ids,expected_plugin_version:require('../package.json').version};
+        const readRequest = {project:c.repo,state:c.owner,ids,include_feedback:false,expected_plugin_version:require('../package.json').version};
+        const feedbackRequest = {project:c.repo,state:c.owner,notes:selected.map(row=>({id:row.id,version:row.note.version,request:row.note.id})),expected_plugin_version:require('../package.json').version};
         const responseItems = ids.filter(id => state.edits[id]?.kind === 'response');
         let responseContext = '';
         if (responseItems.length) {
@@ -1564,7 +1565,7 @@ function createInlineReview(vscode, context, execute = run) {
             const readiness = Object.fromEntries(responseItems.map(id => [id, cards.edits[id]?.response_readiness]));
             responseContext = `\n精确关联问题和阶段：${JSON.stringify(stages)}\n回复完整就绪状态：${JSON.stringify(readiness)}\n按实际 response_readiness、阻断项和接口 recovery 核对保存资格；获授权返修且必要正文未就绪时先准备对应正文，不生成或返修回复，不绕过关联或依赖。正文已接收保存后按现稿和实际接收方案处理回复；作者明确确认无需正文修改时沿现有路径处理。关联未知或接收结果变化时先核对，不猜问题。\n`;
         }
-        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。必要时再用 read_feedback 同参数核对所选批注的原始上下文；只处理下列明确选中的要求，不默认读取整篇论文或其他批注。${responseContext}\n结合作者当前要求、批注用途、已确认角色、实际位置、版本及依赖判断任务；“继续”衔接最近授权，讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。版本不匹配时提示重启 Codex MCP，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
+        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。核对所选批注的原始上下文：read_feedback ${JSON.stringify(feedbackRequest)}；只处理下列明确选中的要求，不默认读取整篇论文或其他批注。${responseContext}\n结合作者当前要求、批注用途、已确认角色、实际位置、版本及依赖判断任务；“继续”衔接最近授权，讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。按 MCP 的实际版本提示区分更新旧附件与重启旧服务，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
         if (selected) {
             const fresh = await backend(c, ['status']);
             verify(fresh);

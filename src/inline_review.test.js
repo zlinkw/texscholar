@@ -323,7 +323,7 @@ test('page handoff uses its own project when another editor is active', async ()
     const before=f.backendCalls.length;await f.receive({type:'handoff',instance:'page',id:'1',version:'v1'});
     assert.equal(f.backendCalls.slice(before).find(call=>call.args.at(-1)==='status').cwd,f.root);
     const file=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
-    assert(fs.readFileSync(file,'utf8').includes(JSON.stringify({project:f.root,state:'reply.tex',ids:['1'],expected_plugin_version:require('../package.json').version})));
+    assert(fs.readFileSync(file,'utf8').includes(JSON.stringify({project:f.root,state:'reply.tex',ids:['1'],include_feedback:false,expected_plugin_version:require('../package.json').version})));
 });
 
 test('saved related sources refresh stages even without pending cards', async () => {

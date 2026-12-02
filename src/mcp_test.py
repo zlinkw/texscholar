@@ -2325,6 +2325,15 @@ class MCP(unittest.TestCase):
         self.assertEqual([n['purpose'] for n in groups[0]['requests']], ['revision', 'personal'])
         self.assertEqual(groups[0]['current_version'], new_version)
         self.assertEqual(groups[1]['requests'][0]['quote'], 'The')
+        selected = [{'id':id_, 'version':version, 'request':groups[0]['requests'][1]['id']},
+                    {'id':id_, 'version':new_version, 'request':groups[1]['requests'][0]['id']}]
+        scoped = server.call('read_feedback', {**base, 'notes':selected})
+        self.assertEqual([[n['text'] for n in group['requests']] for group in scoped['items']], [['要求 B'], ['新要求']])
+        self.assertEqual(scoped['items'][0]['version'],version)
+        no_notes = server.call('read_context', {**base, 'ids':[id_], 'include_feedback':False})
+        self.assertNotIn('requests',no_notes['context']['items'][id_])
+        with self.assertRaises(Conflict):
+            server.call('read_feedback', {**base, 'notes':[{'id':id_, 'version':version, 'request':'missing'}]})
         empty = server.call('read_feedback', {**base, 'ids': []})
         self.assertEqual(empty['items'], [])
         self.assertNotIn('feedback_skill_protocol', empty)
