@@ -344,8 +344,11 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             catch (error) {connectionError = error.message;}
             if (selected?.verify) await selected.verify();
             const connection = connectionError ? 'MCP 尚未连接成功：' + JSON.stringify(connectionError) + '。请先诊断此问题，不覆盖其他服务或绕过安全检查；恢复连接后再执行论文任务。'
-                : connected.runtime.state === 'mismatch' ? '活动 MCP 版本不一致。请在插件通知中使用“保存文件并重载 VS Code”，随后核对实际 MCP 版本再继续。'
-                : connected.restart_required ? 'MCP 配置刚更新；首次连接或配置变化后需重启 Codex，再在新会话核对 texscholar。连接配置不等于当前会话已加载工具。' : undefined;
+                : connected.runtime.state === 'mismatch' ? connected.runtime.desktop
+                    ? '活动 MCP 版本不一致。请保存桌面应用中未发送的输入，按“查看桌面端重启步骤”重启桌面端 MCP 或重新打开桌面应用，之后核对实际 MCP 版本再继续。'
+                    : '活动 MCP 版本不一致。请在插件通知中使用“保存文件并重载 VS Code”，随后核对实际 MCP 版本再继续。'
+                : connected.restart_required ? 'MCP 配置刚更新；首次连接或配置变化后需重启 Codex，再在新会话核对 texscholar。连接配置不等于当前会话已加载工具。'
+                : connected.runtime.state === 'unknown' ? '当前 MCP 运行版本尚未核验。' + (connected.runtime.reason || '') + '首次 read_context 时核对版本，版本不匹配时按实际连接归属处理。' : undefined;
             const directory = path.join(context.globalStorageUri.fsPath, 'task-requests'); await fs.mkdir(directory, {recursive: true});
             const file = path.join(directory, 'first-message-' + crypto.randomUUID() + '.txt');
             await write(file, await taskRequest(goal, roots, setup, connection, readRequest, taskKind));

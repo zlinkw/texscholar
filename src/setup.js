@@ -222,15 +222,24 @@ async function activate(context, vscode = require('vscode')) {
     });
     async function autoSetup() {
         if (!vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.length) return;
-        const profile = vscode.workspace.getConfiguration('localLatex').get('configurationProfile', 'full');
+        let profile = vscode.workspace.getConfiguration('localLatex').get('configurationProfile', 'full');
         if (profile === 'off') return;
         output.appendLine('检测工作区内的真实 .tex 文件。');
         if (!(await vscode.workspace.findFiles('**/*.tex', '**/{.git,.codex-review,.latex-build,node_modules,clean_dir}/**', 1)).length) return;
+        profile = vscode.workspace.getConfiguration('localLatex').get('configurationProfile', 'full');
+        if (profile === 'off') return;
         await setup(profile === 'full');
     }
     running = autoSetup().catch(error => {vscode.window.showErrorMessage('写作配置未全部应用：' + error.message);});
-    context.subscriptions.push(vscode.extensions.onDidChange(() => {
+    const schedule = () => {
         running = running.then(autoSetup).catch(error => {vscode.window.showErrorMessage(error.message);});
+        return running;
+    };
+    context.subscriptions.push(vscode.extensions.onDidChange(schedule), vscode.workspace.onDidChangeWorkspaceFolders(schedule),
+        vscode.workspace.onDidChangeConfiguration(event => {if (event.affectsConfiguration('localLatex.configurationProfile')) return schedule();}));
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*.tex');
+    context.subscriptions.push(watcher, watcher.onDidCreate(file => {
+        if (file.scheme === 'file' && !/(?:^|[\\/])(?:\.git|\.codex-review|\.latex-build|node_modules|clean_dir)(?:[\\/]|$)/.test(file.fsPath)) return schedule();
     }));
     await running;
     return {setup, output};

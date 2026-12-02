@@ -15,6 +15,8 @@ function fixture(initial = {}) {
                 values.set(prefix + ':' + key, structuredClone(value)); writes.push(key);
             }};
     }}};
+    Object.assign(vscode.workspace, {onDidChangeWorkspaceFolders:()=>({dispose(){}}), onDidChangeConfiguration:()=>({dispose(){}}),
+        createFileSystemWatcher:()=>({dispose(){},onDidCreate:()=>({dispose(){}})})});
     const context = {globalState: {get: (k, fallback) => state.has(k) ? structuredClone(state.get(k)) : fallback, update: async (k, v) => state.set(k, structuredClone(v))}};
     return {vscode, context, values, writes};
 }
@@ -113,6 +115,27 @@ test('activating in a code-only or untrusted project applies no user settings', 
         assert(!RECOMMENDED.some(([id]) => id.toLowerCase() === 'alefragnani.bookmarks'));
         assert(RECOMMENDED.some(([id]) => id.toLowerCase() === 'gruntfuggly.todo-tree'));
     }
+});
+
+test('automatic setup responds to TeX, folders and profile while retaining user choices', async () => {
+    const f=fixture({':latex-workshop.view.pdf.zoom':'author-choice',':configurationProfile':'full'}), events={};
+    const old={discover:tools.discover,configureEnvironment:tools.configureEnvironment};
+    tools.discover=()=>({found:{},missing:[]});tools.configureEnvironment=()=>{};
+    let tex=false, scans=0;f.context.subscriptions=[];
+    f.vscode.window={createOutputChannel:()=>({appendLine(){},dispose(){}}),showErrorMessage:m=>{throw Error(m);}};
+    f.vscode.commands={registerCommand:()=>({dispose(){}})};f.vscode.extensions={onDidChange:fn=>(events.extension=fn,{dispose(){}})};
+    Object.assign(f.vscode.workspace,{isTrusted:true,workspaceFolders:[{}],findFiles:async()=>{scans++;return tex?['main.tex']:[];},
+        onDidChangeWorkspaceFolders:fn=>(events.folders=fn,{dispose(){}}),onDidChangeConfiguration:fn=>(events.config=fn,{dispose(){}}),
+        createFileSystemWatcher:()=>({dispose(){},onDidCreate:fn=>(events.create=fn,{dispose(){}})})});
+    try {
+        await activate(f.context,f.vscode);assert.equal(f.writes.length,0);
+        tex=true;await events.create({scheme:'file',fsPath:'D:/paper/.latex-build/generated.tex'});assert.equal(f.writes.length,0);
+        await events.create({scheme:'file',fsPath:'D:/paper/main.tex'});assert(f.writes.length>0);assert.equal(f.values.get(':latex-workshop.view.pdf.zoom'),'author-choice');
+        const first=scans;await events.folders({added:[{}],removed:[]});assert(scans>first);
+        f.values.set(':configurationProfile','off');const before=scans;await events.config({affectsConfiguration:()=>true});assert.equal(scans,before);
+        f.values.set(':configurationProfile','latex-only');await events.config({affectsConfiguration:()=>true});assert(scans>before);
+        tex=false;const count=f.writes.length;await events.folders({added:[],removed:[{}]});assert.equal(f.writes.length,count);
+    } finally {tools.discover=old.discover;tools.configureEnvironment=old.configureEnvironment;}
 });
 
 test('tool selection keeps explicit scope and cancellation never writes a setting', async () => {
