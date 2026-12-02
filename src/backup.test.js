@@ -788,7 +788,7 @@ test('offline automatic push preserves one local commit and retries while later 
     const local = (await f.git(['rev-parse','HEAD'])).trim();
     const ledger = JSON.parse(fs.readFileSync(path.join(f.root,'.codex-review/automatic-backup.json'),'utf8'));
     assert.equal(ledger.saved_job.commit,local);
-    await assert.rejects(f.backend(['begin','--round','blocked','--files','main.tex','reply.tex']),/请先完成已接收成果/);
+    await assert.rejects(f.backend(['begin','--round','blocked','--files','main.tex','reply.tex']),/后台备份尚未结束/);
     await f.backend(['decide','--accept','a']);
     const next = await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
     assert.notEqual(next.commit,local);
@@ -960,7 +960,7 @@ test('acceptance during a background network wait completes and the queue backs 
     await secondQueued; assert.equal((await f.status()).auto_backup.status,'queued');
     release(); await waitingSecondStart;
     assert.equal((await f.status()).auto_backup.status,'queued','an older completed push cannot claim the newer save is backed up');
-    try {await assert.rejects(f.backend(['begin','--round','too-early','--files','main.tex','reply.tex']),/请先完成已接收成果/);}
+    try {await assert.rejects(f.backend(['begin','--round','too-early','--files','main.tex','reply.tex']),/后台备份尚未结束/);}
     finally {releaseSecond();}
     await queue;
     const after = await f.status();

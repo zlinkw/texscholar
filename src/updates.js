@@ -13,7 +13,7 @@ function newer(tag, installed = CURRENT) {
     return false;
 }
 function activate(context, vscode = require('vscode'), dependencies = {}) {
-    let running, installing, timer;
+    let running, installing, timer, installedPending;
     async function invoke(args = []) {
         const cfg = vscode.workspace.getConfiguration('localLatex');
         const python = require('./tools').discover(key => cfg.get(key)).found.pythonPath;
@@ -39,6 +39,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                     if (!info.isFile() || info.isSymbolicLink() || crypto.createHash('sha256').update(await fs.readFile(target)).digest('hex') !== result.sha256)
                         throw new Error('安装前 VSIX 校验失败。');
                     await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(target));
+                    installedPending = result.version;
                 });
                 const choice = await vscode.window.showInformationMessage('新版 TeXScholar 已安装。请等待当前 AI 操作结束并保留未发送输入，再保存并重启；重启后核对 MCP 实际版本。若窗口重载曾使 Codex 界面启动失败，请完整退出 VS Code 后重开。', '保存文件，准备完整重启', '保存文件并重载 VS Code');
                 if (choice === '保存文件，准备完整重启') await vscode.commands.executeCommand('localLatex.reloadForMCP', {saveOnly: true});
@@ -65,6 +66,14 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                     throw new Error('发布元数据不属于该仓库或当前更新渠道。');
                 if (!newer(release.tag_name)) {
                     if (explicit) vscode.window.showInformationMessage('TeXScholar 已安装 ' + CURRENT + '，当前发布渠道没有更新。');
+                    return release;
+                }
+                if (installedPending === release.tag_name.replace(/^v/, '')) {
+                    if (explicit) {
+                        const choice = await vscode.window.showInformationMessage(`TeXScholar ${installedPending} 已安装，当前窗口运行 ${CURRENT}；重启后仍需核对 MCP 实际版本。`, '重新安装此版本', '打开发布页');
+                        if (choice === '重新安装此版本') await install(release);
+                        else if (choice === '打开发布页') await vscode.env.openExternal(vscode.Uri.parse(release.html_url));
+                    }
                     return release;
                 }
                 if (!explicit && context.globalState.get('releaseNotified') === release.tag_name) return release;

@@ -254,6 +254,15 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             const selected=await vscode.window.showQuickPick([{label:'新增个人要求',index:-1},...data.entries.map((entry,index)=>({label:labels[entry.category]+(entry.enabled?'':' · 已停用'),description:entry.text,index}))],{title:'个人论文提示词',placeHolder:'所有本人的论文共用；仅记个人差异'});
             if (!selected) return;
             const previous=data.entries[selected.index];
+            if (previous) {
+                const action=await vscode.window.showQuickPick([{label:'编辑此条',id:'edit'},{label:'删除此条',id:'delete'}],{title:'个人要求：'+previous.text});
+                if (!action) return;
+                if (action.id === 'delete') {
+                    if (await vscode.window.showWarningMessage('删除这条个人要求？\n\n'+previous.text,{modal:true},'删除此条') !== '删除此条') return;
+                    await invoke('write-personal',{profile_id:data.profile_id,revision:data.revision,entries:data.entries.filter((_entry,index)=>index!==selected.index)});
+                    vscode.window.showInformationMessage('已删除所选个人要求。'); return;
+                }
+            }
             const category=await vscode.window.showQuickPick(Object.entries(labels).map(([id,label])=>({id,label})),{title:'选择个人要求类别'}); if (!category) return;
             const input=await editableInput(vscode,{title:'个人要求',value:previous?.text || '',prompt:'只写跨论文个人习惯，不复制通用 SKILL 或单篇论文内容'});
             if (!input.accepted) {if (input.value !== (previous?.text || '')) draft=input.value; return;}
@@ -295,6 +304,15 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                 return;
             }
             const previous = data.entries[chosen.index];
+            if (previous) {
+                const action = await vscode.window.showQuickPick([{label:'编辑此条',id:'edit'},{label:'删除此条',id:'delete'}],{title:'论文背景：'+previous.text});
+                if (!action) return;
+                if (action.id === 'delete') {
+                    if (await vscode.window.showWarningMessage('删除这条论文背景？\n\n'+previous.text,{modal:true},'删除此条') !== '删除此条') return;
+                    await invoke('write',{state:data.state,revision:data.revision,entries:data.entries.filter((_entry,index)=>index!==chosen.index)});
+                    vscode.window.showInformationMessage('已删除所选论文背景。'); return;
+                }
+            }
             const kind = await vscode.window.showQuickPick(Object.entries(labels).map(([id,label])=>({id,label})),{title:'选择背景类别',placeHolder:previous ? '当前：'+labels[previous.kind] : '只记录本论文特有信息'});
             if (!kind) return;
             const input = await editableInput(vscode,{title:'论文背景内容',value:previous?.text || '',prompt:'不要粘贴整篇论文或秘密；待确认内容请标明'});
@@ -315,6 +333,39 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             vscode.window.showInformationMessage('本论文背景已保存；不是接收、发送或修改全局规则的授权。');
         } catch (error) {vscode.window.showErrorMessage('论文背景未更新：'+error.message);}
         finally {if (draft) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({content:draft,language:'plaintext'}));}
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.transferPaperPreferences', async () => {
+        try {
+            if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
+            const roots=(vscode.workspace.workspaceFolders || []).filter(folder=>folder.uri.scheme==='file');
+            const folder=roots.length===1 ? roots[0] : (await vscode.window.showQuickPick(roots.map(item=>({label:item.name,description:item.uri.fsPath,folder:item})),{title:'选择目标论文项目'}))?.folder;
+            if (!folder) return;
+            const python=require('./tools').discover(key=>vscode.workspace.getConfiguration('localLatex').get(key)).found.pythonPath;
+            if (!python) throw new Error('请先配置 Python。');
+            const invoke=async(action,input)=>JSON.parse(await run(python,['-X','utf8',path.join(__dirname,'paper_background.py'),'--registrations',path.join(context.globalStorageUri.fsPath,'mcp-workspaces'),'--project',folder.uri.fsPath,action],folder.uri.fsPath,input && JSON.stringify(input)));
+            const mode=await vscode.window.showQuickPick([{label:'导出论文背景与个人要求',id:'export'},{label:'导入资料',id:'import'}],{title:'迁移论文资料'}); if (!mode) return;
+            const current=await invoke('read'); if (current.unlinked) throw new Error('当前论文资料身份尚未关联，请先核对。');
+            if (mode.id==='export') {
+                const output=await vscode.window.showSaveDialog({title:'选择新的资料导出文件',filters:{JSON:['json']},saveLabel:'导出资料'}); if (!output) return;
+                const packet={schema:1,type:'texscholar-preferences',background:current.entries,personal:current.personal_prompts.entries};
+                if (await vscode.window.showWarningMessage('资料包含论文背景和个人要求，可能有私有信息。仅写入所选本地文件。',{modal:true},'导出')!=='导出') return;
+                await fs.writeFile(output.fsPath,JSON.stringify(packet,null,2)+'\n',{encoding:'utf8',flag:'wx'});
+                vscode.window.showInformationMessage('资料已导出，未上传。'); return;
+            }
+            const input=await vscode.window.showOpenDialog({title:'选择论文资料文件',canSelectMany:false,filters:{JSON:['json']}}); if (!input?.length) return;
+            const packet=JSON.parse(await fs.readFile(input[0].fsPath,'utf8'));
+            if (packet?.schema!==1 || packet.type!=='texscholar-preferences' || !Array.isArray(packet.background) || !Array.isArray(packet.personal)) throw new Error('资料文件格式无效。');
+            const type=await vscode.window.showQuickPick([{label:'导入本论文背景',id:'background'},{label:'导入个人要求',id:'personal'}],{title:'选择要导入的资料'}); if (!type) return;
+            const old=type.id==='background' ? current.entries : current.personal_prompts.entries, incoming=packet[type.id];
+            const choice=await vscode.window.showQuickPick([{label:'保留现有并追加不同条目',id:'merge'},{label:'用导入内容替换此类资料',id:'replace'},{label:'保留现有，取消导入',id:'cancel'}],{title:'选择冲突处理方式',placeHolder:`现有 ${old.length} 条，导入 ${incoming.length} 条`});
+            if (!choice || choice.id==='cancel') return;
+            const entries=choice.id==='replace' ? incoming : [...old,...incoming.filter(entry=>!old.some(existing=>JSON.stringify(existing)===JSON.stringify(entry)))];
+            const detail=JSON.stringify(entries,null,2);
+            if (await vscode.window.showWarningMessage(`请确认这些资料属于当前论文／个人，并核对来源和范围中的旧机器路径。\n项目：${folder.uri.fsPath}\n类别：${type.label}\n结果：\n${detail}`,{modal:true},'确认导入')!=='确认导入') return;
+            if (type.id==='background') await invoke('write',{state:current.state,revision:current.revision,entries});
+            else await invoke('write-personal',{profile_id:current.personal_prompts.profile_id,revision:current.personal_prompts.revision,entries});
+            vscode.window.showInformationMessage('所选资料已导入；文件角色和审核决定未改变。');
+        } catch(error) {vscode.window.showErrorMessage('资料迁移未完成：'+error.message);}
     }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.startPaperTask', async (options = {}) => {
         try {

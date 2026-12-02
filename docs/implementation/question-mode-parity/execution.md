@@ -2,6 +2,10 @@
 
 AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。五批及必要界面验收完成后交总控复审，复审前不发行安装。
 
+AU-B4功能批91aea5a2b15632d242ee7705c5fdbf1110d9fae1提交、push和fetch后与origin/master一致。AU-B5新增本窗口安装待激活提示、显式投稿文件清单、私有审核快照及恢复、精确删除资料和分类迁移冲突选择。旧Git审核对象导出新私有快照前须显式迁移；原有归档恢复入口保留。更新桩不下载或安装真实版本。node2受影响组79项exit 0；python2三项exit 0，核选定lua、不带私有PDF、候选/批注/版本恢复及不覆盖；mcp1三项exit 0，核资料项目身份和revision冲突。node1真实exit 1：缺TeX路径一项、两项旧断言与现行备份阻断文案不符，另发现恢复后下一次失败重复通知；补齐夹具、更新断言并修复重复通知后整组通过。ui1因选择器命中隐藏项observer/outer 1，保留首败。
+
+AU-B5-ui2真实隔离界面删除两类选定资料、导出并恢复私有快照、投稿清单排除PDF且加入lua、迁移背景至另一项目；恢复状态与原状态一致，数据库核保留条目及目标项目。ui3在本地更新和安装测试桩下显示已安装但当前窗口仍运行旧版及显式重装入口，并实测冲突替换预览取消后个人资料和revision不变；未真实下载、安装或重启。两轮host/observer/outer均0，Default前中后HWND一致，私有桌面关闭无残留；autoTranslate=false及翻译启动阻断正向核验。截图、命令、隔离环境、原失败和业务Python的FakeHost/私有端点证明保留于D:/latex-writing-checks/review-pdf-insertion-20261201/AU-B5-*；更新提示截图ui-a63674bc77e944b6b1d1baa7e9bb6d31，迁移取消截图ui-6457ebc3f3cd41f58015111f54697076已实看。
+
 AU-B3功能批c4cba2bbad066039c08f6d6c1f200f78e9bb9677普通提交、push及fetch后与origin/master一致。AU-B4区分正文单段及完整回复协议；只读任务不强制角色确认，预览明确角色状态；项目内TXT/MD仅明确选区进入上下文，未保存、越界及写作角色保护保留。AU-B4-node2真实13项exit 0；python4六项exit 0，涵盖未初始化和已有审核状态的文本选区、协议、角色写入保护与完整回复；业务Python子进程自身记录专属根、FakeHost及私有端点。python1真实exit 1暴露原有新稿选区漏返所选TeX文件头作者要求，修复后python2/3/4 exit 0；node1因夹具缺Python路径和新增测试桩问题四项失败，保留原记录。
 
 AU-B4-ui2隔离Development宿主使用真实chooseTask与真实编辑器，鼠标划选虚构Markdown后分别从任务选择进入仅选区和只读讨论，最终预览均实看文件名、准确选中文字及未确认角色，取消且未复制或发送。该宿主使用测试入口调用产品chooseTask，未验证确认后连接或交接。宿主/observer/outer均0，Default前中后HWND一致、宿主不在Default、私有桌面关闭且无残留；专属profile与workspace的autoTranslate=false实核，测试侧阻断标题/单段/批量翻译并记录，业务角色扫描子进程自身证明专属根及私有端点。截图ui-82636f0df5b04b0e837ddd8bcafbc5d6和ui-2cfb28051e54447fa14e3399f754379c已实看。ui1因缺LaTeX Workshop依赖未激活，手动经私有CDP关闭宿主，observer/outer 1，Default前后HWND不同、来源未知，桌面关闭且无残留；不冒称通过。命令、环境、首败、日志和截图均保留于AU-B4目录。

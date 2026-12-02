@@ -243,6 +243,16 @@
         "category": "LaTeX 审核"
       },
       {
+        "command": "localLatex.exportReviewSnapshot",
+        "title": "导出私有审核快照",
+        "category": "LaTeX 审核"
+      },
+      {
+        "command": "localLatex.restoreReviewSnapshot",
+        "title": "恢复私有审核快照到新目录",
+        "category": "LaTeX 审核"
+      },
+      {
         "command": "localLatex.inlineRelatedChanges",
         "title": "查看关联审稿问题的全部改动",
         "category": "LaTeX 审核"
@@ -365,6 +375,11 @@
       {
         "command": "localLatex.paperBackground",
         "title": "查看或编辑当前论文背景",
+        "category": "TeXScholar"
+      },
+      {
+        "command": "localLatex.transferPaperPreferences",
+        "title": "导出或导入论文资料与个人要求",
         "category": "TeXScholar"
       },
       {

@@ -213,9 +213,9 @@ async function automaticBackup(root, owner, options, report = () => {}, execute 
         const compact = await compactFinished(true);
         if (resuming && !afterResume) {
             notify({status:'queued',commit:pushed,message:'已恢复上次备份，正在检查后续保存' + (compact.compact_error ? '；' + compact.compact_error : '')});
-            const next = await automaticBackup(root,owner,options,report,execute,trigger,true,metadata);
-            return {...next, ...(compact.compacted_ids?.length ? {compacted_ids:[...new Set([...compact.compacted_ids,...(next.compacted_ids || [])])]} : {}),
-                ...(compact.compact_error ? {compact_error:compact.compact_error} : {})};
+            return automaticBackup(root,owner,options,report,execute,trigger,true,metadata).then(next => ({
+                ...next, ...(compact.compacted_ids?.length ? {compacted_ids:[...new Set([...compact.compacted_ids,...(next.compacted_ids || [])])]} : {}),
+                ...(compact.compact_error ? {compact_error:compact.compact_error} : {})}));
         }
         notify({status:'done',commit:pushed,message:(completed.saved_status?.status === 'done' ? completed.saved_status.message : '已备份 ' + pushed.slice(0,8)) + (compact.compact_error ? '；' + compact.compact_error : '')});
         return {commit:pushed,...compact};
@@ -663,11 +663,45 @@ function activate(context, vscode = require('vscode')) {
                 defaultUri:vscode.Uri.file(path.join(path.dirname(root), path.basename(root) + '-submission'))});
             if (!destination) return;
             const python = vscode.workspace.getConfiguration('localLatex').get('pythonPath','python');
-            const result = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'export','--repo',root,'--destination',destination.fsPath], root));
+            const list = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'list-export','--repo',root], root));
+            const selected = await vscode.window.showQuickPick(list.map(item=>({label:item.file,picked:item.suggested,description:item.suggested ? '常见论文文件' : '其他文件，仅明确选择时导出'})),
+                {canPickMany:true,title:'选择投稿副本包含的文件',placeHolder:'取消不导出；请排除私有文件并选择自定义依赖'});
+            if (!selected) return;
+            const result = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'export','--repo',root,'--destination',destination.fsPath,'--selection-stdin'], root, JSON.stringify(selected.map(item=>item.label))));
             if (result.source_changed_during_export.length || vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString() && (doc.isDirty || versions.has(doc.uri.toString()) && versions.get(doc.uri.toString()) !== doc.version)))
                 return vscode.window.showWarningMessage(`导出期间论文发生变化；副本已生成在 ${result.exported}，请核对后重新导出到新目录。`);
             vscode.window.showInformationMessage(`已导出 ${result.files.length} 个论文源码和常见资源文件。请核对其他自定义依赖；工作稿和审核决定未改变。`);
         } catch (error) {vscode.window.showErrorMessage('投稿源码导出失败：' + error.message);}
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.exportReviewSnapshot',async target=>{
+        try {
+            const folder=await projectFolder(target); if (!folder) return;
+            if (dirtyIn(folder).length) throw new Error('项目有未保存的编辑，请先核对并保存。');
+            const versions=new Map(vscode.workspace.textDocuments.filter(doc=>doc.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString()===folder.uri.toString()).map(doc=>[doc.uri.toString(),doc.version]));
+            const files=await vscode.workspace.findFiles(new vscode.RelativePattern(folder.uri.fsPath,'**/*.tex'),'**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**');
+            const owners=files.filter(file=>/^% CODEX-REVIEW-DATA /m.test(fs.readFileSync(file.fsPath,'utf8')));
+            const external=fs.existsSync(path.join(folder.uri.fsPath,'.codex-review','state.json'));
+            if (external && owners.length || !external && owners.length!==1) throw new Error('需先核对唯一的本地审核状态。');
+            const state=external ? '.codex-review/state.json' : path.relative(folder.uri.fsPath,owners[0].fsPath).split(path.sep).join('/');
+            if (target?.owner && target.owner!==state) throw new Error('审核状态已变化，请重新打开审核页。');
+            const output=await vscode.window.showSaveDialog({title:'选择新的私有审核快照文件',filters:{'ZIP':['zip']},saveLabel:'导出快照'}); if (!output) return;
+            if (await vscode.window.showWarningMessage('快照包含论文、候选和批注等私有审核数据，仅保存在所选本地位置。',{modal:true},'导出快照')!=='导出快照') return;
+            const cfg=vscode.workspace.getConfiguration('localLatex');
+            const result=JSON.parse(await run(cfg.get('pythonPath','python'),['-X','utf8',path.join(__dirname,'review_archive.py'),'--git',cfg.get('gitPath','git'),'snapshot','--repo',folder.uri.fsPath,'--state',state,'--output',output.fsPath],folder.uri.fsPath));
+            if (vscode.workspace.textDocuments.some(doc=>doc.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString()===folder.uri.toString() && (doc.isDirty || versions.has(doc.uri.toString()) && versions.get(doc.uri.toString())!==doc.version)))
+                return vscode.window.showWarningMessage('快照期间论文发生变化；已保存的快照请核对后重新导出到新文件：'+result.archive);
+            vscode.window.showInformationMessage('私有审核快照已保存：'+result.archive+'；未上传。');
+        } catch(error) {vscode.window.showErrorMessage('审核快照导出失败：'+error.message);}
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.restoreReviewSnapshot',async()=>{
+        try {
+            const input=await vscode.window.showOpenDialog({title:'选择私有审核快照',canSelectMany:false,filters:{'ZIP':['zip']}}); if (!input?.length) return;
+            const destination=await vscode.window.showSaveDialog({title:'选择尚不存在的恢复目录',saveLabel:'恢复到新目录'}); if (!destination) return;
+            if (await vscode.window.showWarningMessage('将私有审核快照恢复到新目录，不覆盖现有项目。',{modal:true},'恢复到新目录')!=='恢复到新目录') return;
+            const cfg=vscode.workspace.getConfiguration('localLatex');
+            const result=JSON.parse(await run(cfg.get('pythonPath','python'),['-X','utf8',path.join(__dirname,'review_archive.py'),'--git',cfg.get('gitPath','git'),'restore','--archive',input[0].fsPath,'--destination',destination.fsPath],path.dirname(destination.fsPath)));
+            vscode.window.showInformationMessage('审核快照已恢复：'+result.restored+'；请在新目录核对，原项目未覆盖。');
+        } catch(error) {vscode.window.showErrorMessage('审核快照恢复失败：'+error.message);}
     }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.backupProject',async () => {
         if (busy) return vscode.window.showWarningMessage('Git 备份尚未结束。');

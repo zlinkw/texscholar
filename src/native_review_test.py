@@ -763,6 +763,35 @@ class NativeReview(unittest.TestCase):
             export_sources(self.root, invalid)
         self.assertFalse(invalid.exists())
 
+    def test_selected_export_and_private_snapshot_restore(self):
+        from review_archive import export_sources, list_sources, restore
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
+        updated, block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)}); r.persist(updated,digest(r.raw))
+        r=review(); updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'The model is strong and fast.','after':'The model is reliable.'}); r.persist(updated,digest(r.raw))
+        r=review(); version=r.state['edits'][item['id']]['versions'][-1]
+        updated,_=r.feedback({'id':item['id'],'version':version,'side':'original','start':0,'end':0,'quote':'','text':'保留此批注'}); r.persist(updated,digest(r.raw))
+        (self.root/'private-review.pdf').write_bytes(b'private')
+        (self.root/'helper.lua').write_text('-- fictional dependency',encoding='utf-8')
+        available={entry['file']:entry['suggested'] for entry in list_sources(self.root)}
+        self.assertTrue(available['private-review.pdf']); self.assertFalse(available['helper.lua'])
+        selected=['main.tex','helper.lua']; dest=self.root.parent/(self.root.name+'-selected')
+        result=export_sources(self.root,dest,selected=selected)
+        self.assertEqual(result['files'],sorted(selected)); self.assertFalse((dest/'private-review.pdf').exists())
+        self.assertEqual((dest/'helper.lua').read_text(encoding='utf-8'),'-- fictional dependency')
+        with self.assertRaises(Conflict): export_sources(self.root,self.root.parent/(self.root.name+'-unsafe'),selected=['main.tex','.codex-review/state.json'])
+        archive=self.root.parent/(self.root.name+'-private.zip')
+        proc=subprocess.run([sys.executable,'-B','-X','utf8',str(Path(__file__).with_name('review_archive.py')),
+            'snapshot','--repo',str(self.root),'--state','.codex-review/state.json','--output',str(archive)],capture_output=True,text=True,encoding='utf-8')
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        restored=self.root.parent/(self.root.name+'-restored'); result=restore(archive,restored,'missing-git')
+        old=review(); new=Review(restored,result['state'],'missing-git')
+        self.assertEqual(new.state['session'],old.state['session']); self.assertEqual(new.state['edits'][item['id']],old.state['edits'][item['id']])
+        self.assertEqual(new.state['edits'][item['id']]['requests'][0]['text'],'保留此批注')
+        self.assertEqual(new.contents(new.state['edits'][item['id']]['versions'][-1],'span.json'),old.contents(old.state['edits'][item['id']]['versions'][-1],'span.json'))
+        with self.assertRaises(Conflict): restore(archive,restored,'missing-git')
+
     def test_retired_header_requires_matching_external_state_and_paper_authority(self):
         import base64
         from unittest.mock import patch

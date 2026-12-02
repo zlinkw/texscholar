@@ -119,6 +119,26 @@ test('update buttons verify the downloaded bytes, invoke VS Code install and off
         for (const sub of context.subscriptions) sub.dispose();
     }
 });
+test('installed update is reported pending activation and can be explicitly reinstalled', async () => {
+    const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
+    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pending-update-'));
+    const state=new Map(), notices=[], calls=[]; let reinstall=false, completed;
+    const done=()=>new Promise(resolve=>{completed=resolve;}); let wait=done();
+    const context={subscriptions:[],globalStorageUri:{fsPath:root},globalState:{get:(key,fallback)=>state.get(key)??fallback,update:async(key,value)=>state.set(key,value)}};
+    const vscode={workspace:{getConfiguration:()=>({get:()=>false})},ProgressLocation:{Notification:1},Uri:{file:fsPath=>({fsPath})},
+        window:{withProgress:async(_,fn)=>fn(),showInformationMessage:async(text,...actions)=>{notices.push({text,actions});
+            if(actions.includes('下载并安装')) return '下载并安装';
+            if(actions.includes('重新安装此版本')) return reinstall ? '重新安装此版本' : undefined;
+            completed(); return undefined;},showErrorMessage:text=>{throw Error(text);}},
+        commands:{registerCommand:()=>({dispose(){}}),executeCommand:async(...args)=>calls.push(args)}};
+    const ui=require('./updates').activate(context,vscode,{fetchRelease:async()=>({tag_name:'v99.0.0',html_url:'https://github.com/zlinkw/texscholar/releases/tag/v99.0.0',draft:false,prerelease:false}),
+        downloadRelease:async(_,dir)=>{const data=Buffer.from('fixture'),file=path.join(dir,'pending.vsix');await fs.writeFile(file,data);return {path:file,version:'99.0.0',sha256:crypto.createHash('sha256').update(data).digest('hex')};},setInterval:()=>1,clearInterval:()=>{}});
+    await ui.ready; await ui.check(true); await wait;
+    await ui.check(true); assert.equal(calls.length,1); assert.match(notices.at(-1).text,/已安装.*当前窗口运行.*MCP/);
+    reinstall=true; wait=done(); await ui.check(true); await wait;
+    assert.equal(calls.filter(c=>c[0]==='workbench.extensions.installExtension').length,2);
+    assert(!calls.some(c=>c[0]==='localLatex.reloadForMCP'));
+});
 test('writing context delegates one precise source scope to the current Codex chat', async () => {
     const handlers = new Map(), calls = [], messages = [];
     const source = {scheme: 'file', fsPath: '/paper/new-paper.tex'};

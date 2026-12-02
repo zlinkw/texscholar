@@ -191,7 +191,22 @@ def backup_files(r, output, extras):
             'source_modified': False, 'uploaded': False, 'git_required': False}
 
 
-def export_sources(repo, destination, extras=()):
+def list_sources(repo):
+    root = Path(repo).resolve(strict=True)
+    result = []
+    for folder, directories, leaves in os.walk(root, followlinks=False):
+        directories[:] = [name for name in directories if name.casefold() not in EXCLUDED and not (Path(folder) / name).is_symlink() and not (Path(folder) / name).is_junction()]
+        for name in leaves:
+            file = Path(folder) / name
+            rel = file.relative_to(root).as_posix()
+            safe_name(rel)
+            if file.is_symlink() or file.is_junction() or not file.is_file():
+                continue
+            result.append({'file':rel, 'suggested':file.suffix.lower() in PAPER_EXTENSIONS})
+    return sorted(result, key=lambda item:item['file'].casefold())
+
+
+def export_sources(repo, destination, extras=(), selected=None):
     """Create a clean source copy; never change the working paper or review state."""
     from review_blocks import index, MARKER
     from review_checkpoint import source_text
@@ -199,15 +214,16 @@ def export_sources(repo, destination, extras=()):
     root, dest = Path(repo).resolve(strict=True), Path(destination).resolve()
     if dest.exists() or dest.is_relative_to(root):
         raise Conflict('Clean export requires an absent destination outside the project')
-    names = set(extras)
+    names = set(extras if selected is None else selected)
     if any(any(part.casefold() in EXCLUDED for part in PurePosixPath(safe_name(name)).parts) for name in names):
         raise Conflict('Clean export cannot include review state, Git data or build caches')
-    for folder, directories, leaves in os.walk(root, followlinks=False):
-        directories[:] = [name for name in directories if name.casefold() not in EXCLUDED]
-        for name in leaves:
-            file = Path(folder) / name
-            if file.suffix.lower() in PAPER_EXTENSIONS:
-                names.add(file.relative_to(root).as_posix())
+    if selected is None:
+        for folder, directories, leaves in os.walk(root, followlinks=False):
+            directories[:] = [name for name in directories if name.casefold() not in EXCLUDED]
+            for name in leaves:
+                file = Path(folder) / name
+                if file.suffix.lower() in PAPER_EXTENSIONS:
+                    names.add(file.relative_to(root).as_posix())
     if not any(Path(name).suffix.lower() == '.tex' for name in names):
         raise Conflict('Clean export requires at least one TeX source')
     originals = {name: plain_file(root, name).read_bytes() for name in sorted(names)}
@@ -374,6 +390,10 @@ def main():
     b.add_argument("--state", required=True)
     b.add_argument("--output", required=True)
     b.add_argument("--extra", nargs="*", default=[])
+    s = sub.add_parser('snapshot')
+    s.add_argument('--repo', required=True)
+    s.add_argument('--state', required=True)
+    s.add_argument('--output', required=True)
     r = sub.add_parser("restore")
     r.add_argument("--archive", required=True)
     r.add_argument("--destination", required=True)
@@ -381,10 +401,27 @@ def main():
     e.add_argument('--repo', required=True)
     e.add_argument('--destination', required=True)
     e.add_argument('--extra', nargs='*', default=[])
+    e.add_argument('--selection-stdin', action='store_true')
+    l = sub.add_parser('list-export')
+    l.add_argument('--repo', required=True)
     a = p.parse_args()
-    result = (backup(a.repo, a.state, a.output, a.git, a.extra) if a.action == 'backup' else
+    selected = json.load(sys.stdin) if a.action == 'export' and a.selection_stdin else None
+    if selected is not None and (not isinstance(selected, list) or any(not isinstance(name, str) for name in selected)):
+        raise Conflict('Export selection must be a list of project-relative files')
+    if a.action == 'snapshot':
+        review = Review(a.repo, a.state, a.git)
+        review.assert_ready()
+        if review.storage != 'files':
+            raise Conflict('旧版 Git 审核对象请先按现有流程迁移；私有快照不会修改 Git。')
+        for edit in review.state['edits'].values():
+            for version in edit['versions']:
+                review.contents(version, 'span.json')
+        result = backup_files(review, a.output, ())
+    else:
+        result = (backup(a.repo, a.state, a.output, a.git, a.extra) if a.action == 'backup' else
               restore(a.archive, a.destination, a.git) if a.action == 'restore' else
-              export_sources(a.repo, a.destination, a.extra))
+              list_sources(a.repo) if a.action == 'list-export' else
+              export_sources(a.repo, a.destination, a.extra, selected))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
