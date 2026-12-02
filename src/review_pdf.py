@@ -735,7 +735,7 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
         start, end = edit['start'] - offset, edit['end'] - offset
         touched = [(a, b) for a, b in originals
                    if max(a, start) < min(b, end) or start == end and a < start < b]
-        a, b = (touched[0][0], touched[-1][1]) if touched else (start, end)
+        a, b = (start, end) if edit.get('whole_response') else ((touched[0][0], touched[-1][1]) if touched else (start, end))
         # Include the registered span even if it intentionally carries boundary whitespace.
         a, b = min(a, start), max(b, end)
         if windows and (a < windows[-1]['end'] or a == b == windows[-1]['start'] == windows[-1]['end']):
@@ -766,7 +766,11 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
         if variants:
             start, end = edit['start'] - offset - a, edit['end'] - offset - a
             variants = [{**o, 'after': old[:start] + o['after'] + old[end:]} for o in variants]
-        for unit in parallel_changes(old, variants, containers=containers) if variants else _unit_changes(old, new, containers=containers):
+        if edit.get('whole_response'):
+            changes = [{'kind':'replace', 'before':old, 'after':new, **({'variants':variants} if variants else {})}]
+        else:
+            changes = parallel_changes(old, variants, containers=containers) if variants else _unit_changes(old, new, containers=containers)
+        for unit in changes:
             if not variants and units and unit['kind'] != 'equal' and units[-1]['kind'] != 'equal':
                 first, second = units[-1]['before'] + unit['before'], units[-1]['after'] + unit['after']
                 parts = _unit_spans(first, containers=containers) + _unit_spans(second, containers=containers)
@@ -1045,7 +1049,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         rel = Path(edit['file'])
         item = inputs['items'][id__]['payload']
         if rel in render_scope:
-            grouped.setdefault(rel, []).append({'id': id__, 'start': start, 'end': end, 'item': item, 'deferred': edit.get('deferred', False)})
+            whole_response = edit['kind'] == 'response' and any(
+                re.search(r'\n[ \t\r]*\n|\\par\b', visible_tex(value))
+                for value in [item['before'], item['after'], *[o['after'] for o in item.get('comparison_options', [])]])
+            grouped.setdefault(rel, []).append({'id': id__, 'start': start, 'end': end, 'item': item,
+                                               'deferred': edit.get('deferred', False), 'whole_response': whole_response})
     header, reused_fragments = None, 0
     for rel, edits in grouped.items():
         context.update(file=rel.as_posix(), id=','.join(e['id'] for e in edits))
@@ -1093,9 +1101,22 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     raise ValueError('空插入槽不在安全的 TeX 独立行边界；已保留原 PDF。')
                 validate_insertion_environment(original, edit['start'], containers)
                 a = b = edit['start']
+            elif edit.get('whole_response'):
+                a, b = edit['start'], edit['end']
             else:
                 a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers)
             spans.append({'start': a, 'end': b, 'edit': edit, 'slot': slot})
+        # A full response comparison belongs to its recorded source range.
+        # Nearby paragraph context must not absorb that independent item.
+        for span in spans:
+            if span['edit'].get('whole_response'):
+                continue
+            for response in (s for s in spans if s['edit'].get('whole_response')):
+                a, b = response['start'], response['end']
+                if span['edit']['end'] <= a:
+                    span['end'] = min(span['end'], a)
+                elif span['edit']['start'] >= b:
+                    span['start'] = max(span['start'], b)
         slots = [span['start'] for span in spans if span['slot']]
         if len(slots) != len(set(slots)):
             raise ValueError('空插入槽与另一审核项的实际修改范围重叠；已保留原 PDF，请核对范围。')
@@ -1203,7 +1224,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 type_label = (r'\P{} ' if unit['paragraph_start'] else '') + unit['change_type']
                 selected_label = inputs['items'][unit['ids'][0]]['option']
                 option_label = ' / ' + ','.join(o['label'] for o in variants) + ' (original vs ' + selected_label + ')' if variants else ' / ' + selected_label
-                option_label += ' / v' + str(len(review.state['edits'][unit['ids'][0]]['versions']))
+                entry = review.state['edits'][unit['ids'][0]]
+                option_label += ' / v' + str(entry.get('generation', len(entry['versions'])))
                 chunks.append('\n\n% TEXSCHOLAR-SYNC-BEGIN ' + label + '\n\\par\\smallskip\\noindent\\textbf{[' + label + ']}\\enspace{\\footnotesize ' + option_label + ' | ' + type_label + ' | ' + association
                               + '}\\par\\nobreak\n\\begin{codexreviewold}\n' + old_marked
                               + '\n\\end{codexreviewold}\n\\par\\nobreak\\smallskip\\noindent{\\color[rgb]{0.65,0.65,0.65}\\rule{\\linewidth}{0.3pt}}\\par\\nobreak\\smallskip\n'

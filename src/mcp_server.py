@@ -714,7 +714,7 @@ class Server:
             elif name == 'prepare_block':
                 if apply and not args['spec'].get('block_id'):
                     raise Conflict('Apply requires the block ID from the preview')
-                updated, result = r.prepare_block(args['spec'])
+                updated, result = r.prepare_block(args['spec'], lambda: scan_roles(root, self.registrations.parent))
             elif name == 'prepare_excerpt':
                 actual_roles = scan_roles(root, self.registrations.parent)
                 updated, result = r.prepare_excerpt(args['spec'], actual_roles, apply)

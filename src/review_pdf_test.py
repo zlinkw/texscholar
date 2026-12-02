@@ -332,6 +332,54 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_complete_response_pdf_preserves_three_paragraph_headings(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        (self.root/'review.txt').write_text('Explain the fictional result.\nExplain the neighboring result.\n',encoding='utf-8')
+        question={'id':'R4-Q3','file':'review.txt','quote':'Explain the fictional result.'}
+        neighbor={'id':'R4-Q4','file':'review.txt','quote':'Explain the neighboring result.'}
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        reply=self.root/'reply.tex'; original=reply.read_text(encoding='utf-8')
+        reply.write_text(original.replace('\\end{document}','Neighboring response remains.\n\\end{document}'),encoding='utf-8',newline='')
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review(); source=r.read('reply.tex'); start=source.index('Thank you.'); end=source.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,
+            'source_revision':r.source_digest(source),'questions':[question]}); r.persist(updated,digest(r.raw))
+        r=review(); changed,_=r.confirm_response_exception(question); r.persist(changed,digest(r.raw))
+        answer=('Thank you.\n\\par\\noindent\\textbf{1. First}\\par\\nobreak\nFirst answer.\n'
+                '\\par\\noindent\\textbf{2. Second}\\par\\nobreak\nSecond answer.\n'
+                '\\par\\noindent\\textbf{3. Third}\\par\\nobreak\nThird answer.')
+        r=review(); changed,item=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],
+            'before':'Thank you.','after':answer,'questions':[question]}); r.persist(changed,digest(r.raw))
+        r=review(); changed,_=r.propose({'after':answer+' Additional clarification.'},item['id']); r.persist(changed,digest(r.raw))
+        r=review(); source=r.read('reply.tex'); start=source.index('Neighboring response remains.'); end=source.index('\n',start)+1
+        updated,other=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,
+            'source_revision':r.source_digest(source),'questions':[neighbor]}); r.persist(updated,digest(r.raw))
+        r=review(); changed,_=r.confirm_response_exception(neighbor); r.persist(changed,digest(r.raw))
+        r=review(); changed,adjacent=r.propose({'file':'reply.tex','kind':'response','block_id':other['block_id'],
+            'before':'Neighboring response remains.','after':'Neighboring response updated.','questions':[neighbor]}); r.persist(changed,digest(r.raw))
+        r=review(); version=r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',self.root/'reply.tex',item['id'],version,'missing-git',
+                           str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for value in ('First','Second','Third'): self.assertIn(value,text)
+        self.assertEqual(text.count('[a]'),1)
+        self.assertIn('/ v2',text)
+        self.assertEqual(text.count('[b]'),1)
+        self.assertIn('Neighboring response updated.',text)
+        self.assertEqual(set(result['shown_ids']),{item['id'],adjacent['id']})
+        listed='Thank you.\n\\begin{enumerate}\n\\item First answer.\n\\item Second answer.\n\\item Third answer.\n\\end{enumerate}'
+        r=review(); changed,_=r.propose({'after':listed},item['id']); r.persist(changed,digest(r.raw))
+        r=review(); version=r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            listed_result=preview(self.root,'.codex-review/state.json',self.root/'reply.tex',item['id'],version,'missing-git',
+                                  str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        listed_text='\n'.join(page.extract_text() for page in PdfReader(listed_result['pdf']).pages)
+        for value in ('First answer.','Second answer.','Third answer.','Neighboring response updated.'):
+            self.assertIn(value,listed_text)
+        self.assertEqual(set(listed_result['shown_ids']),{item['id'],adjacent['id']})
+
     def test_quoted_include_candidate_is_rendered_and_navigable(self):
         from unittest.mock import patch
         from document_roles import scan, save

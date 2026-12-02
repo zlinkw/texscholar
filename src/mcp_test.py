@@ -15,6 +15,88 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_prepare_complete_response_requires_confirmed_role_and_question(self):
+        (self.root/'review.txt').write_text('Explain the fictional result.\n',encoding='utf-8')
+        question={'id':'R4-Q3','file':'review.txt','quote':'Explain the fictional result.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        reply=self.root/'reply.tex'; source=reply.read_text(encoding='utf-8').replace('Thank you.\n','Thank you.\n\nFirst answer.\n')
+        reply.write_text(source,encoding='utf-8',newline='')
+        r=review(); start=source.index('Thank you.'); end=source.index('First answer.')+len('First answer.\n')
+        spec={'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source),'questions':[question]}
+        with self.assertRaises(Conflict): r.prepare_block(spec)
+        server=self.server(); base={'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':digest(r.raw)}
+        preview=server.call('prepare_block',{**base,'spec':spec,'apply':False})
+        saved=server.call('prepare_block',{**base,'spec':{**spec,'block_id':preview['block_id']}})
+        r=review(); self.assertEqual(r.state['blocks'][saved['block_id']]['questions'],[question])
+        main=r.read('main.tex'); a=main.index('Unchanged context before.'); b=main.index('Unchanged context after.')
+        with self.assertRaises(Conflict):
+            r.prepare_block({'file':'main.tex','kind':'paragraph','start':a,'end':b,'source_revision':r.source_digest(main),'questions':[question]},
+                            scan_roles(self.root))
+        current=r.read('reply.tex'); marked=r.block_row(current,'reply.tex',saved['block_id'])
+        with self.assertRaisesRegex(Conflict,'正文已变化'):
+            r.prepare_block({**spec,'source_revision':'0'*64},scan_roles(self.root))
+        with self.assertRaises(Conflict):
+            r.prepare_block({'file':'reply.tex','kind':'paragraph','start':marked['marker_start'],
+                'end':marked['marker_end'],'source_revision':r.source_digest(current),'questions':[question]},scan_roles(self.root))
+
+    def test_complete_response_stays_one_linked_review_item(self):
+        (self.root / 'review.txt').write_text('Explain the fictional result.\n', encoding='utf-8')
+        question = {'id':'R4-Q3', 'file':'review.txt', 'quote':'Explain the fictional result.'}
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); source = r.read('reply.tex'); start = source.index('Thank you.'); end = source.index('\n', start) + 1
+        updated, block = r.prepare_block({'file':'reply.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                           'source_revision':r.source_digest(source), 'questions':[question]})
+        r.persist(updated, digest(r.raw))
+        r=review(); changed,_=r.confirm_response_exception(question); r.persist(changed,digest(r.raw))
+        candidate = 'Thank you.\n\\par\\noindent\\textbf{1. First}\\par\\nobreak\nFirst answer.\n\\par\\noindent\\textbf{2. Second}\\par\\nobreak\nSecond answer.\n\\par\\noindent\\textbf{3. Third}\\par\\nobreak\nThird answer.'
+        r=review(); r.state['next'][1]=215; r.persist({},digest(r.raw))
+        r=review(); server=self.server(); args={'project':str(self.root),'state':'.codex-review/state.json'}
+        item=server.call('propose_options',{**args,'expected_sha256':digest(r.raw),'spec':{
+            'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Thank you.',
+            'questions':[question],'options':[{'label':'A','after':candidate,'reason':'fixture'}],
+            'fewer_options_reason':'fixture'}})
+        self.assertEqual(item['id'],'hg')
+        r=review(); version=r.state['edits']['hg']['versions'][-1]
+        self.assertEqual(r.state['edits']['hg']['scope_policy'],'single-unit')
+        revised=server.call('rework_options',{**args,'id':'hg','version':version,'expected_sha256':digest(r.raw),
+            'spec':{'options':[{'label':'A','after':candidate+' More detail.','reason':'fixture'}],
+                    'fewer_options_reason':'fixture'}})
+        self.assertEqual(revised['id'],'hg'); self.assertNotEqual(review().state['edits']['hg']['versions'][-1],version)
+        with self.assertRaises(Conflict):
+            review().propose_options({'options':[{'label':'A','after':candidate,'reason':'fixture'}], 'fewer_options_reason':'fixture'},'hg',version)
+        with self.assertRaises(Conflict):
+            review().propose({'after':candidate+'\\end{document}'},'hg')
+        r=review(); current=r.state['edits']['hg']['versions'][-1]
+        changed,note=r.feedback({'id':'hg','version':current,'side':'original','start':0,'end':0,
+                                 'quote':'','text':'Keep the evidence boundary.'}); r.persist(changed,digest(r.raw))
+        r=review(); before=r.state['edits']['hg']; current=before['versions'][-1]
+        argv=[sys.executable,'-B','-X','utf8',str(Path(__file__).with_name('source_review.py')),
+              '--project',str(self.root),'--state','.codex-review/state.json','--git','missing-git',
+              '--apply','--expect',digest(r.raw),'edit-option','--id','hg','--version',current,'--option','A']
+        proc=subprocess.run(argv,input=json.dumps({'after':candidate+' Manual revision.'},ensure_ascii=False),
+                            text=True,encoding='utf-8',capture_output=True,cwd=self.root)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        updated=review().state['edits']['hg']
+        self.assertEqual(updated['questions'],[question]); self.assertEqual(updated['deps'],before['deps'])
+        self.assertEqual(updated['requests'],before['requests']); self.assertEqual(updated['status'],'rework')
+        r=review(); card=r.inspect('hg'); version=card['version']
+        changed,saved=r.save_block_source('hg',version,{'block_id':block['block_id'],
+            'source_revision':card['block']['source_revision'],'text':'Thank you.\n\nAuthor paragraph.\n'})
+        r.persist(changed,digest(r.raw)); self.assertTrue(saved['changed']); self.assertFalse(saved['accepted'])
+        self.assertEqual(review().state['edits']['hg']['versions'][-1],version)
+        self.assertEqual(review().state['edits']['hg']['status'],'rework')
+        from review_blocks import index
+        source=self.root/'reply.tex'; text=source.read_bytes().decode('utf-8'); row=index(text)[block['block_id']]
+        source.write_bytes((text[:row['marker_start']]+text[row['start']:row['end']]+text[row['marker_end']:]).encode('utf-8'))
+        r=review(); text=r.read('reply.tex'); start=text.index('Thank you.'); end=text.index('\n',text.index('Author paragraph.'))+1
+        spec={'file':'reply.tex','block_id':block['block_id'],'source_revision':r.source_digest(text),
+              'restore':True,'start':start,'end':end}
+        changed,restored=r.reassociate_block(spec); self.assertTrue(restored['restored']); r.persist(changed,digest(r.raw))
+        self.assertEqual(review().state['edits']['hg']['block_id'],block['block_id'])
+        self.assertEqual(review().state['edits']['hg']['versions'][-1],version)
+
     def test_owned_multiline_mcp_args_update_preserves_comments_and_other_settings(self):
         home=self.root/'codex-home'; home.mkdir(); path=home/'config.toml'
         original=('# TeXScholar managed MCP connection\n[mcp_servers.texscholar]\ncommand = "old-python" # command note\n'

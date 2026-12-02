@@ -232,6 +232,15 @@ def validate_review_unit(text):
         raise Conflict('修订范围过大：请按相邻修改位置分组，最多一个自然段；公式、图注、表注或其他独立格式必须单独编号，不能与前后正文打包。原文和已发编号未改变。')
 
 
+def validate_response_content(text):
+    """Keep a complete response structurally inside its existing source boundary."""
+    from review_blocks import safe_boundaries
+    try:
+        safe_boundaries(text)
+    except ValueError as error:
+        raise Conflict('回复内容的 LaTeX 结构不完整：' + str(error)) from error
+
+
 def split_state(text):
     starts = list(re.finditer(r"(?m)^" + re.escape(BEGIN) + r"(?=\r?$)", text))
     ends = list(re.finditer(r"(?m)^" + re.escape(END) + r"(?=\r?$)", text))
@@ -733,7 +742,7 @@ class Review:
         edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'source': self.source_digest(text),
                           'start': a, 'end': b, 'context': context}
 
-    def prepare_block(self, spec):
+    def prepare_block(self, spec, roles=None):
         self.assert_ready()
         if not self.sidecar:
             raise Conflict('固定块需先显式迁移到外置状态。')
@@ -747,7 +756,16 @@ class Review:
         if type(spec.get('start')) is not int or type(spec.get('end')) is not int:
             raise Conflict('审核块边界必须是整数。')
         if spec['kind'] not in ('slot', 'question'):
-            validate_review_unit(text[spec['start']:spec['end']])
+            try:
+                validate_review_unit(text[spec['start']:spec['end']])
+            except Conflict:
+                roles = roles() if callable(roles) else roles
+                entry = next((item for item in (roles or {}).get('files', []) if item['file'] == rel), None)
+                if (spec['kind'] != 'paragraph' or not roles or roles.get('status') != 'confirmed'
+                        or not entry or 'response' not in entry['roles'] or 'template' in entry['roles']
+                        or not self.question_links(spec.get('questions', []))):
+                    raise
+                validate_response_content(text[spec['start']:spec['end']])
         try:
             updated, row = prepare(text, spec['start'], spec['end'], spec['kind'], spec.get('block_id'))
         except ValueError as error:
@@ -794,7 +812,8 @@ class Review:
         if '% TS-BLOCK-' in replacement or replacement and not replacement.endswith('\n'):
             raise Conflict('原文不能包含审核标记，且必须保留标记前的换行。')
         if row['kind'] not in ('slot', 'question'):
-            validate_review_unit(replacement)
+            validator = validate_response_content if edit['kind'] == 'response' and edit.get('questions') else validate_review_unit
+            validator(replacement)
         protect_excerpt_slots(text, row['start'], row['end'], replacement)
         if text[row['start']:row['end']] == replacement:
             return {}, {'id': id_, 'block_id': block_id, 'changed': False}
@@ -827,7 +846,9 @@ class Review:
             if type(start) is not int or type(end) is not int:
                 raise Conflict('恢复标记需要明确的完整行边界。')
             if block['kind'] not in ('slot', 'question'):
-                validate_review_unit(texts[rel][start:end])
+                related = [edit for edit in self.state['edits'].values() if edit.get('block_id') == block_id and edit['status'] in PENDING]
+                response = related and all(edit['kind'] == 'response' and edit.get('questions') for edit in related)
+                (validate_response_content if response else validate_review_unit)(texts[rel][start:end])
             try:
                 updated[rel], row = prepare(texts[rel],start,end,block['kind'],block_id)
             except ValueError as error:
@@ -1598,15 +1619,27 @@ class Review:
         if rework and options and options == old.get('options') and manual_anchor is None and spec.get('fact_evidence', old.get('fact_evidence', [])) == old.get('fact_evidence', []):
             raise Conflict('No content change')
         if self.storage == 'files' and (not rework or edit.get('scope_policy') == 'single-unit'):
-            validate_review_unit(original)
+            kind = edit['kind'] if rework else spec['kind']
+            linked = questions if questions is not None else edit.get('questions', []) if rework else []
+            response_scope = kind == 'response' and self.sidecar and bool(linked)
+            # A new item must start inside a separately prepared single unit;
+            # existing items retain their original fixed-block anchor.
+            registered_questions = self.state.get('blocks', {}).get(spec.get('block_id'), {}).get('questions', []) if not rework else []
+            if response_scope and registered_questions and any(q not in registered_questions for q in linked):
+                raise Conflict('回复候选的问题关联超出已登记的固定范围。')
+            if not response_scope or not rework and not registered_questions:
+                validate_review_unit(original)
+            elif response_scope:
+                validate_response_content(original)
+            validate_candidate = validate_response_content if response_scope else validate_review_unit
             if options:
                 for i, option in enumerate(options):
                     try:
-                        validate_review_unit(option['after'])
+                        validate_candidate(option['after'])
                     except Conflict as error:
                         raise FieldConflict(f'spec.options[{i}].after', str(error)) from error
             else:
-                validate_review_unit(after)
+                validate_candidate(after)
         # Refuse overlap with another unresolved edit, including insertion boundaries.
         for id_, other in edits.items():
             if id_ == rework or other["file"] != rel or other["status"] not in PENDING:
@@ -2938,7 +2971,11 @@ def dispatch(r, args):
             spec = json.loads(sys.stdin.read())
             if args.apply and not spec.get('block_id'):
                 raise Conflict('Apply requires the block ID from the preview')
-            updated, result = r.prepare_block(spec)
+            roles = None
+            if args.profile_storage:
+                from document_roles import scan
+                roles = lambda: scan(r.repo, args.profile_storage)
+            updated, result = r.prepare_block(spec, roles)
         elif args.command == 'reassociate-block':
             updated, result = r.reassociate_block(json.loads(sys.stdin.read()))
         elif args.command == 'save-block-source':

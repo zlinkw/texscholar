@@ -2,6 +2,16 @@
 
 现任总控local/01a235d3-eeed-7be3-8285-aa5046b9d1e8；原执行者local/01a2332f-0d6d-7823-8659-241b256c7e84继续独占执行租约，AT-R1返修计数1，AT6已获用户批准并入本次交付。
 
+AT6：用户明确允许将尚未完成的界面/画布人工复验留待其自行检查，不再启动或重跑宿主；已做部分与未确认分开报告。ui1真实界面人工编辑虚构hg并保存为v2，审核PDF编译0且画布实看三标题、相邻回复，但PDF版本标签误显v1；修正后ui2界面显示v2且PDF编译0，按用户要求停止画布复验。ui2 host/observer 0、outer 1，Default前后15991058、中12060640，来源未知；宿主不在Default、私有桌面已关闭无残留，原始日志截图保留。最终版PDF标签、段距及相邻边界的实际画布待用户手查；接口和TeX编译结果不代称画布通过。
+
+AT6-check10/11各三项真实exit 0；check11含实际MCP新增和原ID返修、手工候选CLI、旧single-unit身份及陈旧版本保护、确认角色与固定块边界。真实TeX编译覆盖三标题和enumerate编号列表及相邻待审项，检查PDF内容及版本标注。完整argv、cwd、环境、业务child FakeHost及AT6专属根/私有端点证明、stdout/stderr/退出码保留对应目录。用户真实hg及论文未访问；无标记且无明确授权边界的相邻回复不自动识别，仍需明确范围。原check1失败及check4排版问题保留。
+
+AT6-check12三项真实exit 0，另核多段回复原文块手工保存后仍待审、版本不变且未自动接收。最终画布复验按用户指示延期，活动Codex MCP加载版本未核；不能将仓库隔离服务结果当作活动连接已更新。
+
+AT6-check13增加缺失标记恢复验证时，夹具以LF长度计算CRLF结束位置导致真实exit 1；保留原日志。check14按实际换行边界定位，三项真实exit 0，核多段回复保存后按原块ID恢复标记并保留候选版本。
+
+R1功能批9b63f39822672105db8e81794c2e9c0a6a238675普通提交、push及fetch核HEAD==origin/master；plan/index含AT6与待审AT7支持差异留AT6批。AT6正在实施：AT6-check1因夹具未先登记问题导致确认例外失败，真实exit 1保留；check2修正夹具exit 0，check3两项多段回复/已确认角色与问题的入口检查exit 0。check4真实审核PDF编译exit 0但实际渲染将标题和正文拆成多个对照块，视觉要求未通过；修正为完整回复一组后check5编译exit 0，渲染图实看三个标题独占行、回答紧随其后。上述为局部检查，尚未完成相邻审核项、实际私有UI及全部规定验收，不得当成AT6完成。
+
 AT-R1-ui4：按用户要求重开独立私有宿主，实际完成跨文件缺失标记恢复、接收正文3、界面显示原回复需重新适配；隔离bare备份提交e7e7c7df76d0de47d9942410e01333e3055e98f2并精简3。host/observer均exit 0，宿主不在Default，无残留且私有桌面关闭；Default前/中HWND 12060640、后2493284，outer真实exit 1，原因未知，整轮安全验收未通过。截图逐图实看，完整记录在AT-R1-ui4；ui2/ui3的outer失败同样保留。继续AT6不冲突准备，R1未作为成功提交。
 
 新总控只读核ui4完整启动与输入链、专属桌面及结果并实看关键截图：CreateDesktopW与CreateProcessW的私有lpDesktop，专属CDP及私有pipe，无SwitchDesktop、SetForegroundWindow、系统SendInput或clipboard；Default采样无宿主窗口，after PID与私有GUI不同。HWND变化来源仍未知，outer 1原样保留；以实际桌面/输入隔离及退出无残留证据解除该代理指标造成的阻塞，不改变不触用户桌面要求。总控首次PNG尺寸脚本因误假设尺寸exit 1，按原始PNG核14张均2162×1355后exit 0。
