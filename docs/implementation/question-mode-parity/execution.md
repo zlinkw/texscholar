@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AS总控交付核签通过：`controller-as-release-meta.py`实际exit0，核当前源码bad3444、远端附注tag对象/目标/注释、正式API恰三附件digest与本地包及SHA256SUMS、实际manifest/extensions.json的0.9.87/source=vsix/pinned。证据`D:/latex-writing-checks/review-pdf-insertion-20261201/controller-as-release-meta.json`及同前缀原命令日志；复用实际唯一构建/同包安装exit0和版本/MCP两项/发行工具十三项结果，不重建、不重装、不包后冒烟。首次只读回读误写verify/verified.json而实际文件为verify/result.json，原Get-Content错误留聊天工具输出，改读后核签通过，不计产品故障。plan/index及本执行尾集中同步结案；执行返修1，全部租约归还，无在途，真实稿件/候选未触，未重载或重启，用户活动宿主/MCP加载未知。以下“待核签”保留为当时执行交包事实，不是现待办。
+
+AS发行安装（待总控独立核签）：0.9.87源码提交 `bad3444dd656ab40d55ea9b802108e2187e7ce9a` 已普通push/fetch核HEAD==origin/master且当时clean；唯一构建exit 0。`D:/GitRepo/texscholar/dist/v0.9.87/` 中VSIX SHA256 `21d26b6876bc66957a8e1149b89e92a98e1de7ceb73e4ae7b2a3c6c7d6fd2fab`、源码包 `dfe2b9634295fdd85122c975c66538fc92c30676607efe37ec580c98a84b89aa`、SHA256SUMS `6c958cdac0e933a196b7a3fe3df53b426f84af3fbc23e5c30d85db2d2bdc83de`。本地及远端附注tag对象 `a5a0c072420b8769a054fbed18be2682b2ede6d6` 指向该源码，注释含SOURCE-COMMIT及双包摘要；正式 [Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.87) 非草稿、非预发行，恰三附件API摘要与本地一致。同一VSIX无force安装exit 0，CLI、实际manifest与extensions.json登记确认 `local-research.latex-writing-tools` 0.9.87、source=vsix、pinned；Node DEP0169警告保留。实际argv、cwd、环境、输出及退出码在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS-delivery-*`。未重载重启，活动宿主与MCP加载未知；未做包后冒烟。本发行尾记录留总控集中结案。
+
 AS发行准备：AS1–AS6、AS-I7及R1已获总控最终审核通过，执行返修1。预核0.9.87本地产物目录及本地、远端标签均不存在，远端master为104183f26bc9b33e85b6b69174e2dd76c214709b；正式Release API按预期404、实际exit 1，原日志 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS-delivery-preflight`。复用已通过功能/UI及R1证据，本批按原授权发行并安装同一包，不重载重启。
 
 `AS-delivery-checks` 版本、MCP指南及运行资源与源码测试入口闭包核对通过，含writing-guide.md、collaboration-guide.md及document_roles.literal_includes；隔离MCP两项与发行工具十三项均实际exit 0。实际Python child各自证明FakeHost、AS专属根和非默认私有endpoint，stdio登记与CLI project限定夹具根；完整argv、cwd、环境、日志和真实退出码保留在该目录。
