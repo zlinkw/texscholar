@@ -177,6 +177,12 @@
         "icon": "$(close)"
       },
       {
+        "command": "localLatex.reviewListPrepare",
+        "title": "对所选审核项选择方案或填写共同要求",
+        "category": "LaTeX 审核",
+        "icon": "$(list-selection)"
+      },
+      {
         "command": "localLatex.reviewListAccept",
         "title": "接收所选推荐项",
         "category": "LaTeX 审核",
@@ -255,7 +261,7 @@
       },
       {
         "command": "localLatex.inlineAddRequests",
-        "title": "把全部批注加入 Codex 输入区（不发送）",
+        "title": "选择批注加入 Codex 输入区（不发送）",
         "category": "LaTeX 审核",
         "icon": "$(comment-discussion)"
       },
@@ -428,11 +434,13 @@
     ],
     "menus": {
       "view/title": [
+        {"command":"localLatex.reviewListPrepare", "when":"view == texscholar.reviewList", "group":"navigation@5"},
         {"command":"localLatex.reviewListAccept", "when":"view == texscholar.reviewList", "group":"navigation@10"},
         {"command":"localLatex.reviewListReject", "when":"view == texscholar.reviewList", "group":"navigation@20"},
         {"command":"localLatex.reviewListDelete", "when":"view == texscholar.reviewList", "group":"navigation@30"}
       ],
       "view/item/context": [
+        {"command":"localLatex.reviewListPrepare", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@5"},
         {"command":"localLatex.reviewListAccept", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@10"},
         {"command":"localLatex.reviewListReject", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@20"},
         {"command":"localLatex.reviewListDelete", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@30"}

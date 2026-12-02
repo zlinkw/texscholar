@@ -164,7 +164,8 @@ const noteKey = row => JSON.stringify([row.id, row.note.id, row.note.version]);
 function saveNoteSelection() {
     api.postMessage({type:'noteSelection', instance, repo:current.repo, owner:current.owner, session:currentSession, items:[...noteSelection.values()]});
 }
-const noteInScope = row => $('notesScope').value === 'all' || ($('notesScope').value === 'selected' ? batchSelection.has(row.id) : row.id === current.id);
+const noteInScope = row => (!$('notesPurpose').value || (row.note.purpose || 'revision') === $('notesPurpose').value) &&
+    ($('notesScope').value === 'all' || ($('notesScope').value === 'selected' ? batchSelection.has(row.id) : row.id === current.id));
 function renderFeedbackManager() {
     const root = $('notesRows'); root.replaceChildren();
     const rows = feedbackRows.filter(noteInScope);
@@ -175,7 +176,8 @@ function renderFeedbackManager() {
         const text = document.createElement('span');
         const state = {open:'待处理','addressed-pending-review':'待作者核对','closed-by-author-acceptance':'接收后关闭','closed-by-author-rejection':'拒绝后关闭'}[row.note.status] || row.note.status;
         const adaptation = row.id === current?.id && row.version === current.version ? ' · ' + adaptationState(row.note) : '';
-        text.textContent = ` ${row.id} · ${row.file} · ${row.note.version === row.version ? '当前内容' : '此前内容'}${adaptation} · ${row.note.option ? '方案 ' + row.note.option : '整项／原文'} · ${state}${row.note.held ? ' · 暂留' : ''}${check.disabled ? ' · 身份不完整，保留待核' : ''}${selected && JSON.stringify(selected) !== JSON.stringify(row) ? ' · 已变化，请清选后重新选择' : ''}\n选区：${row.note.display_context?.quote ?? row.note.quote}\n${row.note.text}`;
+        const purpose = {revision:'普通返修',skill:'完善通用 SKILL',personal:'完善我的习惯',paper_requirements:'完善本论文要求',paper_background:'论文背景',discussion:'仅提问或讨论'}[row.note.purpose || 'revision'] || row.note.purpose;
+        text.textContent = ` ${row.id} · ${row.file} · ${purpose} · ${row.note.version === row.version ? '当前内容' : '此前内容'}${adaptation} · ${row.note.option ? '方案 ' + row.note.option : '整项／原文'} · ${state}${row.note.held ? ' · 暂留' : ''}${check.disabled ? ' · 身份不完整，保留待核' : ''}${selected && JSON.stringify(selected) !== JSON.stringify(row) ? ' · 已变化，请清选后重新选择' : ''}\n选区：${row.note.display_context?.quote ?? row.note.quote}\n${row.note.text}`;
         text.style.whiteSpace = 'pre-wrap'; label.append(check, text); const box = document.createElement('div'); box.className = 'note'; box.append(label); root.append(box);
     }
     $('notesCount').textContent = ` 已选 ${noteSelection.size} 条`;
@@ -394,6 +396,7 @@ function filterDirectory() {
         for (const label of (item.options || ['A','B','C'])) {const option = document.createElement('option'); option.value = label; option.textContent = label + (item.manual_options?.includes(label) ? '（已手改）' : ''); choice.appendChild(option);}
         choice.value = batchSelection.get(item.id)?.option || (item.id === current.id ? preview : item.option) || 'A';
         choice.setAttribute('aria-label', item.id + ' 接收方案');
+        choice.dataset.directoryItem = item.id;
         check.addEventListener('change', () => {if (check.checked) batchSelection.set(item.id,{id:item.id,version:item.version,option:choice.value}); else batchSelection.delete(item.id); check.disabled=!check.checked && (item.postponed || item.source_match===false); saveBatchSelection(); selectedCount();});
         choice.addEventListener('change', () => {if (check.checked && batchSelection.get(item.id)?.version === item.version) {batchSelection.set(item.id,{id:item.id,version:item.version,option:choice.value}); saveBatchSelection(); selectedCount();}});
         row.append(check, choice, node); $('directoryResults').appendChild(row);
@@ -406,6 +409,10 @@ function filterDirectory() {
 }
 function selectedCount() {
     const stale = staleBatchSelections(batchSelection, directoryItems);
+    for (const choice of $('directoryResults').querySelectorAll('select[data-directory-item]')) {
+        const selected = batchSelection.get(choice.dataset.directoryItem);
+        if (selected) choice.value = selected.option;
+    }
     for (const card of $('questionModeCards').querySelectorAll('article[data-question-target]')) {
         const chosen=batchSelection.get(card.dataset.questionTarget), check=card.querySelector('input[data-question-item]');
         if (check) {check.checked=!!chosen; check.disabled=!chosen && check.dataset.unavailable==='true'; if (chosen?.version===card.dataset.questionVersion) check.nextElementSibling.value=chosen.option;}
@@ -1205,6 +1212,7 @@ $('questionModeChoice').addEventListener('change', () => {selectedQuestion=$('qu
 $('questionViewStyle').addEventListener('change', () => {renderQuestionMode();send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);});
 $('questionType').addEventListener('change', renderQuestionMode);
 $('notesScope').addEventListener('change', renderFeedbackManager);
+$('notesPurpose').addEventListener('change', renderFeedbackManager);
 for (const id of ['notePurpose','batchPurpose','batchNoteScope']) $(id).addEventListener('change', dirty);
 document.addEventListener('click', event => {
     const button = event.target.closest('button[data-action]');
@@ -1488,6 +1496,12 @@ window.addEventListener('message', ({data: message}) => {
         for (const item of stashes) {const option = document.createElement('option'); option.value=item.id; option.textContent='批次 ' + item.session.slice(0,8) + ' · 版本 ' + item.version + (item.exact ? '' : ' · 基准已变化'); $('stashChoice').appendChild(option);}
         if (stashes.some(item => item.id === priorStash)) $('stashChoice').value = priorStash;
         $('stashedDrafts').hidden = !stashes.length; if (stashes.length) renderStash();
+        return;
+    }
+    if (message.type === 'selectedDirectory') {
+        batchSelection.clear(); for (const item of message.items) batchSelection.set(item.id,item);
+        saveBatchSelection(); filterDirectory();
+        if (!$('directoryDialog').open) $('directoryDialog').showModal();
         return;
     }
     if (message.type === 'content' || message.type === 'saved') {

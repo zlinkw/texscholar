@@ -188,6 +188,18 @@ test('list batch cannot accept postponed items until the author restores them', 
     assert(f.backendCalls.some(call=>call.args.includes('decide-batch')));
 });
 
+test('list selection opens the existing batch directory with exact unique items', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    await f.ui.open(f.ui.records.get('1').c); await f.receive({type:'ready',instance:'page'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.ui.reviewList.selection=[rows[0],rows[1],rows[0]];
+    await f.handlers.get('localLatex.reviewListPrepare')();
+    const packet=f.packets.findLast(p=>p.type==='selectedDirectory');
+    assert.deepEqual(packet.items.map(i=>i.id),['1','2']);
+    assert(!f.backendCalls.some(call=>call.args.includes('decide-batch') || call.args.includes('feedback-batch')));
+});
+
 test('question view deduplicates one review item selected under two questions', async () => {
     const f=hostFixture({questionStore:true,initialMode:'question',autoPDF:false});
     f.edit.questions=[{id:'Q1',file:'review.txt',quote:'First question'}, {id:'Q2',file:'review.txt',quote:'Second question'}];

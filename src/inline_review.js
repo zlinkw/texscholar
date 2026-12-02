@@ -946,6 +946,10 @@ function createInlineReview(vscode, context, execute = run) {
             cleanBuffers(c, edit.file);
         }
         checkScope(); workbench.assertBatchSafe();
+        if (action === 'prepare') {
+            await workbench.showSelection(items, session);
+            return;
+        }
         if (action === 'accept') return acceptBatch(items.map(item => ({...item, option:'A'})), session, checkScope);
         if (action === 'delete') {
             const choice = await vscode.window.showWarningMessage(`删除所选 ${items.length} 项：${items.map(item => item.id).join('、')}？`,
@@ -1291,7 +1295,15 @@ function createInlineReview(vscode, context, execute = run) {
             if (!picked) return;
             const record = records.get(picked.id);
             if (record) await workbench.show(record.c);
-            else vscode.window.showInformationMessage('该项已处理，本批状态保留其关联；成功成果可查 Git。');
+            else {
+                const edit = state.edits[picked.id], fact = edit.accepted_fact;
+                const option = fact?.option || edit.accepted_option;
+                const status = {accepted:'已接收',rejected:'已拒绝'}[edit.status] || edit.status;
+                const details = [picked.id, '状态：' + status, '文件：' + edit.file,
+                    ...(option ? ['接收方案：' + option] : []),
+                    '关联问题：' + question.id, '候选正文可能已精简；成功成果可查 Git。'];
+                await vscode.window.showInformationMessage(details.join(' · '), {modal:true});
+            }
         },
         changeProvider: () => vscode.commands.executeCommand('localLatex.inlineTranslationSource', workbench.active),
         reopen: c => reopenPreview(c),
@@ -1690,6 +1702,7 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.inlineAccept', accept);
     command('localLatex.inlineReject', reject);
     command('localLatex.reviewListAccept', (item, items) => selectedBatch('accept', item, items));
+    command('localLatex.reviewListPrepare', (item, items) => selectedBatch('prepare', item, items));
     command('localLatex.reviewListReject', (item, items) => selectedBatch('reject', item, items));
     command('localLatex.reviewListDelete', (item, items) => selectedBatch('delete', item, items));
     command('localLatex.inlineAnnotate', annotate);
