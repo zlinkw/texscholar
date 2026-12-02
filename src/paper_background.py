@@ -239,16 +239,19 @@ if __name__ == '__main__':
     from mcp_server import Server
     parser = argparse.ArgumentParser()
     parser.add_argument('--registrations', required=True)
-    parser.add_argument('--project', required=True)
+    parser.add_argument('--project')
     parser.add_argument('action', choices=['read', 'write', 'list', 'link', 'read-personal', 'write-personal'])
     args = parser.parse_args()
     try:
         server = Server(args.registrations)
         if args.action in ('read-personal','write-personal'):
-            server.project(args.project)
+            if args.project:
+                server.project(args.project)
             result = read_personal(server.registrations.parent) if args.action == 'read-personal' else write_personal(server.registrations.parent, **json.load(sys.stdin))
             print(json.dumps(result,ensure_ascii=False))
             sys.exit(0)
+        if not args.project:
+            raise ValueError('论文背景需要指定已登记的项目。')
         root, _ = server.project(args.project)
         from document_roles import scan
         state = scan(root, server.registrations.parent)['review_owner']

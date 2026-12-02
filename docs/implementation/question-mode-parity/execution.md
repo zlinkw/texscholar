@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AV-B4 实施：保留论文背景与个人要求原入口，改为可按内容／来源检索和按类别筛选的多行编辑页，同页核对类别、来源、范围及启用状态；关闭编辑页时保留尚未保存的文字草稿，个人要求直接使用当前配置档案，无需论文或项目登记。迁移保留 schema 1 和原整体追加／替换操作，并支持先选类别及条目、对每条明确追加或选择替换对象，保存前以可读文字预览保留、新增、替换。AV-B4-node3 最终受影响 17 项 exit 0，实际 CLI 在隔离库中导入旧 schema 所选个人及论文背景、逐条替换并仅导出所选项，核对身份、内容和范围；AV-B4-python1 三项背景／个人身份和版本回归 exit 0。各业务 Python child 使用 FakeHost、专属根、私有端点并留证明。
+
+AV-B4-ui1/7 在无文件夹的隔离宿主实际打开个人要求，保存两行及停用状态，回到列表实看；host/observer/outer 均 0。ui2 在虚构论文新增并回读多行方法、可核对来源和范围，按来源搜索后编辑／取消；host/observer 0，outer 因 Default 前景 HWND 变化为 1，原因未知，输入桌面仍为 Default、宿主不在 Default、私有桌面已关闭且无剩余窗口。ui3 测试宿主错误展开 VS Code API 而触发未授权 proposal，激活失败、outer 1，保留记录；ui4 测试选择器中 Enter 重新勾选而未确认，observer/outer 1，保留。ui5 修正后实看三选二及取消，ui6 最终可读迁移预览显示仅第一、三条，实际点击取消，host/observer/outer 均 0；文件对话框选择使用测试桩指定隔离 schema 1 文件，未模拟资料写入。截图、argv、环境、原错误与结果在 AV-B4-ui*；翻译实际关闭、测试侧标题／单段／批量阻断正向核验，未访问真实论文或实网 AI。
+
+AV-B3 功能批 96eda936b261542abd25fb1d60ba541d9f1e7958 普通提交，HTTP/1.1 进程级普通快进 push、fetch 均 exit 0，HEAD 与 origin/master 一致；日志见 AV-B3-git1。
+
 AV-B3 实施：章节向导读取实际标题、区分同名行号，可选择是否包含下级，并可与本项目临时材料清单合并；清单支持多文件选区、逐项移除与排序，CSV/JSON/log 以只读证据和 Unicode 码点范围交接。证据内容在读取时核对所选原文；章节选择保留 CRLF，与实际 read_context 源文本一致。AV-B3-node3 受影响 writing 测试、AV-B3-python2 五项 MCP 回归均真实 exit 0，覆盖多层重复章节、MD、CSV/JSON/log、中文和补充平面字符。各子进程 FakeHost、专属根与私有端点、命令及日志见对应目录。node1 因 Python 夹具配置及测试桩缺失真实 exit 1，修正后 node2/3 exit 0，保留原记录。
 
 AV-B3-ui1/2 实看真实界面中的多文件材料预览，ui2 的实际请求经隔离 read_context 逐字匹配；未发送。ui3 误点同名文件树使选择器取消，observer/outer 真实 exit 1；ui4 未设置专属自定义对话框，确认对话框未被 CDP 选择器找到，observer/outer 真实 exit 1。ui5 实看重复标题第 7 行、仅本级和确认预览，host/observer/outer 均 0。ui6/7/8 实看章节与 MD、CSV 材料合并流程，host/observer 均 0，但 outer 均因 Default 前景 HWND 前中后有变化而为 1，原因未知，不能改签为 outer 通过；各轮输入桌面为 Default、专属宿主不在 Default、桌面关闭无剩余窗口。ui7 组合预览截图 ui-021d25224ff945dd84720d69c3f488d9.png 已实看，选第 7 行且不含下级；以同一实际 UI 请求运行隔离 read_context，真实 exit 0，逐字核对 MD、CSV 与 CRLF 章节范围。专属 profile/workspace 的自动翻译 false 及标题/单段/批量测试阻断已核，未发送、未调用真实 MCP 或实网 AI。全部运行、截图及首败保留在 AV-B3-ui*。
