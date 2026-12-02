@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AT只读检查完成、计划待审核：基线`3ac6a0177e5012de845b181785ceee0543f59743`、源码0.9.87，fetch后HEAD==origin/master且clean；总控自行检查，Terra空闲，未改产品/仓库测试/版本。确认AT-I1不可接收的回复也无法拒绝、AT-I2块跨文件重新关联遗漏接受记录而阻断原回复返修。完整根因、两批计划及真实界面组合验收见plan顶部AT；未实施、发行安装。
+
+AT原证据`D:/latex-writing-checks/review-pdf-insertion-20261201/AT-audit1`：backend.py实际Server.call('reject_options')在正文待审、接受依据变化、问题失配三状态均拒绝且state/源码不变；Review链完成块main→section重新关联、正文3定位/接收，旧正文2仍为blocker。frontend.cjs运行客户端buttons确认拒绝禁用；check-result.cjs精确断言blockers=['2']；rework-after-move.py实际propose原a因2拒绝。四次真实exit1及完整日志/argv/cwd保留，均为红例；backend最终ready断言过宽，后续精确断言只针对错误blocker，正常需适配未列缺陷。Python业务child正向FakeHost、AT专属根/私有endpoint证明；未调用真实宿主。隔离Server源码0.9.87，不推断用户活动MCP版本，无本轮UI/编译/备份/网络AI验收。
+
+本轮只读搜索曾因猜测不存在文件、Windows通配路径报错；vendor排除模式一次不充分，个别批量读取截断后按必要片段补读。首次三docs补丁因索引上下文多写“API”导致匹配失败，未写入，改用精确标题锚点重新应用。这些是工具操作失败，不作产品缺陷或验证通过。原失败/截图保留，不删除、清缓存或改真实稿件/全局配置/SKILL，未重载重启。三docs集中同步，仅为检查计划，不冒充实现。
+
 AS总控交付核签通过：`controller-as-release-meta.py`实际exit0，核当前源码bad3444、远端附注tag对象/目标/注释、正式API恰三附件digest与本地包及SHA256SUMS、实际manifest/extensions.json的0.9.87/source=vsix/pinned。证据`D:/latex-writing-checks/review-pdf-insertion-20261201/controller-as-release-meta.json`及同前缀原命令日志；复用实际唯一构建/同包安装exit0和版本/MCP两项/发行工具十三项结果，不重建、不重装、不包后冒烟。首次只读回读误写verify/verified.json而实际文件为verify/result.json，原Get-Content错误留聊天工具输出，改读后核签通过，不计产品故障。plan/index及本执行尾集中同步结案；执行返修1，全部租约归还，无在途，真实稿件/候选未触，未重载或重启，用户活动宿主/MCP加载未知。以下“待核签”保留为当时执行交包事实，不是现待办。
 
 AS发行安装（待总控独立核签）：0.9.87源码提交 `bad3444dd656ab40d55ea9b802108e2187e7ce9a` 已普通push/fetch核HEAD==origin/master且当时clean；唯一构建exit 0。`D:/GitRepo/texscholar/dist/v0.9.87/` 中VSIX SHA256 `21d26b6876bc66957a8e1149b89e92a98e1de7ceb73e4ae7b2a3c6c7d6fd2fab`、源码包 `dfe2b9634295fdd85122c975c66538fc92c30676607efe37ec580c98a84b89aa`、SHA256SUMS `6c958cdac0e933a196b7a3fe3df53b426f84af3fbc23e5c30d85db2d2bdc83de`。本地及远端附注tag对象 `a5a0c072420b8769a054fbed18be2682b2ede6d6` 指向该源码，注释含SOURCE-COMMIT及双包摘要；正式 [Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.87) 非草稿、非预发行，恰三附件API摘要与本地一致。同一VSIX无force安装exit 0，CLI、实际manifest与extensions.json登记确认 `local-research.latex-writing-tools` 0.9.87、source=vsix、pinned；Node DEP0169警告保留。实际argv、cwd、环境、输出及退出码在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS-delivery-*`。未重载重启，活动宿主与MCP加载未知；未做包后冒烟。本发行尾记录留总控集中结案。
