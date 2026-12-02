@@ -48,8 +48,7 @@ def section_span(text, heading, left='', right=''):
         start, selected_end = locate(text, heading, left, right)
     except Conflict as error:
         raise SectionSelectionConflict(heading, available) from error
-    match = re.fullmatch(r'\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*(?:\[[\s\S]*?\]\s*)?\{[\s\S]*\}', heading)
-    if not match or start not in {at for at, _ in headings}:
+    if start not in {at for at, _ in headings} or selected_end != heading_end(text, start):
         raise SectionSelectionConflict(heading, available)
     if heading_end(heading, 0) != len(heading):
         raise Conflict('section must contain exactly one complete heading command')

@@ -192,6 +192,7 @@ def validate_review_unit(text):
     """A new decision cannot combine separate paragraphs or prose and TeX displays."""
     lines = []
     for line in text.splitlines():
+        comment_only = False
         for pos, char in enumerate(line):
             if char != '%':
                 continue
@@ -200,9 +201,11 @@ def validate_review_unit(text):
                 slashes += 1
                 previous -= 1
             if slashes % 2 == 0:
+                comment_only = not line[:pos].strip()
                 line = line[:pos]
                 break
-        lines.append(line)
+        if not comment_only:
+            lines.append(line)
     visible = '\n'.join(lines).strip()
     if not visible:
         return
@@ -216,7 +219,7 @@ def validate_review_unit(text):
                 break
             if not stack:
                 whole_environment = token.end() == len(visible) and tokens[0][2] in {
-                    'equation', 'equation*', 'align', 'align*', 'aligned', 'gather', 'gather*', 'gathered',
+                    'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*', 'flalign', 'flalign*', 'aligned', 'gather', 'gather*', 'gathered',
                     'multline', 'multline*', 'displaymath', 'math', 'split', 'array',
                     'figure', 'figure*', 'table', 'table*', 'tabular', 'tabular*', 'tabularx',
                     'algorithm', 'algorithm*', 'tikzpicture', 'picture'}

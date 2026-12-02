@@ -13,6 +13,27 @@ ROOT = Path(os.environ['SOURCE_REVIEW_FIXTURES']); ROOT.mkdir(parents=True, exis
 
 
 class NativeReview(unittest.TestCase):
+    def test_comment_lines_and_complete_amsmath_displays_in_review(self):
+        from source_review import validate_review_unit
+        cases=[('paragraph','First sentence.\n% author comment\nSecond sentence.\n'),
+               ('display','\\begin{alignat}{2}\na&=b\n\\end{alignat}\n'),
+               ('display','\\begin{flalign}\na&=b&&\n\\end{flalign}\n')]
+        source=self.root/'main.tex'; prefix='\\documentclass{article}\n\\begin{document}\n'
+        source.write_text(prefix+'\n'.join(value for _,value in cases)+'\\end{document}\n',encoding='utf-8',newline='')
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review(); changed,result=getattr(r,method)(*args); r.persist(changed,digest(r.raw)); return result
+        for kind,value in cases:
+            r=review(); text=r.read('main.tex'); start=text.index(value); end=start+len(value)
+            block=apply('prepare_block',{'file':'main.tex','kind':kind,'start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+            id_=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block,'before':value.rstrip('\n'),'after':value.rstrip('\n').replace('sentence','statement').replace('a&=b','a&=c')})['id']
+            apply('propose',{'after':value.rstrip('\n').replace('sentence','wording').replace('a&=b','a&=d')},id_)
+            r=review(); edit=r.state['edits'][id_]; apply('save_block_source',id_,edit['versions'][-1],{'block_id':block,'source_revision':r.source_digest(r.read('main.tex')),'text':value})
+        self.assertIn('% author comment',review().read('main.tex'))
+        for invalid in ('First.\n\nSecond.','First.\n\\begin{alignat}{2}a&=b\\end{alignat}\nSecond.'):
+            with self.assertRaises(Conflict): validate_review_unit(invalid)
+
     def test_shared_response_tracks_successor_for_only_its_linked_question(self):
         self.install_sidecar(dict(self.review().state, schema=3))
         (self.root/'review.txt').write_text('Question one.\nQuestion two.\n', encoding='utf-8')

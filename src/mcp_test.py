@@ -1666,6 +1666,21 @@ class MCP(unittest.TestCase):
         self.assertNotIn('template.tex', categories['global'])
         self.assertIn('Template example', str(categories['reference']))
 
+    def test_section_selector_roundtrips_heading_with_comment_and_newline(self):
+        from ai_context import section_span, SectionSelectionConflict
+        from review_pdf import heading_end
+        for newline in ('\n', '\r\n'):
+            text = ('% \\section{Ignored}\n\\section% author note\n {Method}\nBody.\n'
+                    '\\subsection{Child}\nChild.\n\\section{Next}\nEnd.').replace('\n', newline)
+            start = text.index('\\section%')
+            heading = text[start:heading_end(text, start)]
+            a, b = section_span(text, heading)
+            self.assertEqual(a, start)
+            self.assertEqual(b, text.index('\\section{Next}'))
+            self.assertIn('Child.', text[a:b])
+            with self.assertRaises(SectionSelectionConflict):
+                section_span(text, r'\section{Ignored}')
+
     def test_interrupted_context_reports_actual_owner_without_guessing_or_recovery(self):
         review = self.review()
         review.state['transaction'] = {'commit': 'fixture-intent', 'files': [], 'owner': False}
