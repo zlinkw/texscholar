@@ -2,6 +2,10 @@
 
 AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。五批及必要界面验收完成后交总控复审，复审前不发行安装。
 
+AU-R1首轮复审返修1：私有快照按候选、固定审核块及回复例外中的已登记问题来源补齐文件，继续使用普通文件、项目边界和变更复核，未扩展投稿导出。总控原始controller-au-snapshot1真实exit 1保留；相同probe在AU-R1-snapshot1真实exit 0。AU-R1-regression2九项真实exit 0，覆盖候选和固定块关联TXT/MD、原文字节、恢复后实际问题阶段读取、批注版本及状态、无关私有文件排除、原归档和问题消费者。业务Python自身确认FakeHost、严格专属根和私有端点，argv/cwd/env/stdout/stderr及退出保留在对应目录。复用原真实UI，不改变入口。
+
+上述返修及验证期间实际运行角色意外变为gpt-6.2-sol/high；发现后停止业务操作并同线程原位校准，下一turn实核resolved和observed均为gpt-6.1-terra/high、match/continue。现由正确角色审阅现有补丁和结果后继续提交，未重跑适用结果。
+
 AU-B4功能批91aea5a2b15632d242ee7705c5fdbf1110d9fae1提交、push和fetch后与origin/master一致。AU-B5新增本窗口安装待激活提示、显式投稿文件清单、私有审核快照及恢复、精确删除资料和分类迁移冲突选择。旧Git审核对象导出新私有快照前须显式迁移；原有归档恢复入口保留。更新桩不下载或安装真实版本。node2受影响组79项exit 0；python2三项exit 0，核选定lua、不带私有PDF、候选/批注/版本恢复及不覆盖；mcp1三项exit 0，核资料项目身份和revision冲突。node1真实exit 1：缺TeX路径一项、两项旧断言与现行备份阻断文案不符，另发现恢复后下一次失败重复通知；补齐夹具、更新断言并修复重复通知后整组通过。ui1因选择器命中隐藏项observer/outer 1，保留首败。
 
 AU-B5-ui2真实隔离界面删除两类选定资料、导出并恢复私有快照、投稿清单排除PDF且加入lua、迁移背景至另一项目；恢复状态与原状态一致，数据库核保留条目及目标项目。ui3在本地更新和安装测试桩下显示已安装但当前窗口仍运行旧版及显式重装入口，并实测冲突替换预览取消后个人资料和revision不变；未真实下载、安装或重启。两轮host/observer/outer均0，Default前中后HWND一致，私有桌面关闭无残留；autoTranslate=false及翻译启动阻断正向核验。截图、命令、隔离环境、原失败和业务Python的FakeHost/私有端点证明保留于D:/latex-writing-checks/review-pdf-insertion-20261201/AU-B5-*；更新提示截图ui-a63674bc77e944b6b1d1baa7e9bb6d31，迁移取消截图ui-6457ebc3f3cd41f58015111f54697076已实看。

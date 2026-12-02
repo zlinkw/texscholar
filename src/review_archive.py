@@ -162,6 +162,17 @@ def backup_files(r, output, extras):
             p = Path(folder) / name
             if p.suffix.lower() in PAPER_EXTENSIONS:
                 names.add(p.relative_to(r.repo).as_posix())
+    questions = list(r.state.get('response_exceptions', []))
+    for section in ('edits', 'blocks'):
+        for entry in r.state.get(section, {}).values():
+            questions.extend(entry.get('questions', []))
+    for source in {q['file'] for q in questions}:
+        path = Path(source)
+        if path.suffix.lower() not in ('.tex', '.txt', '.md'):
+            raise Conflict('Unsupported reviewer-question source: ' + source)
+        # Archive the on-disk spelling so aliases of a collected TeX file don't create duplicate members.
+        file = plain_file(r.repo, path.as_posix()).resolve()
+        names.add(file.relative_to(r.repo).as_posix())
     for oid in referenced_objects(r):
         names.add('.codex-review/objects/' + oid + '.json')
     journal = '.codex-review/automatic-backup.json'
