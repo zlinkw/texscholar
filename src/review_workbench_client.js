@@ -249,7 +249,7 @@ function buttons() {
         if (coordinating && coordinatedWrites.has(button.dataset.action)) button.disabled = true;
     }
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
-    if (data?.response_readiness?.ready === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="reject"]')) b.disabled = true;
+    if (data?.response_readiness?.ready === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"]')) b.disabled = true;
     $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
     $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);

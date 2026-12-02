@@ -1040,9 +1040,9 @@ function createWorkbench(vscode, context, services) {
         try {
             if (message.type === 'connect') {await services.connect(); return post({type: 'result', message: ''});}
             if (message.type === 'copy') {await services.copy(); return post({type: 'result', message: '已复制三方案规则，不修改 SKILL。'});}
-            if (message.type === 'finish') {await services.finish(active); return post({type: 'result', message: '结束审核操作已返回，请核对备份结果。'});}
             if (client !== undefined && message.instance !== client || message.repo !== undefined && message.repo !== active.repo || message.owner !== undefined && message.owner !== active.owner || message.version !== active.version || message.id !== active.id) throw new Error('当前项已更新，旧操作已停止；请核对新版。');
             const c = {...active};
+            if (message.type === 'finish') {await services.finish(c); return post({type: 'result', message: '结束审核操作已返回，请核对备份结果。'});}
             if (message.type === 'prepareResponse' || message.type === 'confirmResponseException') {
                 if (dirty || noteDirty) throw new Error('请先保存候选和批注，草稿已保留。');
                 const session = services.session(c), row = questionTable(c).find(item => item.key === message.questionKey);

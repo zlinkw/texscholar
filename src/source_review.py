@@ -1895,7 +1895,7 @@ class Review:
                     raise Conflict('ID is missing or already decided')
                 if expected_versions is not None and expected_versions.get(id_) != edit['versions'][-1]:
                     raise Conflict('Displayed candidate is stale; reopen the latest version before deciding')
-                if edit['kind'] == 'response':
+                if edit['kind'] == 'response' and id_ in accept:
                     readiness = self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
                     if readiness['ready'] and edit.get('freshness') == 'needs-recheck':
                         readiness = {**readiness, 'ready': False, 'reason': '正文或依赖已变化，回复需要重新适配'}

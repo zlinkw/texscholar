@@ -15,6 +15,38 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_unready_replies_can_be_rejected_without_accepting_or_changing_sources(self):
+        (self.root/'review.txt').write_text('Explain this.\n', encoding='utf-8')
+        q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review(); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw)); return result
+        blocks={}
+        for file, before in [('main.tex','The model is strong and fast.'),('reply.tex','Thank you.')]:
+            r=review(); text=r.read(file); start=text.index(before); end=text.index('\n',start)+1
+            blocks[file]=apply('prepare_block',{'file':file,'kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        def propose(file,before,after,kind='manuscript'):
+            return apply('propose',{'file':file,'kind':kind,'block_id':blocks[file],'before':before,'after':after,'questions':[q]})['id']
+        def accept(id_):
+            r=review(); return apply('decide',[id_],[],{id_:r.state['edits'][id_]['versions'][-1]})
+        def reject(id_):
+            r=review(); self.assertFalse(r.inspect(id_)['response_readiness']['ready'])
+            sources={f:(self.root/f).read_bytes() for f in ('main.tex','reply.tex','review.txt')}
+            version=r.state['edits'][id_]['versions'][-1]
+            with self.assertRaises(Conflict): r.decide([id_],[],{id_:version})
+            result=self.server().call('reject_options',{'project':str(self.root),'state':'.codex-review/state.json','id':id_,'version':version,'expected_sha256':digest(r.raw)})
+            self.assertTrue(result['applied']); self.assertEqual(review().state['edits'][id_]['status'],'rejected')
+            self.assertEqual(sources,{f:(self.root/f).read_bytes() for f in sources})
+        first=propose('main.tex','The model is strong and fast.','First accepted.'); accept(first)
+        reply=propose('reply.tex','Thank you.','First reply.','response')
+        pending=propose('main.tex','First accepted.','Second accepted.'); reject(reply)
+        self.assertEqual(review().state['edits'][pending]['status'],'pending'); accept(pending)
+        reply=propose('reply.tex','Thank you.','Second reply.','response')
+        later=propose('main.tex','Second accepted.','Third accepted.'); accept(later); reject(reply)
+        reply=propose('reply.tex','Thank you.','Third reply.','response')
+        (self.root/'review.txt').write_text('Question changed.\n',encoding='utf-8'); reject(reply)
+
     def test_begin_review_clears_prior_batch_dependency_identity(self):
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         question={'id':'Q1','file':'review.txt','quote':'Explain this.'}

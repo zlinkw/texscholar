@@ -2,6 +2,19 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {createWorkbench, html, filterItems, staleBatchSelections} = require('./review_workbench');
 
+test('finish rejects a queued action from the previously displayed project', async () => {
+    let receive; const calls=[];
+    const a={repo:'/fixture-a',owner:'state',id:'1',version:'v1'}, b={...a,repo:'/fixture-b',version:'v2'};
+    const data=c=>({original:'Old',source_match:true,edit:{file:'main.tex',kind:'manuscript',versions:[c.version],requests:[],questions:[]},options:[]});
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage(){}}})}};
+    const services={read:async c=>data(c),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],questions:()=>[],finish:async c=>calls.push(c)};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);
+    view.setRecords(new Map([['1',{c:a,data:data(a)}]])); await view.show(a); await receive({type:'ready',instance:'page'});
+    view.setRecords(new Map([['1',{c:b,data:data(b)}]])); await view.show(b);
+    await receive({type:'finish',instance:'page',...a}); assert.deepEqual(calls,[]);
+    await receive({type:'finish',instance:'page',...b}); assert.deepEqual(calls,[b]);
+});
+
 test('same version readiness refresh reaches client without replacing drafts', async () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     let receive; const messages=[]; const c={repo:'/fixture',owner:'state',id:'a',version:'v1'};
@@ -16,12 +29,12 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const client={data:structuredClone(data),draft:{A:'unsaved'},keepReading:f=>f(),renderNotes(){},renderQuestions(){},renderFeedbackManager(){},
         waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
         options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
-        document:{querySelector:()=>({disabled:false}),querySelectorAll:selector=>selector==='button[data-write]'||selector==='button[data-action]'||selector==='[data-action="accept"],[data-action="saveAccept"],[data-action="reject"]'?[accept,reject]:[]}};
+        document:{querySelector:()=>({disabled:false}),querySelectorAll:selector=>selector==='button[data-write]'||selector==='button[data-action]'?[accept,reject]:selector==='[data-action="accept"],[data-action="saveAccept"]'?[accept]:[]}};
     const buttonStart=source.indexOf('function buttons()'),buttonEnd=source.indexOf('\nfunction style(',buttonStart);
     vm.runInNewContext(source.slice(buttonStart,buttonEnd),client);
     const start=source.indexOf("    if (message.type === 'notes')"),end=source.indexOf("    if (message.type === 'noteSaved'",start);
     const consume=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',client);
-    for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,!ready);assert.equal(reject.disabled,!ready);assert.equal(client.draft.A,'unsaved');}
+    for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,!ready);assert.equal(reject.disabled,false);assert.equal(client.draft.A,'unsaved');}
     records.get('a').data.edit.freshness='needs-recheck';records.get('a').data.edit.deps=['1'];view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));
     assert.match(elements.operationStatus.textContent,/依赖已变化，需复核.*1/);assert.equal(accept.disabled,false);assert.equal(client.draft.A,'unsaved');
     delete records.get('a').data.edit.freshness;view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));assert.doesNotMatch(elements.operationStatus.textContent,/需复核/);
@@ -1076,13 +1089,15 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     services.save = async () => {throw new Error('unchanged text must not create a version');};
     await send('saveAccept', {option: 'B', value: 'edit B'});
     assert.equal(events.at(-1).type, 'accept'); assert.equal(events.at(-1).c.option, 'B');
-    assert.equal(view.active.id, '2');
+    assert.equal(view.active.id, 'a');
+    assert(messages.some(m => m.type === 'unavailable' && /没有下一活跃项/.test(m.message)));
     assert(page.includes('data-action="noteHandoff"'));
     assert(page.includes('data-action="saveAccept"'));
     assert(page.includes('data-action="retryHandoff"'));
     assert(page.includes('id="comparisonChoice"'));
 
     // Lightweight view patches retain the draft payload; save-and-switch never accepts it.
+    await view.show(records.get('2').c);
     services.save = originalSave;
     await send('dirty', {dirty: true, noteDirty: true, state: {c: {...view.active}, drafts: {A: 'Saved before switch'},
         note: '先保留这个要求', scope: 'group', scrollTop: 10, composer: true}});

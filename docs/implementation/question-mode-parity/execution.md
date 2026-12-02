@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AT1补验：`AT1-node7` 首次校正夹具时误写提示文案匹配，真实exit 1；按实际“没有下一活跃项”修正后，`AT1-node8` 工作台整组68项真实exit 0。`AT1-check2` 真实exit 0，覆盖三种不可接收回复的明确拒绝及接收保护；`AT1-node2` 两项真实exit 0。日志、argv、cwd与隔离证明见对应目录。
+
+AT实施：总控批准十项、五个功能批次及组合验收；当前执行者 `local/01a2332f-0d6d-7823-8659-241b256c7e84`，独占产品、测试、隔离界面/PDF/备份、execution和批次Git租约。起点 `b313e92ed92a43466c74cbc6a3b79139238367b7`，plan/index为总控已批准支持差异，随AT1提交。最终审核返修0；审核通过前不发行安装。原AT红例不改签。
+
+AT1首次检查 `AT1-check1` 因测试名称误写exit 1；`AT1-check2` 实际MCP阻断回复拒绝及接收保护通过。`AT1-node3` 整组67/68通过、exit 1，基线副本 `AT1-node6` 同一a≠2断言失败，另有缺依赖失败；`AT1-node4/5` 亦为基线副本缺依赖失败。总控核明长用例中2在已接收a之前，原断言错误要求绕回，授权校正夹具并继续保留尾项和草稿恢复检查。两次误认补丁落盘不一致，经总控只读核原始rollout行4609/4612（call_2075d42ca9b7435a847d1b55033f6e4a）及4818/4821（call_5d22c36225464bd08080823aef955ed9）确认实际请求与文件一致；行4825/4827失败补丁未写入，未证实其他写入者。所有原日志保留。
+
 AT扩展检查按用户“继续查，查够10个”完成，原I1/I2加I3–I10共十项；五批新草案取代此前两批，仍待审核，无产品/仓库测试/版本修改。新增分别为注释行造成假段落、完整alignat/flalign单元被拒、带引号input图漏文件、受管理MCP多行args更新失败、初次导入重名编译工具、恢复ChkTeX配置后path/args错配、接口返回的带注释章节选择器仍被拒、旧项目finish消息被派到新项目备份入口。没有把最后一项说成已真实误提交；备份service为记录参数的本地桩，原后续作者确认仍存在。
 
 原证据`AT-audit2`：python-probes、setup-probes、section-probe、finish-probe、section-exact、unit-compile六个外层runner真实exit1，argv/cwd/完整stdout/stderr/JSON原结果保留。前三类输入调用实际源码函数，section两次及exact走Server.message；finish走实际createWorkbench.show/receive。unit-compile内真实pdflatex exit0，amsmath公式、注释自然段、带引号空格文件和带注释标题均有效，fls确认子文件实际包含；随后实际prepare_block拒绝注释段及两公式且state未变。setup整体停在重复工具assert，恢复错配已由同次实际restore输出确认，第二条assert未执行；首次section重试使用LF而源为CRLF存在混杂，独立section-exact直接使用接口回传的原始CRLF选择器仍拒绝，排除该混杂。所有实际Python业务child正向FakeHost、各自AT专属根及非默认私有endpoint；未接真实宿主/活动MCP、未发网络AI、未做真实UI/备份，不删除/清缓存或动全局配置/真实论文。三docs本批集中同步。
