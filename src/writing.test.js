@@ -206,6 +206,14 @@ test('response task instructs the actual accepted manuscript and update path', a
     assert.match(packet,/问题未指定或关联不明时先核对/);assert.match(packet,/"ids":\["a"\]/);
 });
 
+test('reference handoff preserves explicitly selected keys and source files', async () => {
+    const {chooseTask}=require('./mcp_setup'), folder={uri:{scheme:'file',fsPath:'/paper'}}, selection={isEmpty:false};
+    const editor={document:{uri:{scheme:'file',fsPath:'/paper/main.tex'},languageId:'latex',isDirty:false,getText:()=> 'one, two'},selection};
+    const choices=['discuss','references','citation'],vscode={RelativePattern:class {},workspace:{workspaceFolders:[folder],getWorkspaceFolder:()=>folder,textDocuments:[],findFiles:async()=>[{fsPath:'/paper/a.bib'},{fsPath:'/paper/b.bib'}]},commands:{getCommands:async()=>[]},window:{activeTextEditor:editor,showQuickPick:async (items,config)=>{if(config?.canPickMany)return items;if(items[0].edit===false)return items[0];const value=choices.shift();return items.find(item=>item.id===value || item.kind===value);},showInformationMessage:async()=> '确认加入'}};
+    const task=await chooseTask({globalState:{get:()=>undefined}},vscode,async()=>({status:'unconfirmed',files:[]}));
+    assert.deepEqual(task.readRequest.references,[{kind:'citation',key:'one',files:['a.bib','b.bib']},{kind:'citation',key:'two',files:['a.bib','b.bib']}]);
+});
+
 test('task chooses only selected materials and retains unselected items', async () => {
     const writing=require('./writing'), {chooseTask}=require('./mcp_setup'), handlers=new Map(), folder={uri:{scheme:'file',fsPath:'/paper'}};
     let editor;

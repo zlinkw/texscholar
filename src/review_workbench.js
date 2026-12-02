@@ -1038,13 +1038,20 @@ function createWorkbench(vscode, context, services) {
         }
         // These actions don't write review state or replace the active item.
         // They stay usable during a save, without releasing the writer guard.
-        if (['reopen', 'locate', 'source', 'sourcePDF', 'question', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start'].includes(message.type)) {
+        if (['reopen', 'locate', 'source', 'sourcePDF', 'question', 'evidence', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start'].includes(message.type)) {
             try {
                 if (!valid({...active, id: message.id, version: message.version})) throw new Error('当前项已更新，请核对新版。');
                 const c = {...active};
                 if (message.type === 'reopen') await services.reopen(c);
                 else if (message.type === 'locate') await services.locate(c, services.selection(c));
                 else if (message.type === 'source') await services.source(c);
+                else if (message.type === 'evidence') {
+                    const record=message.target ? lastRecords.get(message.target) : {c,data:loaded};
+                    if (!record || record.c.version!==(message.targetVersion || c.version) || !(message.target ? validHandoff(record.c) : valid(record.c))) throw new Error('审核项已变化，请重新核对。');
+                    const item=record.data.fact_evidence?.[message.index];
+                    if (!item || item.option!==message.option) throw new Error('方案证据已变化，请重新核对。');
+                    await services.evidence(record.c,item);
+                }
                 else if (message.type === 'sourcePDF') services.preview(c, services.selection(c), false, true, true);
                 else if (message.type === 'translate') autoTranslate(true);
                 else if (message.type === 'handoff') await services.handoff({repo:c.repo,owner:c.owner});

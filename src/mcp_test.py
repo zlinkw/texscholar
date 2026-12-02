@@ -2338,6 +2338,15 @@ class MCP(unittest.TestCase):
         self.assertEqual(empty['items'], [])
         self.assertNotIn('feedback_skill_protocol', empty)
 
+    def test_explicit_reference_usages_skip_comments_and_verbatim(self):
+        source='\\citep[see]{one, two}\n% \\cite{two}\n\\begin{verbatim}\n\\cite{two}\n\\end{verbatim}\n\\cref{fig:a,fig:b}\n'
+        (self.root/'uses.tex').write_text(source,encoding='utf-8')
+        server=self.server()
+        citations=server.call('find_reference_usages',{'project':str(self.root),'kind':'citation','key':'two','files':['uses.tex']})
+        self.assertEqual([(hit['file'],hit['line'],hit['command']) for hit in citations['matches']],[('uses.tex',1,r'\citep[see]{one, two}')])
+        labels=server.call('find_reference_usages',{'project':str(self.root),'kind':'label','key':'fig:b','files':['uses.tex']})
+        self.assertEqual(len(labels['matches']),1);self.assertEqual(labels['matches'][0]['command'],r'\cref{fig:a,fig:b}')
+
     def test_ordered_materials_and_reusable_duplicate_section_selectors(self):
         path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8')+'\n\\section{Repeat}\nFirst.\n\\section{Repeat}\nSecond.\n\\subsection{Child}\nChild text.\n',encoding='utf-8')
         (self.root/'one.csv').write_text('First evidence',encoding='utf-8')

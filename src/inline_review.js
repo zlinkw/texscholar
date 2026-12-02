@@ -1288,6 +1288,7 @@ function createInlineReview(vscode, context, execute = run) {
             editor.revealRange(at, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         },
         question: (c, question) => vscode.commands.executeCommand('localLatex.jumpQuestion', {repo: c.repo, question}),
+        evidence: (c, item) => require('./questions').jumpEvidence(vscode, c.repo, item),
         related: async (c, question) => {
             if (!question) throw new Error('当前问题关联不存在。');
             const state = await backend(c, ['status']);

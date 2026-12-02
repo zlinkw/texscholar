@@ -86,6 +86,7 @@ async function chooseTask(context, vscode, readRoles) {
     const materialEntries=require('./writing').projectMaterials(folder.uri.fsPath);
     const scopes = [
         ...(hasSelection ? [{label:'当前选区', id:'selection', description:editor.document.uri.fsPath}] : []),
+        ...(hasSelection && latex ? [{label:'选中引用键及指定定义来源', id:'references'}] : []),
         ...(materialEntries.length ? [{label:'本次任务材料清单', id:'materials', description:materialEntries.length+' 条'}] : []),
         {label:'选择文件中的章节', id:'section'},
         ...(latex ? [{label:'当前文件', id:'file', description:editor.document.uri.fsPath}] : []),
@@ -95,13 +96,27 @@ async function chooseTask(context, vscode, readRoles) {
     if (task.id === 'selection' && !hasSelection && !materialEntries.length) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
     const scope = response ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
     if (!scope && !response) return;
-    let readRequest = response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine;
+    let readRequest = response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine, chosenReferences;
     const selectMaterials = async () => {
         const picked = await vscode.window.showQuickPick(materialEntries.map((item,index)=>({label:`${index+1}. ${item.value.file}`,description:item.value.quote,item,picked:true})),
             {canPickMany:true,title:'选择本次使用的材料',placeHolder:'未选择的材料保留在清单中'});
         return picked?.length ? materialEntries.filter(item=>picked.some(choice=>choice.item===item)) : undefined;
     };
     if (scope?.id === 'selection') readRequest = require('./writing').selectedScope(editor, folder);
+    else if (scope?.id === 'references') {
+        if (editor.document.isDirty) throw new Error('当前文件有未保存的编辑，请先保存选中引用键。');
+        const kind=await vscode.window.showQuickPick([{label:'文献键',kind:'citation'},{label:'标签',kind:'label'},{label:'宏名称',kind:'macro'}],{title:'选择引用类型'});
+        if (!kind) return;
+        const keys=editor.document.getText(editor.selection).split(kind.kind==='citation' ? /,/ : /\n/).map(value=>value.trim()).filter(Boolean);
+        if (!keys.length || kind.kind!=='citation' && keys.length!==1) throw new Error('请选择明确的引用键或单个宏名称。');
+        const pattern=kind.kind==='citation' ? '**/*.bib' : '**/*.{tex,sty,cls}';
+        const files=await vscode.workspace.findFiles(new vscode.RelativePattern(folder,pattern),EXCLUDE);
+        const picked=await vscode.window.showQuickPick(files.map(uri=>({label:path.relative(folder.uri.fsPath,uri.fsPath).split(path.sep).join('/'),uri})),{canPickMany:true,title:'选择定义来源文件'});
+        if (!picked?.length) return;
+        if (vscode.workspace.textDocuments?.some(doc=>doc.isDirty && picked.some(item=>item.uri.fsPath===doc.uri.fsPath))) throw new Error('所选定义来源有未保存的编辑，请先保存。');
+        chosenReferences=keys.map(key=>({kind:kind.kind,key,files:picked.map(item=>item.label)}));
+        readRequest={project:folder.uri.fsPath,ids:[],references:chosenReferences};
+    }
     else if (scope?.id === 'materials') {chosenMaterials=await selectMaterials();if (!chosenMaterials) return;readRequest=require('./writing').materialRequest(folder.uri.fsPath,chosenMaterials);}
     else if (scope?.id === 'section') {
         const files=await vscode.workspace.findFiles(new vscode.RelativePattern(folder,'**/*.tex'),EXCLUDE);
@@ -169,7 +184,7 @@ async function chooseTask(context, vscode, readRoles) {
     }
     const destination = commands.includes('chatgpt.addFileToThread') ? (keepCurrentChat ? '当前聊天' : '新聊天') : '剪贴板（需要再次确认）';
     const selectedScope = readRequest?.scopes?.[0];
-    const range = chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
+    const range = chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
         : response ? '精确问题与阶段：\n' + response.preview : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
     const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),

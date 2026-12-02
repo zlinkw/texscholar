@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {activate, links, blockLinks, validateTarget, jump, notifyProblem} = require('./questions');
+const {activate, links, blockLinks, validateTarget, jump, jumpEvidence, notifyProblem} = require('./questions');
 test('structured question containers preserve precise associations without source metadata comments', () => {
     const id = '8b481c85-f8fa-46bb-88eb-c303a5e25a07';
     const q = {id:'R1-Q2', file:'review.tex', quote:'Actual reviewer wording.'};
@@ -26,9 +26,9 @@ test('hover reads the registered question container from sidecar state', async (
     const id = '8b481c85-f8fa-46bb-88eb-c303a5e25a07';
     const q = {id:'R1-Q2', file:'review.tex', quote:'Actual reviewer wording.'};
     fs.writeFileSync(path.join(root, '.codex-review', 'state.json'), JSON.stringify({schema:3,blocks:{[id]:{file:'reply.tex',kind:'question',questions:[q]}}}), 'utf8');
-    const text = `% TS-BLOCK-BEGIN id=${id} kind=question\nReviewer Comment.\n% TS-BLOCK-END id=${id}\n`;
+    const text = `% TS-BLOCK-BEGIN id=${id} kind=question\nReviewer Comment.\nOrdinary response second paragraph.\n% TS-BLOCK-END id=${id}\n`;
     const document = {uri:{fsPath:path.join(root,'reply.tex')},getText:()=>text,
-        lineAt:()=>({text:'Reviewer Comment.'}),offsetAt:()=>text.indexOf('Reviewer Comment.')};
+        lineAt:()=>({text:'Ordinary response second paragraph.'}),offsetAt:()=>text.indexOf('Ordinary response second paragraph.')};
     let provider;
     const vscode = {commands:{registerCommand:()=>({})},languages:{registerHoverProvider:(_, p)=>(provider=p,{})},
         workspace:{getWorkspaceFolder:()=>({uri:{fsPath:root}})},
@@ -38,6 +38,15 @@ test('hover reads the registered question container from sidecar state', async (
     const hover = await provider.provideHover(document, {line:1});
     assert(hover.value.value.includes(q.id)); assert(hover.value.value.includes(q.quote));
     assert(hover.value.value.includes('localLatex.jumpQuestion'));
+});
+test('evidence opens its exact Unicode selection and rejects changed source', async () => {
+    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'evidence-jump-')), file=path.join(root,'result.csv');
+    const text='😀,42\n', raw=Buffer.from(text);fs.writeFileSync(file,raw);
+    const item={file:'result.csv',start:2,end:4,quote:'42',source_revision:require('node:crypto').createHash('sha256').update(raw).digest('hex')};
+    const doc={getText:()=>fs.readFileSync(file,'utf8'),positionAt:n=>n,isDirty:false}, editor={revealRange(){}};
+    const vscode={Uri:{file:x=>x},Selection:class {constructor(start,end){this.start=start;this.end=end;}},TextEditorRevealType:{InCenterIfOutsideViewport:1},workspace:{openTextDocument:async()=>doc},window:{showTextDocument:async()=>editor}};
+    await jumpEvidence(vscode,root,item);assert.equal(editor.selection.start,3);assert.equal(editor.selection.end,5);
+    fs.writeFileSync(file,'😀,43\n');await assert.rejects(jumpEvidence(vscode,root,item),/来源已变化/);
 });
 test('AI-authored explicit question markers are recognized without guessing question numbering', async () => {
     const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'questions-'));

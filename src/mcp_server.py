@@ -81,6 +81,7 @@ TOOLS = [
     ('get_instructions', 'Read requested rule modules; pass known_rules from an earlier receipt to omit unchanged modules. Core is always required. Specific SKILL changes require author approval.', schema(RULES), True),
     ('read_context', 'FIRST: specify ids for revisions, scopes for exact source/cursor/section, or files for full files. No ids means no implicit pending items unless files are specified. Read author requirements and instructions through their dedicated tools. Pass known_feedback only when the full prose and notes are already in context.', schema(READ, ['project']), True),
     ('list_sections', 'List exact reusable section selectors for one explicitly chosen local TeX file, including duplicate headings and context.', schema({**BASE,'file':STRING}, ['project','file']), True),
+    ('find_reference_usages', 'Find literal citation or label uses in explicitly named TeX files; supports common cite and ref commands including multi-key arguments, excluding comments and verbatim.', schema({**BASE,'kind':{'type':'string','enum':['citation','label']},'key':STRING,'files':STRINGS}, ['project','kind','key','files']), True),
     ('read_feedback', 'Read feedback generations grouped by ID/version. Optional ids scope or exact notes identities retain their original option and selection.', schema({**BASE, 'ids': STRINGS, 'notes': FEEDBACK_SELECTION}, ['project', 'state']), True),
     ('list_review_questions', 'List registered reviewer questions and their actual review stages, including questions linked only to fixed blocks.', schema(BASE, ['project','state']), True),
     ('read_review_question', 'Read one exact registered question, linked manuscript and response facts, pending IDs and shared response relationships.', schema({**BASE,'question':QUESTION}, ['project','state','question']), True),
@@ -614,6 +615,9 @@ class Server:
         if name == 'submit_options':
             return self.submit(args)
         root, git = self.project(args['project'])
+        if name == 'find_reference_usages':
+            from reference_context import read_usages
+            return {**read_usages(root, args.get('kind'), args.get('key'), args.get('files')), 'plugin_version':VERSION}
         if name == 'list_sections':
             from ai_context import section_catalog
             from reference_context import source_path

@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AW-B4 实施：任务向导按作者选中文字、引用类型和显式来源交接定义；新增指定 TeX 文件中的文献键／标签使用位置查询，识别常用多键命令并排除注释和逐字环境。审核方案显示其事实证据入口，打开前核原文件、版本和精确选区；登记问题块的普通行可显示原始问题，共享回复保留多个真实关联。AW-B4-check2 受影响非性能 Node 组和两项 Python 回归 exit 0；check1 同组亦 exit 0。此前执行中的测试语法错误和 UI 夹具问题原样保留。
+
+AW-B4-ui2 从真实界面选择两个文献键和两个 Bib 文件并预览，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-83dc9df8ea7c4156a1bfdcc839eaa16b.png；AW-B4-mcp1 原样执行实际附件中的首次请求，返回 one 的两个不同来源和 two 的唯一来源，再经真实 stdio 核多键引用、标签及注释／逐字排除。AW-B4-ui4 从真实方案 B 打开 CSV 精确选中 42，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-9c16ed590a6e479aa900134680e2111a.png；真实回复普通行显示共享 Q3/Q1，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/aw-b4-ui4-hover3.png。第二段普通行由受影响测试覆盖，未将临时编辑截图冒称第二段成功。来源变化后的拒绝由同组测试覆盖。ui2、ui4 host／observer／outer 均 0，输入桌面未切换且私有桌面关闭；自动翻译 false 和标题／单段／批量启动阻断已核。ui1 选择器误点项目树未形成交接；ui3 首次夹具证据偏移因 CRLF 错误 exit 1，修正后准备成功，随后 observer 因切换页面未重新附着 exit 1；均保留。业务 Python 子进程的 FakeHost／AW 专属根／私有端点证明、命令和结果在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B4-*。
+
+AW-B3 功能批 28cbfd9ebb6fef1cd336c604550d9fb71720e641 普通 push、fetch 均 exit 0，HEAD 与 origin/master 一致。
+
 AW-B3 实施：指定 TeX 文件的章节目录返回可直接用于 read_context 的选择器；按清单选择本次材料，未选项保留；BibTeX、sty、cls 可选范围作为只读证据。材料顺序以结构化索引传入并按原顺序返回原文，既有 scopes／evidence_scopes 调用仍可用。AW-B3-check4 受影响 Node 16 项和 Python 3 项 exit 0；check1–3 的真实失败分别为测试桩选择、测试项目发现及配置桩错误，已修正并保留。
 
 AW-B3-ui1 实看五选二和剩余三条重新选择，截图 ui-acde2f76eace4ee98295698194c848a4.png、ui-96fec3b90c46469bb33a2773e5b2434f.png；实际附件输入 AW-B3-mcp3 的真实 stdio，逐字核 BibTeX、sty、cls 和证据／正文／证据顺序，章节目录中重复标题的第二项选择器原样回传并只读取本级。ui1 host／observer 0，outer 因结束时 Default 前景 HWND 变化 exit 1，原因未知；输入桌面未切换、宿主不在 Default、桌面关闭且无剩余窗口。AW-B3-ui7 实看同一混合顺序的复制预览，点击复制后由测试侧剪贴板替身记录，AW-B3-mcp5 以实际复制请求读取同序原文；host／observer／outer 均 0。ui5 单证据复制及 AW-B3-mcp4 亦 exit 0。两界面均实核自动翻译 false 和三类翻译启动阻断，未使用用户剪贴板。ui2 缺测试依赖未激活、ui3 测试代理触发受限 API、ui4 复制按钮等待过久、ui6 章节菜单选择器写错，真实失败保留；mcp1／2 分别是测试断言误取字段及将上下文误作精确选区，业务子进程均 exit 0，外层 exit 1，修正后 mcp3 通过。证据、截图、命令、实际退出与各业务 Python 自身 FakeHost／AW 专属根／非默认端点证明位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B3-*。

@@ -168,6 +168,32 @@ def read_references(root, requests):
     return results
 
 
+def read_usages(root, kind, key, files):
+    if kind not in {'citation', 'label'} or not isinstance(key, str) or not key.strip() or not isinstance(files, list) or not files or any(not isinstance(f, str) for f in files):
+        raise FieldConflict('usage', 'Specify one citation or label key and explicit TeX source files')
+    supported = {'citation': {r'\cite', r'\citep', r'\citet', r'\citealp', r'\citeauthor', r'\citeyear', r'\parencite', r'\textcite', r'\autocite'},
+                 'label': {r'\ref', r'\eqref', r'\autoref', r'\pageref', r'\cref', r'\Cref'}}
+    originals, result = {}, []
+    for file in dict.fromkeys(files):
+        path = source_path(root, file, {'.tex'})
+        raw = path.read_bytes(); originals[file] = (path, raw)
+        text = body(raw.decode('utf-8-sig'))
+        for token, start, end in commands(text):
+            if token not in supported[kind]: continue
+            at = skip_space(text, end)
+            while at < len(text) and text[at] == '[':
+                at = skip_space(text, group_end(text, at, '[', ']'))
+            if at >= len(text) or text[at] != '{': continue
+            stop = group_end(text, at)
+            if key not in [part.strip() for part in text[at+1:stop-1].split(',')]: continue
+            a, b = paragraph_context(text, start, stop)
+            result.append({'file':file, 'line':text.count('\n', 0, start)+1, 'start':start, 'end':stop,
+                           'command':text[start:stop], 'context':text[a:b]})
+    if any(path.read_bytes() != raw for path, raw in originals.values()):
+        raise Conflict('Usage source changed during reading; reread the explicit files')
+    return {'kind':kind, 'key':key, 'matches':result, 'scope':'Literal supported commands only; no TeX expansion.'}
+
+
 if __name__ == '__main__':
     import argparse
     import json

@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const crypto = require('node:crypto');
 function notifyProblem(vscode, reason) {
     return vscode.window.showWarningMessage('原始审稿问题关联有问题：' + reason, '一键复制给 AI', '查看规则').then(async choice => {
         const guide = path.join(__dirname, 'question-linking-guide.md');
@@ -36,6 +37,24 @@ async function jump(vscode, repo, question) {
     const [start] = hits;
     editor.selection = new vscode.Selection(doc.positionAt(start), doc.positionAt(start + question.quote.length));
     editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+async function jumpEvidence(vscode, repo, item) {
+    const relative=item.file;
+    if (typeof relative!=='string' || !relative || path.posix.isAbsolute(relative) || /[\\:\0\r\n]/.test(relative) || relative.split('/').some(part=>!part || part==='.' || part==='..' || ['.git','.codex-review','.latex-build','node_modules','clean_dir'].includes(part.toLowerCase())) || !/\.(?:tex|bib|sty|cls|md|txt|csv|json|log)$/i.test(relative)) throw new Error('证据文件路径无效。');
+    const root=await fs.realpath(repo), target=path.join(root,...relative.split('/'));
+    let current=root;
+    for (const part of relative.split('/')) {current=path.join(current,part);const info=await fs.lstat(current);if(info.isSymbolicLink()) throw new Error('证据来源不能经过链接。');}
+    const real=await fs.realpath(target), sub=path.relative(root,real);
+    if (path.isAbsolute(sub) || sub==='..' || sub.startsWith('..'+path.sep)) throw new Error('证据来源不在当前项目内。');
+    const raw=await fs.readFile(target), revision=crypto.createHash('sha256').update(raw).digest('hex');
+    if (revision!==item.source_revision) throw new Error('证据来源已变化，请重新核对，未猜测位置。');
+    const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+    if (doc.isDirty) throw new Error('证据文件有未保存编辑，请先保存并重新核对。');
+    const text=doc.getText(), points=Array.from(text), start=points.slice(0,item.start).join('').length, end=points.slice(0,item.end).join('').length;
+    if (!Number.isInteger(item.start) || !Number.isInteger(item.end) || item.start<0 || item.end<=item.start || text.slice(start,end)!==item.quote || !(await fs.readFile(target)).equals(raw)) throw new Error('证据选区已变化，请重新核对，未猜测位置。');
+    const version=doc.version, editor=await vscode.window.showTextDocument(doc,{preview:false});
+    if (doc.isDirty || doc.version!==version || !(await fs.readFile(target)).equals(raw)) throw new Error('证据来源已变化，请重新核对，未猜测位置。');
+    editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(end));editor.revealRange(editor.selection,vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }
 function links(text) {
     return [...text.matchAll(/^\s*%\s*CODEX-QUESTION (\{[^\n]+\})\s*$/gm)].map(match => {
@@ -86,14 +105,13 @@ function activate(context, vscode = require('vscode')) {
     context.subscriptions.push(vscode.languages.registerHoverProvider({language: 'latex', scheme: 'file'}, {
         async provideHover(document, position) {
             const line = document.lineAt(position.line).text;
-            if (!/Comment|Question|Reviewer|审稿|问题|CODEX-QUESTION|\\Q\w*/i.test(line)) return;
             const folder = vscode.workspace.getWorkspaceFolder(document.uri);
             if (!folder) return;
             try {
                 const version = document.version, at = document.offsetAt(position);
                 const recorded = await recordedLinks(folder.uri.fsPath, document);
                 if (document.version !== version) return;
-                const candidates = [...links(document.getText()).filter(item => item.start <= at),
+                const candidates = [...(/Comment|Question|Reviewer|审稿|问题|CODEX-QUESTION|\\Q\w*/i.test(line) ? links(document.getText()).filter(item => item.start <= at) : []),
                     ...recorded.filter(item => item.start <= at && at < item.end)].sort((a,b) => a.start - b.start);
                 const latest = candidates.at(-1)?.start;
                 if (latest === undefined) return;
@@ -112,4 +130,4 @@ function activate(context, vscode = require('vscode')) {
         }
     }));
 }
-module.exports = {activate, jump, links, blockLinks, validateTarget, notifyProblem};
+module.exports = {activate, jump, jumpEvidence, links, blockLinks, validateTarget, notifyProblem};
