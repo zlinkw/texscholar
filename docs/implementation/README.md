@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+当前待审核计划：[后续正常流程完整性与顺序检查](question-mode-parity/plan.md#as阶段后续正常流程完整性与顺序检查)。0.9.86基线只读横向检查确认6项，合并为回复流程、CRLF精确适配、背景与角色关联、自动配置及MCP指引四批；隔离复现和真实失败保留execution及AS-audit1。未批准实施，未改产品源码、构建或发行安装；唯一Terra继续冻结空闲，待用户审核后再派发。
+
 最新完成计划：[全流程功能与接线修复](question-mode-parity/plan.md#ar阶段全流程功能与接线检查计划)。五批统一最终审核通过，执行返修0；[0.9.86](https://github.com/zlinkw/texscholar/releases/tag/v0.9.86)已正式发行并同包安装，总控独立核构建源码/tag、恰三附件API摘要及本地文件、实际安装登记一致。完整流程、正常Development真实界面及必要TeX编译已核，不扩兜底或异常处理；原首败、本地AI夹具及私有URI路由边界保留。真实论文/state未改，未重载或重启，活动宿主加载未知。
 
 最新完成计划：[回复重写、阶段刷新与问题页操作衔接](question-mode-parity/plan.md#aq阶段回复重写阶段刷新与问题页操作衔接)。三批及返修1统一验收通过，[0.9.85](https://github.com/zlinkw/texscholar/releases/tag/v0.9.85)已正式发行并同包安装，总控独立核源码/tag、恰三附件API摘要与本地文件及实际安装登记一致。回复重新准备、保存刷新、所选问题与源码操作目标，以及阶段页清筛选和失配目录的完整流程、正常Development真实交互已核；不扩兜底或异常处理。真实论文/state未改，未重载或重启，活动宿主加载未知。
