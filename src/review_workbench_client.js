@@ -166,8 +166,24 @@ const noteKey = row => JSON.stringify([row.id, row.note.id, row.note.version]);
 function saveNoteSelection() {
     api.postMessage({type:'noteSelection', instance, repo:current.repo, owner:current.owner, session:currentSession, items:[...noteSelection.values()]});
 }
+function questionItemIds() {
+    if (selectedQuestion==='__unbound__') {
+        const linked=new Set(questionRows.flatMap(row=>row.entries.map(entry=>entry.id)));
+        return new Set(directoryItems.filter(item=>!linked.has(item.id)).map(item=>item.id));
+    }
+    return new Set((questionRows.find(row=>row.key===selectedQuestion)?.entries || []).map(entry=>entry.id));
+}
 const noteInScope = row => (!$('notesPurpose').value || (row.note.purpose || 'revision') === $('notesPurpose').value) &&
-    ($('notesScope').value === 'all' || ($('notesScope').value === 'selected' ? batchSelection.has(row.id) : row.id === current.id));
+    (!$('notesState').value || row.note.status === $('notesState').value) &&
+    (!$('notesHeld').value || (row.note.held ? 'held' : 'active') === $('notesHeld').value) &&
+    ($('notesScope').value === 'all' || ($('notesScope').value === 'selected' ? batchSelection.has(row.id) :
+        $('notesScope').value === 'question' ? questionItemIds().has(row.id) : row.id === current.id));
+function noteQuestionOrigin(row) {
+    const source=row.note.display_context, question=source?.question || source?.review_question;
+    if (!question) return '仅挂关联项，未注明专属问题';
+    const key=JSON.stringify([question.id,question.file,question.quote]);
+    return (key===selectedQuestion ? '本问题专属批注' : '其他问题专属批注')+' · '+question.id+' · '+question.file+' · '+question.quote;
+}
 function renderFeedbackManager() {
     const root = $('notesRows'); root.replaceChildren();
     const rows = feedbackRows.filter(noteInScope);
@@ -176,13 +192,15 @@ function renderFeedbackManager() {
         check.type = 'checkbox'; check.checked = !!selected; check.disabled = !row.note.id || !row.note.version;
         check.addEventListener('change', () => {if (check.checked) noteSelection.set(key, row); else noteSelection.delete(key); saveNoteSelection(); renderFeedbackManager();});
         const text = document.createElement('span');
-        const state = {open:'待处理','addressed-pending-review':'待作者核对','closed-by-author-acceptance':'接收后关闭','closed-by-author-rejection':'拒绝后关闭'}[row.note.status] || row.note.status;
+        const state = {open:'待处理',resolved:'已处理','addressed-pending-review':'待作者核对','closed-by-author-acceptance':'接收后关闭','closed-by-author-rejection':'拒绝后关闭'}[row.note.status] || row.note.status;
         const adaptation = row.id === current?.id && row.version === current.version ? ' · ' + adaptationState(row.note) : '';
         const purpose = {revision:'普通返修',skill:'完善通用 SKILL',personal:'完善我的习惯',paper_requirements:'完善本论文要求',paper_background:'论文背景',discussion:'仅提问或讨论'}[row.note.purpose || 'revision'] || row.note.purpose;
-        text.textContent = ` ${row.id} · ${row.file} · ${purpose} · ${row.note.version === row.version ? '当前内容' : '此前内容'}${adaptation} · ${row.note.option ? '方案 ' + row.note.option : '整项／原文'} · ${state}${row.note.held ? ' · 暂留' : ''}${check.disabled ? ' · 身份不完整，保留待核' : ''}${selected && JSON.stringify(selected) !== JSON.stringify(row) ? ' · 已变化，请清选后重新选择' : ''}\n选区：${row.note.display_context?.quote ?? row.note.quote}\n${row.note.text}`;
+        const origin=row.note.display_context?.kind === 'question' ? '问题原文' : row.note.display_context?.kind === 'translation' ? '译文' : row.note.side === 'candidate' ? '候选正文' : '原文';
+        text.textContent = ` ${row.id} · ${row.file} · ${purpose} · ${row.note.version === row.version ? '当前内容' : '此前内容'}${adaptation} · ${row.note.option ? '方案 ' + row.note.option : '整项／原文'} · ${state}${row.note.held ? ' · 暂留' : ''}${check.disabled ? ' · 身份不完整，保留待核' : ''}${selected && JSON.stringify(selected) !== JSON.stringify(row) ? ' · 已变化，请清选后重新选择' : ''}\n${noteQuestionOrigin(row)} · 来源：${origin} · ${row.source === 'previous_feedback' ? '上轮批注' : '本项批注'}\n选区：${row.note.display_context?.quote ?? row.note.quote}\n${row.note.text}`;
         text.style.whiteSpace = 'pre-wrap'; label.append(check, text); const box = document.createElement('div'); box.className = 'note'; box.append(label); root.append(box);
     }
-    $('notesCount').textContent = ` 已选 ${noteSelection.size} 条`;
+    const visibleKeys=new Set(rows.map(noteKey)), outside=[...noteSelection.keys()].filter(key=>!visibleKeys.has(key)).length;
+    $('notesCount').textContent = ` 已选 ${noteSelection.size} 条；当前结果外 ${outside} 条仍保留`;
 }
 function openAdaptation() {
     if (!current) {status('审核项正在载入，请稍后再试。'); return;}
@@ -442,8 +460,10 @@ function selectedCount() {
     const accept = document.querySelector('[data-action="acceptBatch"]');
     accept.disabled = !!stale.length || !!waiting || coordinating || unavailable || conflict;
     accept.title = stale.length ? '请定位并重新选择所有失效项，或明确取消选择。' : '';
-    const inQuestion = new Set(questionEntries().map(entry=>entry.id));
+    const inQuestion = questionItemIds();
     const scoped = [...batchSelection.values()].filter(item=>inQuestion.has(item.id));
+    const shared=scoped.filter(item=>questionRows.filter(row=>row.entries.some(entry=>entry.id===item.id)).length>1).length;
+    $('questionSelectionScope').textContent='本题已选 '+scoped.length+' 项；其他项 '+(batchSelection.size-scoped.length)+' 项'+(shared?'；其中 '+shared+' 项与其他问题共享，取消也影响其他关联问题':'');
     const unsaved=options.some(hasDraft) || candidateDraftStale || sourceDraftStale || !!data?.block && $('blockSource').value!==data.block.text.replace(/\r\n/g,'\n') || !!$('note').value.trim() || !!editingNote || !!$('batchNote').value.trim();
     const currentButton = document.querySelector('[data-action="questionAccept"]'), allButton = document.querySelector('[data-action="questionAcceptAll"]');
     currentButton.textContent = '接收当前问题已选 ' + scoped.length + ' 项';
@@ -1301,6 +1321,7 @@ $('questionViewStyle').addEventListener('change', () => {renderQuestionMode();se
 $('questionType').addEventListener('change', renderQuestionMode);
 $('notesScope').addEventListener('change', renderFeedbackManager);
 $('notesPurpose').addEventListener('change', renderFeedbackManager);
+for (const id of ['notesState','notesHeld']) $(id).addEventListener('change',renderFeedbackManager);
 for (const id of ['notePurpose','batchPurpose','batchNoteScope']) $(id).addEventListener('change', dirty);
 document.addEventListener('click', event => {
     const button = event.target.closest('button[data-action]');
@@ -1335,8 +1356,10 @@ document.addEventListener('click', event => {
     if (type === 'questionFocus') {const q=data.edit.questions[Number(button.dataset.index)]; selectedQuestion=JSON.stringify([q.id,q.file,q.quote]); reviewMode='question'; renderQuestionMode(); send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false); return;}
     if (type === 'questionCard') {send(type,{session:currentSession,questionKey:button.dataset.questionKey,target:button.dataset.target,targetVersion:button.dataset.targetVersion,option,intent:button.dataset.intent});return;}
     if (type === 'questionSelectAll') {for (const check of $('questionModeCards').querySelectorAll('input[data-question-item]:not(:disabled)')) if (!check.checked) {check.checked=true;check.dispatchEvent(new Event('change'));}return;}
+    if (type === 'questionClear') {const ids=questionItemIds();for (const id of ids) batchSelection.delete(id);saveBatchSelection();selectedCount();return;}
+    if (type === 'questionNotes') {$('notesScope').value='question';renderFeedbackManager();$('notesDialog').showModal();return;}
     if (type === 'questionAccept' || type === 'questionAcceptAll') {
-        const ids=new Set(questionEntries().map(entry=>entry.id));
+        const ids=questionItemIds();
         const items=[...batchSelection.values()].filter(item=>type==='questionAcceptAll'||ids.has(item.id));
         send('acceptBatch',{items,session:currentSession,questionKey:selectedQuestion,questionOnly:type==='questionAccept'});return;
     }

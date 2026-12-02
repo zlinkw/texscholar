@@ -1540,9 +1540,9 @@ function createInlineReview(vscode, context, execute = run) {
             + (state.edits[item.id].freshness === 'needs-recheck' ? `\n依赖已变化，需复核；关联编号：${(state.edits[item.id].deps || []).join('、')}` : '')
             + '\n【作者返修批注】\n'
             + item.requests.map(n => {
-                const d=n.display_context, q=d?.review_question;
+                const d=n.display_context, q=d?.question || d?.review_question;
                 const display=d && {kind:d.kind,source_side:d.source_side,start:d.start,end:d.end,quote:d.quote,provider:d.provider,
-                    review_question:q && {id:q.id,file:q.file}};
+                    review_question:q && {id:q.id,file:q.file,quote:q.quote}};
                 return `${n.option ? '方案 ' + n.option : '整项／全部方案'} · ${d ? d.kind === 'translation' ? '中文译文' : '审稿问题' : n.side === 'original' ? '原文' : '候选'}选区：${d?.quote ?? n.quote}\n批注状态：${n.held ? '暂留' : n.status === 'open' ? '待处理' : n.status}\n意见用途：${n.purpose || 'revision'}\n返修要求：${n.text}\n定位：${JSON.stringify({id:n.id,version:n.version,side:n.side,option:n.option,start:n.start,end:n.end,segments:n.segments,display_context:display})}`;
             }).join('\n\n')
         );

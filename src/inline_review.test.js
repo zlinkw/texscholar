@@ -494,6 +494,17 @@ test('selected discussion and revision handoffs preserve purpose and do not writ
     assert.deepEqual({...f.edit,requests:[{...note,purpose:'discussion'}]},before);
 });
 
+test('selected question annotation handoff retains exact question identity', async () => {
+    const f=hostFixture();await f.ui.ready;const current=f.rows()[0].children[0].command.arguments[0];
+    const question={id:'Q1',file:'review.txt',quote:'Full reviewer question.'};
+    const note={id:'n',version:'v1',side:'original',start:0,end:5,quote:'First',text:'Clarify this',status:'open',
+        display_context:{kind:'question',source_side:'question',start:0,end:4,quote:'Full',question}};
+    f.edit.requests=[note];const row={id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:'requests',note};
+    await f.ui.addRequests(current,[row],'batch');
+    const text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+    assert(text.includes(JSON.stringify(question)));assert.match(text,/审稿问题选区：Full/);
+});
+
 test('adaptation command opens the selected item and rejects changed batches', async () => {
     const f = hostFixture(); await f.ui.ready;
     f.edit.versions = ['old', 'v1'];

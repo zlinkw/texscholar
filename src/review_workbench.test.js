@@ -2,6 +2,21 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {createWorkbench, html, filterItems, staleBatchSelections} = require('./review_workbench');
 
+test('question feedback scope combines identity, status, purpose and hold filters', () => {
+    const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const q1={id:'Q1',file:'r.txt',quote:'first'},q2={id:'Q2',file:'r.txt',quote:'second'},k1=JSON.stringify([q1.id,q1.file,q1.quote]);
+    const fields={notesPurpose:{value:'revision'},notesState:{value:'open'},notesHeld:{value:'held'},notesScope:{value:'question'}};
+    const context={selectedQuestion:k1,questionRows:[{key:k1,entries:[{id:'1'},{id:'shared'}]},{key:'q2',entries:[{id:'2'},{id:'shared'}]}],directoryItems:[],batchSelection:new Map(),current:{id:'1'},$:id=>fields[id]};
+    const start=source.indexOf('function questionItemIds()'),end=source.indexOf('\nfunction renderFeedbackManager()',start);
+    vm.runInNewContext(source.slice(start,end)+'\nthis.match=noteInScope;this.origin=noteQuestionOrigin;',context);
+    const note={id:'shared',note:{status:'open',held:true,purpose:'revision'}};
+    assert.equal(context.match(note),true);assert.match(context.origin(note),/仅挂关联项/);
+    note.note.display_context={kind:'question',question:q2};assert.match(context.origin(note),/其他问题专属批注/);
+    note.note.display_context.question=q1;assert.match(context.origin(note),/本问题专属批注/);
+    assert.equal(context.match({...note,id:'2'}),false);fields.notesHeld.value='active';assert.equal(context.match(note),false);
+    fields.notesHeld.value='';fields.notesState.value='addressed-pending-review';assert.equal(context.match(note),false);
+});
+
 test('question history reads only retained versions of the linked item', async () => {
     let receive; const messages=[],calls=[],c={repo:'/fixture',owner:'state',id:'1',version:'v2'};
     const data={original:'new original',edit:{file:'main.tex',kind:'manuscript',versions:['v1','v2'],requests:[],questions:[]},options:[{label:'A',after:'new'}]};
