@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AT扩展检查按用户“继续查，查够10个”完成，原I1/I2加I3–I10共十项；五批新草案取代此前两批，仍待审核，无产品/仓库测试/版本修改。新增分别为注释行造成假段落、完整alignat/flalign单元被拒、带引号input图漏文件、受管理MCP多行args更新失败、初次导入重名编译工具、恢复ChkTeX配置后path/args错配、接口返回的带注释章节选择器仍被拒、旧项目finish消息被派到新项目备份入口。没有把最后一项说成已真实误提交；备份service为记录参数的本地桩，原后续作者确认仍存在。
+
+原证据`AT-audit2`：python-probes、setup-probes、section-probe、finish-probe、section-exact、unit-compile六个外层runner真实exit1，argv/cwd/完整stdout/stderr/JSON原结果保留。前三类输入调用实际源码函数，section两次及exact走Server.message；finish走实际createWorkbench.show/receive。unit-compile内真实pdflatex exit0，amsmath公式、注释自然段、带引号空格文件和带注释标题均有效，fls确认子文件实际包含；随后实际prepare_block拒绝注释段及两公式且state未变。setup整体停在重复工具assert，恢复错配已由同次实际restore输出确认，第二条assert未执行；首次section重试使用LF而源为CRLF存在混杂，独立section-exact直接使用接口回传的原始CRLF选择器仍拒绝，排除该混杂。所有实际Python业务child正向FakeHost、各自AT专属根及非默认私有endpoint；未接真实宿主/活动MCP、未发网络AI、未做真实UI/备份，不删除/清缓存或动全局配置/真实论文。三docs本批集中同步。
+
 AT只读检查完成、计划待审核：基线`3ac6a0177e5012de845b181785ceee0543f59743`、源码0.9.87，fetch后HEAD==origin/master且clean；总控自行检查，Terra空闲，未改产品/仓库测试/版本。确认AT-I1不可接收的回复也无法拒绝、AT-I2块跨文件重新关联遗漏接受记录而阻断原回复返修。完整根因、两批计划及真实界面组合验收见plan顶部AT；未实施、发行安装。
 
 AT原证据`D:/latex-writing-checks/review-pdf-insertion-20261201/AT-audit1`：backend.py实际Server.call('reject_options')在正文待审、接受依据变化、问题失配三状态均拒绝且state/源码不变；Review链完成块main→section重新关联、正文3定位/接收，旧正文2仍为blocker。frontend.cjs运行客户端buttons确认拒绝禁用；check-result.cjs精确断言blockers=['2']；rework-after-move.py实际propose原a因2拒绝。四次真实exit1及完整日志/argv/cwd保留，均为红例；backend最终ready断言过宽，后续精确断言只针对错误blocker，正常需适配未列缺陷。Python业务child正向FakeHost、AT专属根/私有endpoint证明；未调用真实宿主。隔离Server源码0.9.87，不推断用户活动MCP版本，无本轮UI/编译/备份/网络AI验收。
