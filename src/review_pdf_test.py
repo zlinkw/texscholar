@@ -332,6 +332,36 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_quoted_include_candidate_is_rendered_and_navigable(self):
+        from unittest.mock import patch
+        from document_roles import scan, save
+        from source_review import digest
+        main=self.root/'main.tex'; child=self.root/'section name.tex'
+        main.write_text('\\documentclass{article}\n\\begin{document}\n\\input{"section name.tex"}\n\\end{document}\n',encoding='utf-8',newline='')
+        child.write_text('Original fictional sentence.\n',encoding='utf-8',newline='')
+        roles=scan(self.root)
+        save(self.root,{'owner':'main.tex','previous_owner':roles['owner'],'previous_files':roles['files'],
+             'owner_sha256':digest(main.read_bytes()),'structure':roles['structure'],'files':[
+             {'file':'main.tex','roles':['manuscript'],'root':'main.tex'},
+             {'file':'section name.tex','roles':['chapter'],'root':'main.tex'},
+             {'file':'reply.tex','roles':['response'],'root':'reply.tex'}]})
+        self.apply('begin','quoted',['main.tex','reply.tex','section name.tex'])
+        id_=self.apply('propose',{'file':'section name.tex','kind':'manuscript','before':'Original fictional sentence.','after':'Revised fictional sentence.'})['id']
+        data=self.review().inspect(id_)
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'reply.tex',main,id_,data['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        self.assertIn(id_,result['shown_ids'])
+        self.assertIn('Revised', '\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages))
+        target=json.loads(Path(result['navigation']).read_text(encoding='utf-8'))['targets'][id_]
+        self.assertTrue(target['file'].endswith('section name.tex'))
+
+    def test_source_graph_follows_quoted_paths_without_following_comments(self):
+        from review_pdf import source_graph
+        files={Path('main.tex'):b'\\input{"sections/one space.tex"}\n% \\input{"ignored path.tex"}\n',
+               Path('sections/one space.tex'):b'\\include{"nested file"}\n',
+               Path('sections/nested file.tex'):b'Text.\n',Path('ignored path.tex'):b'Ignored.\n'}
+        self.assertEqual(source_graph(Path('main.tex'),files),set(files)-{Path('ignored path.tex')})
+
     setUp = NativeReview.setUp
     review = NativeReview.review
     apply = NativeReview.apply

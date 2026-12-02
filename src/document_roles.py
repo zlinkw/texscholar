@@ -88,9 +88,12 @@ def plain_tex(text):
 
 def literal_includes(text):
     plain = plain_tex(text)
-    refs = re.findall(r'\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}%]+))', plain)
+    refs = re.findall(r'\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|("[^"\r\n]+"|[^\s{}%]+))', plain)
     imports = re.findall(r'\\(?:subimport|import)\s*\{([^{}]*)\}\s*\{([^{}]+)\}', plain)
-    return [a or b for a, b in refs] + [a + b for a, b in imports]
+    def unquote(value):
+        value = value.strip()
+        return value[1:-1] if value.startswith('"') and value.endswith('"') else value
+    return [unquote(a or b) for a, b in refs] + [unquote(a) + unquote(b) for a, b in imports]
 
 
 def structure(root, rel, text, names):

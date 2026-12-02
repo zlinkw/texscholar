@@ -10,6 +10,15 @@ from chktex_filter import ledger_lines
 
 
 class FileRoles(unittest.TestCase):
+    def test_quoted_literal_include_paths_are_part_of_role_structure(self):
+        self.write('任意名称.tex', '\\documentclass{article}\n\\begin{document}\n\\input{"章节/method name.tex"}\n% \\input{"ignored path.tex"}\n\\end{document}\n')
+        self.write('章节/method name.tex', '\\input{"nested part.tex"}\n')
+        self.write('章节/nested part.tex', 'Text.\n')
+        result=scan(self.root); rows={row['file']:row for row in result['structure']}
+        self.assertEqual(rows['任意名称.tex']['includes'],['章节/method name.tex'])
+        self.assertEqual(rows['章节/method name.tex']['includes'],['章节/nested part.tex'])
+        self.assertFalse(rows['任意名称.tex']['unresolved'])
+
     def test_link_before_role_confirmation_keeps_each_project_independent(self):
         import json
         from paper_background import link, read, read_roles, write
