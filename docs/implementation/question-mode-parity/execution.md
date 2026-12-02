@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AS发行准备：AS1–AS6、AS-I7及R1已获总控最终审核通过，执行返修1。预核0.9.87本地产物目录及本地、远端标签均不存在，远端master为104183f26bc9b33e85b6b69174e2dd76c214709b；正式Release API按预期404、实际exit 1，原日志 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS-delivery-preflight`。复用已通过功能/UI及R1证据，本批按原授权发行并安装同一包，不重载重启。
+
+`AS-delivery-checks` 版本、MCP指南及运行资源与源码测试入口闭包核对通过，含writing-guide.md、collaboration-guide.md及document_roles.literal_includes；隔离MCP两项与发行工具十三项均实际exit 0。实际Python child各自证明FakeHost、AS专属根和非默认私有endpoint，stdio登记与CLI project限定夹具根；完整argv、cwd、环境、日志和真实退出码保留在该目录。
+
 AS最终审核R1返修（执行返修1，待总控复审）：总控原始 `controller-as-role-link1` 实际exit 1，先关联旧背景再确认新位置角色时旧位置角色被改，原始日志与结果不改签。现在角色确认始终写当前project_roles；旧共享paper_roles保留为无本地记录位置的读取基准，已有版本及owner保护不变，共享背景身份与revision不变。`AS-R1-probe1` 按原实际scan/save/link步骤在独立根复现，修后exit 0，旧角色及源位置不变、两位置均confirmed且背景相同。`AS-R1-check1` 八项exit 0，覆盖先角色后关联、先关联后确认、两位置分别更新、从实际角色确认构造的旧共享paper_roles无本地记录后各自保存、背景读取、冲突与旧版本保护；`AS-R1-check2` 实际MCP角色写入口exit 0。各业务child正向FakeHost、专属根和非默认私有endpoint证明及argv/cwd/env/stdout/stderr/真实exit在各目录；未重跑已有效UI或无关功能。
 
 总控指出原 `AS5-writing-example.md` 在面向审稿人的末句混入内部审核过程，首轮行为样例不通过；原文件保留。依据两接口实际返回重新撰写的虚构样例为 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS-R1-example/writing-example.md`，审核状态仅列在审核元信息，回复正文陈述已给事实和章节，不声称待审修改已完成；这是一次人工模型行为样例，待总控人工评阅，接口检查结果与行为质量分别判断。
