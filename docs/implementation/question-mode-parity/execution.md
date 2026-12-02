@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AW-B2 实施：MCP 增加按需问题目录、精确单题上下文及保留版本只读读取，使用审核工作台同源的实际阶段和固定块依赖；单题返回待处理编号、关联正文及共享回复关系，旧版本显示真实手改方案，已精简时仅提示不可读和已有 checkpoint。界面生成的回复交接附上该精确单题读取请求。AW-B2-check2 的受影响 Node 157 项、Python 3 项均 exit 0；check3 针对最后一处历史元数据修正 exit 0。
+
+AW-B2-mcp2 真实隔离 stdio initialize／tools/list／tools/call 核同号不同文件、已接收 B 方案和待处理编号、共享回复、仅固定块问题、手改旧版本及精简 checkpoint；使用虚构论文，接受操作只在夹具。AW-B2-ui1 实际界面选择仅固定块关联的 Q5 并点击准备回复，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-b5f2c685aba347da8f687e8b02d7d682.png 已实看；AW-B2-mcp4 将实际附件中的首次请求和单题请求原样送入隔离 stdio，读回相同问题和阶段。UI host／observer／outer 均 0，自动翻译 false 与三类翻译启动阻断已核，私有桌面关闭无剩余窗口。原始请求、响应、命令、环境、真实退出及各业务 Python 自身 FakeHost／AW 专属根／非默认端点证明保留在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B2-*。
+
+AW-B1 普通功能批 edfbb232b659812406f138f25c1f6affd831d77c 已普通 push、fetch，HEAD 与 origin/master 一致。
+
 AW-B1 实施：无候选编号的回复交接按所选问题文件与原文生成精确 scope，保留已有编号范围；所选批注交接分离不含其他批注的 read_context 和按编号／批注版本／批注身份精确读取的 read_feedback，原按编号读法保留。任务和批注附件按 MCP 实际返回区分旧附件及旧服务，不笼统要求重启。AW-B1-check2 受影响非性能 Node 172 项 exit 0，check1 的两项 MCP 测试 exit 0；check1 的 Node 首轮 exit 1 是原断言未包含新增 include_feedback 参数，已更新后通过。
 
 AW-B1-ui1 真实隔离界面仅勾选同项旧版批注并交接，实际附件原样输入 AW-B1-mcp1 的 stdio initialize、tools/list、tools/call，读回旧版原文与选区、仅所选批注；新旧版本分支分别返回 task_version_outdated 和 plugin_version_mismatch，宿主／observer／outer 均 0。AW-B1-ui2 因夹具新增 TeX 时未登记其角色，prepare 真实 exit 1；ui3 修正后从真实界面选择三个仅固定块关联的问题，生成 TXT、MD、TeX 三份附件，AW-B1-mcp2 原样读取附件中的三条首次请求，stdio 实际返回对应原文。ui3 host／observer 0，outer 因退出后 Default 前景 HWND 变化为 1、原因未知；输入桌面保持 Default、私有宿主不在 Default、桌面关闭且无剩余窗口，不改签。界面截图已实看，自动翻译 false 和标题／单段／批量启动阻断已核。真实失败、命令环境、全部 stdio 请求／响应及业务 Python 自身 FakeHost／AW 专属根／非默认端点证明保留于 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B1-*。

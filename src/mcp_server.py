@@ -80,6 +80,9 @@ TOOLS = [
     ('get_instructions', 'Read requested rule modules; pass known_rules from an earlier receipt to omit unchanged modules. Core is always required. Specific SKILL changes require author approval.', schema(RULES), True),
     ('read_context', 'FIRST: specify ids for revisions, scopes for exact source/cursor/section, or files for full files. No ids means no implicit pending items unless files are specified. Read author requirements and instructions through their dedicated tools. Pass known_feedback only when the full prose and notes are already in context.', schema(READ, ['project']), True),
     ('read_feedback', 'Read feedback generations grouped by ID/version. Optional ids scope or exact notes identities retain their original option and selection.', schema({**BASE, 'ids': STRINGS, 'notes': FEEDBACK_SELECTION}, ['project', 'state']), True),
+    ('list_review_questions', 'List registered reviewer questions and their actual review stages, including questions linked only to fixed blocks.', schema(BASE, ['project','state']), True),
+    ('read_review_question', 'Read one exact registered question, linked manuscript and response facts, pending IDs and shared response relationships.', schema({**BASE,'question':QUESTION}, ['project','state','question']), True),
+    ('read_candidate_version', 'Read a retained candidate version and manual edits without accepting or overwriting it; compacted items expose only their checkpoint.', schema({**BASE,'id':STRING,'version':STRING}, ['project','state','id','version']), True),
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
     ('read_file_roles', 'Read exact registered project file roles and structure before author-confirmed changes.', schema(BASE, ['project']), True),
@@ -272,6 +275,24 @@ def feedback_packet(review, ids=None, selections=None):
         raise Conflict('Selected feedback changed or is unavailable; choose it again')
     verify_read(review)
     return {'items': list(groups.values()), 'sha256': digest(review.raw)}
+
+
+def question_directory(review):
+    review.assert_ready()
+    reuse = {id_:edit['versions'][-1] for id_,edit in review.state['edits'].items() if edit['status'] in PENDING and edit['versions']}
+    packet = review.cards(reuse)
+    rows = []
+    for stage in packet['question_stages']:
+        question = stage['question']
+        declared = {id_ for block in review.state.get('blocks', {}).values() if question in block.get('questions', [])
+                    for id_ in block.get('response_dependencies', [])}
+        entries = [{'id':id_, 'kind':edit['kind'], 'file':edit['file'], 'status':edit['status'],
+                    'version':edit['versions'][-1] if edit['versions'] else None,
+                    'questions':edit.get('questions', []), 'freshness':edit.get('freshness')}
+                   for id_,edit in review.state['edits'].items() if question in edit.get('questions', []) or id_ in declared]
+        rows.append({**stage, 'entries':entries})
+    verify_read(review)
+    return {'session':review.state['session'], 'sha256':digest(review.raw), 'questions':rows}
 
 
 def initial_source_context(root, roles, args):
@@ -709,6 +730,35 @@ class Server:
                 raise Conflict('Choose ids or exact notes, not both')
             packet = feedback_packet(review, args.get('ids'), args.get('notes'))
             return {**packet, 'plugin_version': VERSION}
+        if name == 'list_review_questions':
+            return {**question_directory(review), 'plugin_version':VERSION}
+        if name == 'read_review_question':
+            question = review.question_links([args.get('question')])[0]
+            directory = question_directory(review)
+            row = next((item for item in directory['questions'] if item['question'] == question), None)
+            if row is None:
+                raise Conflict('This exact question is not registered in the current review')
+            ids = [entry['id'] for entry in row['entries']]
+            roles = scan_roles(root, self.registrations.parent, self.migration_record)
+            context = ai_context(review, roles, ids=ids, scopes=[{'file':question['file'], 'quote':question['quote']}])
+            verify_read(review)
+            return {'question':row, 'pending_ids':[entry['id'] for entry in row['entries'] if entry['status'] in PENDING],
+                    'context':context, 'plugin_version':VERSION}
+        if name == 'read_candidate_version':
+            review.assert_ready()
+            id_, version = args.get('id'), args.get('version')
+            if not isinstance(id_, str) or not id_ or not isinstance(version, str) or not version or id_ not in review.state['edits']:
+                raise Conflict('Choose an existing review item and exact version')
+            edit = review.state['edits'][id_]
+            if version not in edit['versions']:
+                verify_read(review)
+                return {'id':id_, 'version':version, 'retained':False, 'checkpoint':edit.get('checkpoint'),
+                        'message':'所选版本不在当前保留列表中；不能恢复或接收。', 'plugin_version':VERSION}
+            result = review.inspect(id_, version, reuse_diff=True)
+            verify_read(review)
+            return {'id':id_, 'version':version, 'current_version':edit['versions'][-1], 'retained':True,
+                    'original':result['original'], 'options':result['options'], 'generation':edit.get('generation'),
+                    'plugin_version':VERSION}
         if name not in {'begin_review', 'prepare_block', 'prepare_excerpt', 'reassociate_block', 'sync_block', 'propose_options', 'rework_options', 'link_questions', 'relocate_options', 'reject_options'}:
             raise Conflict('Unknown or unavailable AI tool; decisions remain author actions')
         for key in ['expected_sha256', *(['id', 'version'] if name in ('rework_options', 'link_questions', 'relocate_options', 'reject_options', 'sync_block') else []),

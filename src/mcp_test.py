@@ -2338,6 +2338,24 @@ class MCP(unittest.TestCase):
         self.assertEqual(empty['items'], [])
         self.assertNotIn('feedback_skill_protocol', empty)
 
+    def test_question_directory_and_retained_candidate_are_read_only(self):
+        question = {'id':'Q1', 'file':'reply.tex', 'quote':'Thank you.'}
+        options = [{'label':label, 'after':'Changed '+label+'.', 'reason':label} for label in 'ABC']
+        id_ = self.apply('propose_options', {'file':'main.tex', 'kind':'manuscript',
+            'before':'The model is strong and fast.', 'options':options, 'questions':[question]})['id']
+        version = self.review().state['edits'][id_]['versions'][-1]
+        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
+        before = self.review().raw
+        row = next(x for x in server.call('list_review_questions', base)['questions'] if x['question'] == question)
+        self.assertEqual(row['entries'][0]['id'], id_)
+        selected = server.call('read_review_question', {**base, 'question':question})
+        self.assertIn(id_, selected['pending_ids'])
+        self.assertEqual(selected['context']['questions']['q1'], question)
+        old = server.call('read_candidate_version', {**base, 'id':id_, 'version':version})
+        self.assertTrue(old['retained']); self.assertEqual(old['options'], options)
+        self.assertFalse(server.call('read_candidate_version', {**base, 'id':id_, 'version':'not-retained'})['retained'])
+        self.assertEqual(self.review().raw, before)
+
     def test_batch_saves_ordered_successes_stops_on_failure_and_resumes_remaining_only(self):
         server = self.server()
         base = {'project': str(self.root), 'state': 'reply.tex'}
