@@ -2,6 +2,8 @@
 
 AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。五批及必要界面验收完成后交总控复审，复审前不发行安装。
 
+AU最终复审通过，返修1。0.9.90发行预核本地输出与本地/远端tag不存在、远端master为9cc61d42f1c61e6aeeaba906326a4159343cb210，Release查询真实404、exit 1；运行资源与源码入口闭包、MCP两项及发行工具测试分别真实exit 0。业务Python使用AU专属隔离根、FakeHost和私有端点。命令、环境及完整日志在D:/latex-writing-checks/review-pdf-insertion-20261201/AU-delivery-preflight和AU-delivery-checks。
+
 AU-R1首轮复审返修1：私有快照按候选、固定审核块及回复例外中的已登记问题来源补齐文件，继续使用普通文件、项目边界和变更复核，未扩展投稿导出。总控原始controller-au-snapshot1真实exit 1保留；相同probe在AU-R1-snapshot1真实exit 0。AU-R1-regression2九项真实exit 0，覆盖候选和固定块关联TXT/MD、原文字节、恢复后实际问题阶段读取、批注版本及状态、无关私有文件排除、原归档和问题消费者。业务Python自身确认FakeHost、严格专属根和私有端点，argv/cwd/env/stdout/stderr及退出保留在对应目录。复用原真实UI，不改变入口。
 
 上述返修及验证期间实际运行角色意外变为gpt-6.2-sol/high；发现后停止业务操作并同线程原位校准，下一turn实核resolved和observed均为gpt-6.1-terra/high、match/continue。现由正确角色审阅现有补丁和结果后继续提交，未重跑适用结果。

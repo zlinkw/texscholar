@@ -6,6 +6,8 @@
 
 ### AU完整实施与验收
 
+**最终复审通过，待原流程发行安装。** 总控在`9cc61d42f1c61e6aeeaba906326a4159343cb210`核AU-R1差异及实际证据，返修计数1。私有快照按候选、固定块和回复例外已登记来源补齐TXT/MD/TeX，仍经plain_file及源变化复核；原controller探针与AU-R1-snapshot1逐字相同，修后exit0，归档及恢复中两份问题原文已存在。AU-R1-regression2九项exit0，恢复后精确问题原文、cards阶段/来源、状态/批注/版本保持，无关私有TXT/MD不收包，原投稿导出不变。正确Terra角色已重新实核match/continue并审阅既有补丁/结果；此前模型漂移、原失败和首次push SSL EOF事实保留，不靠重跑掩盖。HEAD==origin/master、clean；首轮其他有效证据复用，不额外全仓回归或重跑UI。按既有授权派唯一执行者现场预核下版并一次构建、正式发行、同包安装；此时尚未构建/发行/安装，不重载或重启。下条未通过是已解决的首轮记录。
+
 **首轮集中复审：未通过，AU-R1返修计数1。** 五批源码冻结`d7ba947e5c3e741bfd4a1e802aef647d3fa34dcb`，实际提交822844d/8941b04/c4cba2b/91aea5a/d7ba947；总控已核变更和必要消费者、原始测试退出及关键截图。阻塞为AU13新私有快照遗漏已关联的TXT/MD审稿原文：`review_archive.backup_files`只按PAPER_EXTENSIONS收集，snapshot入口传extras空；真实snapshot CLI exit0、restore也成功，但两个question links保留而对应文件缺失。总控隔离原红例`D:/latex-writing-checks/review-pdf-insertion-20261201/controller-au-snapshot1`外层exit1，FakeHost/严格专属根/私有endpoint证明、argv/cwd/env/stdout/stderr及原归档保留。修法须按实际已登记问题来源补齐私有快照所需文件，覆盖候选与固定块等实际关联消费者，不无差别收全项目TXT/MD，不改变投稿干净导出范围；保留链接/路径安全、源变化检查、现稿和决定、旧归档兼容及新目录不覆盖。修后真实snapshot→restore→精确读取原问题/审核继续可用，原候选/批注/版本不变，并跑受影响归档/关联消费者；既有不受影响UI复用，若入口行为改动再补具体UI。
 
 其余已核证据保留：B1 includeonly真实完整PDF由候选1显示及shown/targets限定证明，旧缓存重建及摘录消费者有pdf6五项；B1/B2非性能宿主组、B3三原观察与30项、B4协议/只读文本六项、B5宿主79项及后端三项/资料三项原exit0真实保留。实看B1 includeonly PDF、B2目录B方案同步、B4实际选区预览、B5安装待激活提示；B4仅验证准备/预览，未冒称确认后真实外部交接。B1-ui8状态前缀受菜单截断，状态断言由宿主结果承接，不称完整文案目视通过；ui2/7/8 outer1及Default HWND变化未知、ui3翻译启动及联网未知继续保留，按已有实际隔离裁定不改签。旧Git快照先明确迁移而不自动操作Git的边界可保留，旧恢复入口必须继续有效。AU-R1完成并集中复审通过前不版本、构建、发行安装。
