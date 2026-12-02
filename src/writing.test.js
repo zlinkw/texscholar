@@ -418,6 +418,29 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         assert(prepared.includes('先分析并讨论')); assert(prepared.includes('不自动创建候选'));
         assert.equal(state.get('paperTaskKind'),'discuss');
         assert(!calls.some(c => /send|submit/i.test(c[0])));
+        const writing=require('./writing'), oldMaterials=writing.projectMaterials, oldRequest=writing.materialRequest, oldConsume=writing.consumeMaterials;
+        const materialItems=[{kind:'evidence',value:{file:'data.csv',start:0,end:8,quote:'Sample42'}},{kind:'scope',value:{file:'paper.tex',quote:'Original paper',left:'',right:' stays unchanged.'}},{kind:'evidence',value:{file:'data.json',start:0,end:3,quote:'123'}}];
+        writing.projectMaterials=()=>materialItems;writing.materialRequest=()=>({project:paper,ids:[],scopes:[materialItems[1].value],evidence_scopes:[materialItems[0].value,materialItems[2].value]});writing.consumeMaterials=()=>{};
+        try {
+            calls.length=0;steps=['discuss','materials','补充本次要求','加入当前聊天'];goal='只分析变化';await start();
+            const attached=await fs.readFile(calls.find(c=>c[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+            const task=attached.split('本次任务：\n')[1].split('\n\n当前工作区：')[0];
+            assert(task.includes('只分析变化'));assert(!task.includes('Sample42'));
+            assert.match(attached,/材料顺序[^\n]*\n1\. evidence_scopes\[1\]\n2\. scopes\[1\]\n3\. evidence_scopes\[2\]/);
+            assert.equal((attached.match(/Sample42/g)||[]).length,1);assert(!calls.some(c=>/send|submit/i.test(c[0])));
+            available=[];copyChoice='复制完整任务说明';steps=['discuss','materials','无需补充，继续'];await start();
+            const copiedPacket=copied.at(-1);assert.match(copiedPacket,/1\. evidence_scopes\[1\]\n2\. scopes\[1\]\n3\. evidence_scopes\[2\]/);
+            assert.equal((copiedPacket.match(/Sample42/g)||[]).length,1);assert(!copiedPacket.split('本次任务：\n')[1].split('\n\n当前工作区：')[0].includes('Sample42'));
+            available=['chatgpt.newChat','chatgpt.addFileToThread'];calls.length=0;
+            const sectionFile=path.join(paper,'chapter.tex');await fs.writeFile(sectionFile,'\\section{Methods}\nSection text.\n\\subsection{Detail}\nMore.\n','utf8');
+            const oldFind=vscode.workspace.findFiles;vscode.workspace.findFiles=async()=>[{fsPath:sectionFile}];
+            steps=['discuss','section','chapter.tex','\\section{Methods}','仅本级正文，不含下级章节','将章节与本次任务材料清单一起使用','无需补充，继续','加入当前聊天'];
+            await start();vscode.workspace.findFiles=oldFind;
+            const combined=await fs.readFile(calls.find(c=>c[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+            assert.match(combined,/1\. evidence_scopes\[1\]\n2\. scopes\[1\]\n3\. evidence_scopes\[2\]\n4\. scopes\[2\]/);
+            assert(combined.includes('Methods'));assert.match(combined,/"include_subsections":false/);assert(!combined.split('本次任务：\n')[1].split('\n\n当前工作区：')[0].includes('Sample42'));
+        } finally {writing.projectMaterials=oldMaterials;writing.materialRequest=oldRequest;writing.consumeMaterials=oldConsume;available=['chatgpt.newChat','chatgpt.addFileToThread'];copyChoice=undefined;}
+        copied.length=0;
         vscode.window.showInformationMessage = messages;
         const configured = await fs.readFile(path.join(home, 'config.toml'), 'utf8');
         assert(configured.includes(unrelated.trim())); assert(configured.includes('[mcp_servers.texscholar]'));

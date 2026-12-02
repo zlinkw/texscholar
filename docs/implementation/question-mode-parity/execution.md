@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AV-R1 返修 1：未绑定问题的正文目录携带当前项实际保留版本及代数；历史读取前后核对会话、项目、实际归属和当前版本，仍仅返回只读正文方案及保留事实，已绑定路径继续可用。材料引文不再拼入作者目标；预览保留实际内容，最终交接使用首次 read_context 的 scopes／evidence_scopes 有序索引表示混合材料与所选章节，附件及明确复制路径均复用同一表示。controller-av-unbound1 和 controller-av-material2 原真实 exit 1 保留，在 AV-R1-node1 执行原 probe 均 exit 0；controller-av-material1 的夹具首败亦保留。
+
+AV-R1-node3 受影响非性能组 172 项真实 exit 0，覆盖读取中归属、版本、会话变化，混合材料交错、作者补充、章节仅本级边界、实际首次附件与复制路径且不自动发送。node1 首次组真实 exit 1 为新测试未清除自己的复制结果；node2 真实 exit 1 为章节夹具使用标题文本而非完整 TeX 标题，修正后 node3 通过，日志保留。业务 Python child 各自证明 FakeHost、AV 专属根及非默认私有端点。
+
+AV-R1-ui1 在专属未切换桌面的真实 Development 宿主中打开未绑定正文的保留历史，实看旧方案与当前方案及只读提示，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-4f94bc24ae8045558fc56c4e615d45a2.png；host、observer、outer 均 exit 0，Default 前中后 HWND 一致、宿主不在 Default、私有桌面关闭且无剩余窗口。专属 profile/workspace 实核自动翻译 false，标题／单段／批量翻译启动测试侧阻断。命令、环境、首败、证明与截图记录在 D:/latex-writing-checks/review-pdf-insertion-20261201/AV-R1-*；未访问真稿、默认管道或实网 AI。复审前不版本、构建、发行、安装或重启。
+
 AV-B5 实施：未引用文献可从编译记录及文档中明确的本地 BibTeX 来源定位，多个来源同键时由作者选择，按 Unicode 正确定位；投稿导出按已确认编译文档分组，未明确归属的共享资源由作者选择，保留逐文件核对；侧栏增加备份与导出入口，导出、快照、恢复及资料迁移结果提供相应导航。补齐 AV-B4 新增 preferences_ui.js 的发行运行资源及新增测试的源码包、测试入口。AV-B5-node2 受影响 24 项、backup1 一项、python1 两项均真实 exit 0；覆盖真实文献解析、投稿导出及资源闭包。各业务 Python child 自证 FakeHost、专属根和非默认私有端点。
 
 AV-B5-ui2 实际选择双 BibTeX 同键的第二个来源并定位到含补充平面字符后的第 2 行；按 main 文档分组导出并明确选择共享资源，核对五份输出逐字一致且不含未选 reply。ui3 实际从侧栏导出和恢复隔离快照，并点击结果导航；宿主、observer、outer 均为 0，翻译配置 false 及测试侧阻断已核。文件对话框由测试桩指定专属目录，系统查看位置及新窗口动作由测试桩拦截并记录目标，未验证系统实际打开。ui1 首次选择误点资源管理器、通知观察超时，observer/outer 真实 exit 1；原 checkcites 对虚构 aux 报告未引用文献的 exit 1 为其预期结果，记录保留。命令、环境、完整输出、截图和首败见 D:/latex-writing-checks/review-pdf-insertion-20261201/AV-B5-*。不访问真实论文、MCP 或实网 AI。

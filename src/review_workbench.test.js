@@ -31,6 +31,29 @@ test('question history reads only retained versions of the linked item', async (
     await receive({...request,historyVersion:'other'});await receive({...request,target:'2'});await receive({...request,session:'other'});assert.equal(calls.length,1);
 });
 
+test('unbound history uses retained versions and rechecks ownership after reading', async () => {
+    let receive, rows=[], version='v2', session='s', finish;
+    const messages=[], calls=[], c={repo:'/fixture',owner:'state',id:'1',version:'v2'};
+    const data={original:'new',edit:{file:'main.tex',kind:'manuscript',versions:['v1','v2'],generation:3,requests:[],questions:[]},options:[{label:'A',after:'new'}]};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const state={get:(_,fallback)=>fallback,update:async()=>{}};
+    const services={read:async()=>data,session:()=>session,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+        directory:()=>[{id:'1',version,questions:[],kind:'manuscript',file:'main.tex'}],questions:()=>rows,
+        inspectVersion:async()=>{calls.push(1);return await new Promise(resolve=>{finish=resolve;});}};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:state},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    assert.deepEqual(messages.findLast(m=>m.type==='content').directory[0].versions,['v1','v2']);
+    assert.equal(messages.findLast(m=>m.type==='content').directory[0].generation,3);
+    const request={type:'historyVersion',instance:'page',repo:c.repo,owner:c.owner,session:'s',questionKey:'__unbound__',target:'1',targetVersion:'v2',historyVersion:'v1'};
+    let pending=receive(request);finish({original:'old',options:[{label:'A',after:'old',reason:'hidden'}]});await pending;
+    assert.deepEqual(messages.findLast(m=>m.type==='historyVersion').options,[{label:'A',after:'old'}]);
+    pending=receive(request);rows=[{key:'q',question:{id:'Q',file:'r.txt',quote:'q'},snapshot:'[]',entries:[{id:'1',version:'v2',versions:['v1','v2']}]}];finish({original:'stale',options:[]});await pending;
+    assert.equal(messages.filter(m=>m.type==='historyVersion').length,1);
+    rows=[];pending=receive(request);version='v3';finish({original:'stale',options:[]});await pending;
+    assert.equal(messages.filter(m=>m.type==='historyVersion').length,1);
+    version='v2';pending=receive(request);session='next';finish({original:'stale',options:[]});await pending;
+    assert.equal(messages.filter(m=>m.type==='historyVersion').length,1);assert.equal(calls.length,4);
+});
+
 test('finish rejects a queued action from the previously displayed project', async () => {
     let receive; const calls=[];
     const a={repo:'/fixture-a',owner:'state',id:'1',version:'v1'}, b={...a,repo:'/fixture-b',version:'v2'};

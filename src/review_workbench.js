@@ -222,7 +222,7 @@ function createWorkbench(vscode, context, services) {
         const set = new Set(scope && services.session && context.workspaceState ? postponed(scope) : []);
         return services.directory().filter(item => lastRecords.has(item.id)).map(item => {
             const record = lastRecords.get(item.id), unbound = !(record.data.edit.questions || []).length;
-            return {...item, postponed: set.has(item.id), ...(unbound ? {card:{original:record.data.original,options:options(record.data),fact_evidence:record.data.fact_evidence || [],excerpt_views:record.data.excerpt_views || [],excerpt_conflict:record.data.excerpt_conflict,postponed:set.has(item.id)}} : {})};
+            return {...item, postponed: set.has(item.id), ...(unbound && record.c.version === item.version ? {versions:record.data.edit.versions, generation:record.data.edit.generation, card:{original:record.data.original,options:options(record.data),fact_evidence:record.data.fact_evidence || [],excerpt_views:record.data.excerpt_views || [],excerpt_conflict:record.data.excerpt_conflict,postponed:set.has(item.id)}} : {})};
         });
     };
     async function setPostponed(c, value) {
@@ -948,17 +948,21 @@ function createWorkbench(vscode, context, services) {
             return;
         }
         if (message.type === 'historyVersion') {
-            const session=services.session?.(active);
+            const scope=active, session=services.session?.(scope);
             if (message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==session) return;
-            const row=questionTable(active).find(item=>item.key===message.questionKey);
-            const entry=row?.entries.find(item=>item.id===message.target && item.version===message.targetVersion);
+            const findEntry=()=>{
+                const rows=questionTable(active);
+                const entries=message.questionKey==='__unbound__' ? directory().filter(item=>!rows.some(row=>row.entries.some(entry=>entry.id===item.id))) : rows.find(item=>item.key===message.questionKey)?.entries || [];
+                return entries.find(item=>item.id===message.target && item.version===message.targetVersion && item.versions?.includes(message.historyVersion));
+            };
+            const entry=findEntry();
             if (!entry?.versions?.includes(message.historyVersion)) return;
             try {
-                const result=await services.inspectVersion(active,entry.id,message.historyVersion);
-                if (services.session?.(active)!==session || !questionTable(active).some(item=>item.key===row.key && item.entries.some(e=>e.id===entry.id && e.version===entry.version && e.versions.includes(message.historyVersion)))) return;
-                post({type:'historyVersion',session,questionKey:row.key,target:entry.id,targetVersion:entry.version,historyVersion:message.historyVersion,
+                const result=await services.inspectVersion(scope,entry.id,message.historyVersion);
+                if (active.repo!==scope.repo || active.owner!==scope.owner || services.session?.(active)!==session || !findEntry()) return;
+                post({type:'historyVersion',session,questionKey:message.questionKey,target:entry.id,targetVersion:entry.version,historyVersion:message.historyVersion,
                     original:result.original,options:options(result).map(({label,after})=>({label,after}))});
-            } catch(error) {post({type:'historyVersion',session,questionKey:row.key,target:entry.id,targetVersion:entry.version,historyVersion:message.historyVersion,error:error.message});}
+            } catch(error) {if (active.repo===scope.repo && active.owner===scope.owner && services.session?.(active)===session && findEntry()) post({type:'historyVersion',session,questionKey:message.questionKey,target:entry.id,targetVersion:entry.version,historyVersion:message.historyVersion,error:error.message});}
             return;
         }
         if (message.type === 'noteSelection') {
