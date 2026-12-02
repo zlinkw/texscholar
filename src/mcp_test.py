@@ -729,6 +729,45 @@ class MCP(unittest.TestCase):
             again=Server(server.registrations).call('read_paper_background', {'project':str(root),'state':'reply.tex'})
             self.assertEqual(again['entries'], [entry])
 
+    def test_link_after_roles_keeps_local_roles_and_existing_background(self):
+        from paper_background import link, read, write, read_roles, write_roles
+        server = self.server(); storage = server.registrations.parent
+        old = self.root / 'old'; old.mkdir()
+        current = self.root / 'current'; current.mkdir()
+        other = self.root / 'other'; other.mkdir()
+        entry = {'kind':'background','text':'已有论文背景','evidence':'author','source':''}
+        source = write(storage, old, 'reply.tex', 0, [entry])
+        record = {'owner':'main.tex','files':[{'file':'main.tex','roles':['manuscript'],'root':None}],'structure':[]}
+        confirmed = write_roles(storage, current, 'reply.tex', 0, record)
+        linked = link(storage, current, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])
+        self.assertEqual(linked['entries'], [entry]); self.assertEqual(read_roles(storage, current), confirmed)
+        self.assertIsNone(read_roles(storage, old)['record'])
+        self.assertEqual(link(storage, current, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])['entries'], [entry])
+        write_roles(storage, current, 'reply.tex', 1, {**record, 'structure':[{'file':'new'}]})
+        self.assertIsNone(read_roles(storage, old)['record'])
+        write(storage, other, 'reply.tex', 0, [entry])
+        with self.assertRaisesRegex(ValueError, '已有背景'):
+            link(storage, other, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])
+        conflict = self.root / 'conflict'; conflict.mkdir()
+        write_roles(storage, old, 'reply.tex', 0, record)
+        write_roles(storage, conflict, 'reply.tex', 0, {**record, 'owner':'other.tex'})
+        with self.assertRaisesRegex(ValueError, '文件角色不同'):
+            link(storage, conflict, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])
+        self.assertEqual(read(storage, conflict, 'reply.tex')['entries'], [])
+        self.assertEqual(read(storage, old, 'reply.tex')['entries'], [entry])
+
+    def test_mcp_reads_explicitly_linked_background_after_role_confirmation(self):
+        from paper_background import link, write, write_roles
+        server = self.server(); storage = server.registrations.parent
+        old = self.root / 'old-position'; old.mkdir()
+        entry = {'kind':'background','text':'保留原论文背景','evidence':'author','source':''}
+        source = write(storage, old, 'reply.tex', 0, [entry])
+        record = {'owner':'main.tex','files':[{'file':'main.tex','roles':['manuscript'],'root':None}],'structure':[]}
+        write_roles(storage, self.root, 'reply.tex', 0, record)
+        link(storage, self.root, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])
+        result = server.call('read_paper_background', {'project':str(self.root),'state':'reply.tex'})
+        self.assertEqual(result['entries'], [entry])
+
     def test_explicit_background_link_shares_one_revision_without_overwriting_target(self):
         from paper_background import link, read, write
         server=self.server(); storage=server.registrations.parent

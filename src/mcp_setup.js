@@ -283,7 +283,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             if (!chosen) return;
             if (chosen.index === -2) {
                 const available = await invoke('list');
-                const source = await vscode.window.showQuickPick(available.choices.map(item=>({label:item.project,description:item.state,detail:'版本 '+item.revision,item})),
+                const source = await vscode.window.showQuickPick(available.choices.filter(item=>item.project!==data.project || item.state!==data.state).map(item=>({label:item.project,description:item.state,detail:'版本 '+item.revision,item})),
                     {title:'明确选择同一篇论文的原背景',placeHolder:'关联后两个位置共享背景；不同论文不要关联'});
                 if (!source) return;
                 await invoke('link', {state:data.state,source:{project:source.item.project,state:source.item.state},revision:source.item.revision});

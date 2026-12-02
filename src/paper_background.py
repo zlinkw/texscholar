@@ -40,6 +40,7 @@ def connect(storage):
     db.execute('CREATE TABLE IF NOT EXISTS aliases (root TEXT NOT NULL, owner TEXT NOT NULL, paper_id INTEGER NOT NULL REFERENCES papers(id), PRIMARY KEY(root, owner))')
     db.execute('CREATE TABLE IF NOT EXISTS personal (slot INTEGER PRIMARY KEY CHECK(slot=1), profile_id TEXT NOT NULL, revision INTEGER NOT NULL, entries TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS paper_roles (paper_id INTEGER PRIMARY KEY REFERENCES papers(id), revision INTEGER NOT NULL, record TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS project_roles (root TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)')
     return db
 
 
@@ -59,6 +60,10 @@ def read_roles(storage, root):
         raise ValueError('Background database is not a regular file')
     with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as db:
         paper = _paper_for_root(db, project)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_roles'").fetchone():
+            local = db.execute('SELECT revision,record FROM project_roles WHERE root=?', (project,)).fetchone()
+            if local:
+                return {'revision':local[0], 'record':json.loads(local[1])}
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_roles'").fetchone():
             return {'revision': 0, 'record': None}
         row = db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (paper,)).fetchone() if paper else None
@@ -80,13 +85,17 @@ def write_roles(storage, root, review_owner, revision, record):
                 db.execute('INSERT INTO aliases(root,owner,paper_id) VALUES(?,?,?)', (project, owner, paper))
             elif not db.execute('SELECT 1 FROM aliases WHERE root=? AND owner=? AND paper_id=?', (project, owner, paper)).fetchone():
                 raise ValueError('该项目已有论文资料，但审核归属未明确关联；请先核对并显式关联。')
-            row = db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (paper,)).fetchone()
+            local = db.execute('SELECT revision,record FROM project_roles WHERE root=?', (project,)).fetchone()
+            row = local or db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (paper,)).fetchone()
             if (row[0] if row else 0) != revision:
                 raise ValueError('文件角色已变化，请重新读取后确认；未覆盖。')
             if row and json.loads(row[1])['owner'] != record['owner']:
                 raise ValueError('已有角色登记保留原拥有文件；不能自动搬迁。')
-            db.execute('INSERT INTO paper_roles(paper_id,revision,record) VALUES(?,?,?) ON CONFLICT(paper_id) DO UPDATE SET revision=excluded.revision,record=excluded.record',
-                       (paper, revision + 1, json.dumps(record, ensure_ascii=False)))
+            if local:
+                db.execute('UPDATE project_roles SET revision=?,record=? WHERE root=?', (revision + 1, json.dumps(record, ensure_ascii=False), project))
+            else:
+                db.execute('INSERT INTO paper_roles(paper_id,revision,record) VALUES(?,?,?) ON CONFLICT(paper_id) DO UPDATE SET revision=excluded.revision,record=excluded.record',
+                           (paper, revision + 1, json.dumps(record, ensure_ascii=False)))
     return read_roles(storage, root)
 
 
@@ -199,15 +208,29 @@ def link(storage, root, owner, source, revision):
     with closing(connect(storage)) as db:
         with db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute('SELECT 1 FROM aliases WHERE root=? AND owner=?', (project,owner)).fetchone():
-                raise ValueError('当前论文已有背景；未覆盖。')
+            current = db.execute('SELECT p.id,p.revision,p.entries FROM papers p JOIN aliases a ON a.paper_id=p.id WHERE a.root=? AND a.owner=?', (project,owner)).fetchone()
             row = db.execute('SELECT p.id,p.revision FROM papers p JOIN aliases a ON a.paper_id=p.id WHERE a.root=? AND a.owner=?', (source['project'],source['state'])).fetchone()
+            if current and (current[1] != 0 or json.loads(current[2])) and not (row and current[0] == row[0] and row[1] == revision):
+                raise ValueError('当前论文已有背景；未覆盖。')
             if not row or row[1] != revision:
                 raise ValueError('原论文背景已变化，请重新选择。')
             existing = _paper_for_root(db, project)
-            if existing is not None and existing != row[0]:
-                raise ValueError('当前项目已关联其他论文资料；未覆盖或合并。')
-            db.execute('INSERT INTO aliases(root,owner,paper_id) VALUES(?,?,?)', (project,owner,row[0]))
+            if current and current[0] == row[0]:
+                pass
+            elif existing is not None:
+                if not current or current[0] != existing or current[1] != 0 or json.loads(current[2]):
+                    raise ValueError('当前论文已有背景；未覆盖。')
+                if db.execute('SELECT COUNT(*) FROM aliases WHERE paper_id=?', (existing,)).fetchone()[0] != 1:
+                    raise ValueError('当前论文资料已被其他位置使用；未覆盖或合并。')
+                target_roles = db.execute('SELECT revision,record FROM project_roles WHERE root=?', (project,)).fetchone() or db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (existing,)).fetchone()
+                source_roles = db.execute('SELECT revision,record FROM project_roles WHERE root=?', (source['project'],)).fetchone() or db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (row[0],)).fetchone()
+                if target_roles and source_roles and json.loads(target_roles[1]) != json.loads(source_roles[1]):
+                    raise ValueError('两处文件角色不同，请先按文件角色确认流程核对；未关联。')
+                if target_roles:
+                    db.execute('INSERT INTO project_roles(root,revision,record) VALUES(?,?,?) ON CONFLICT(root) DO UPDATE SET revision=excluded.revision,record=excluded.record', (project,*target_roles))
+                db.execute('UPDATE aliases SET paper_id=? WHERE root=? AND owner=?', (row[0],project,owner))
+            else:
+                db.execute('INSERT INTO aliases(root,owner,paper_id) VALUES(?,?,?)', (project,owner,row[0]))
     return read(storage,root,owner)
 
 
