@@ -351,6 +351,16 @@
         "category": "TeXScholar"
       },
       {
+        "command": "localLatex.addTaskMaterial",
+        "title": "将所选内容加入本次任务材料",
+        "category": "TeXScholar"
+      },
+      {
+        "command": "localLatex.manageTaskMaterials",
+        "title": "查看和整理本次任务材料",
+        "category": "TeXScholar"
+      },
+      {
         "command": "localLatex.interfaceGuide",
         "title": "章节树、界面汉化与原生布局指引",
         "category": "TeXScholar"
@@ -636,6 +646,16 @@
           "command": "localLatex.addWritingContext",
           "when": "editorLangId == latex && isWorkspaceTrusted",
           "group": "writing@90"
+        },
+        {
+          "command": "localLatex.addTaskMaterial",
+          "when": "resourceScheme == file && isWorkspaceTrusted",
+          "group": "writing@91"
+        },
+        {
+          "command": "localLatex.manageTaskMaterials",
+          "when": "resourceScheme == file && isWorkspaceTrusted",
+          "group": "writing@92"
         }
       ],
       "localLatex.writingChecks": [

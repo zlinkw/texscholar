@@ -174,6 +174,30 @@ test('selected source omits machine state, preserves Unicode and rejects dirty o
     assert.throws(() => selectedScope(editor, folder), /先保存/);
 });
 
+test('task materials retain multiple source selections and code point evidence offsets', async () => {
+    const writing=require('./writing'), handlers=new Map(), folder={name:'paper',uri:{scheme:'file',fsPath:'/paper'}};
+    let text='前😀A 后 B',editor={document:{uri:{scheme:'file',fsPath:'/paper/main.tex'},languageId:'latex',getText:()=>text,offsetAt:x=>x},
+        selections:[{start:0,end:3,isEmpty:false},{start:7,end:8,isEmpty:false}]};
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},extensions:{onDidChange:()=>({dispose(){}})},
+        workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder:()=>folder,onDidChangeConfiguration:()=>({dispose(){}}),findFiles:async()=>[],
+            createFileSystemWatcher:()=>({dispose(){},onDidCreate:()=>({dispose(){}})}),onDidChangeWorkspaceFolders:()=>({dispose(){}})},
+        window:{get activeTextEditor(){return editor;},onDidChangeWindowState:()=>({dispose(){}}),showInformationMessage:()=>{},showErrorMessage:m=>{throw Error(m);}},
+        commands:{registerCommand:(id,fn)=>{handlers.set(id,fn);return {dispose(){}};},getCommands:async()=>[],executeCommand:async()=>{}}};
+    await writing.activate({subscriptions:[],globalState:{get:(_,fallback)=>fallback}},vscode).ready;
+    await handlers.get('localLatex.addTaskMaterial')();
+    text='前😀,42\n';editor={document:{uri:{scheme:'file',fsPath:'/paper/results.csv'},getText:()=>text,offsetAt:x=>x},selections:[{start:4,end:6,isEmpty:false}]};
+    await handlers.get('localLatex.addTaskMaterial')();
+    const entries=writing.projectMaterials('/paper'), request=writing.materialRequest('/paper');
+    assert.equal(entries.length,3);assert.equal(request.scopes[0].quote,'前😀');assert.equal(request.evidence_scopes[0].quote,'42');
+    assert.equal(request.evidence_scopes[0].start,3);assert.deepEqual(request.ids,[]);
+    assert.throws(()=>writing.selectedMaterial(editor,folder,{start:2,end:3,isEmpty:false}),/Unicode/);
+    const picks=[items=>items[0],items=>items.find(item=>item.id==='down'),items=>items[2],items=>items.find(item=>item.id==='remove'),()=>undefined];
+    vscode.window.showQuickPick=async items=>picks.shift()(items);
+    await handlers.get('localLatex.manageTaskMaterials')();
+    assert.deepEqual(writing.projectMaterials('/paper').map(item=>item.value.quote),['B','前😀']);
+    writing.consumeMaterials(entries);assert.equal(writing.projectMaterials('/paper').length,0);
+});
+
 test('response task instructs the actual accepted manuscript and update path', async () => {
     const {TASKS,taskRequest}=require('./mcp_setup');
     const response=TASKS.find(task=>task.id==='response');

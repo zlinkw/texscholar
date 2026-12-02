@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AV-B3 实施：章节向导读取实际标题、区分同名行号，可选择是否包含下级，并可与本项目临时材料清单合并；清单支持多文件选区、逐项移除与排序，CSV/JSON/log 以只读证据和 Unicode 码点范围交接。证据内容在读取时核对所选原文；章节选择保留 CRLF，与实际 read_context 源文本一致。AV-B3-node3 受影响 writing 测试、AV-B3-python2 五项 MCP 回归均真实 exit 0，覆盖多层重复章节、MD、CSV/JSON/log、中文和补充平面字符。各子进程 FakeHost、专属根与私有端点、命令及日志见对应目录。node1 因 Python 夹具配置及测试桩缺失真实 exit 1，修正后 node2/3 exit 0，保留原记录。
+
+AV-B3-ui1/2 实看真实界面中的多文件材料预览，ui2 的实际请求经隔离 read_context 逐字匹配；未发送。ui3 误点同名文件树使选择器取消，observer/outer 真实 exit 1；ui4 未设置专属自定义对话框，确认对话框未被 CDP 选择器找到，observer/outer 真实 exit 1。ui5 实看重复标题第 7 行、仅本级和确认预览，host/observer/outer 均 0。ui6/7/8 实看章节与 MD、CSV 材料合并流程，host/observer 均 0，但 outer 均因 Default 前景 HWND 前中后有变化而为 1，原因未知，不能改签为 outer 通过；各轮输入桌面为 Default、专属宿主不在 Default、桌面关闭无剩余窗口。ui7 组合预览截图 ui-021d25224ff945dd84720d69c3f488d9.png 已实看，选第 7 行且不含下级；以同一实际 UI 请求运行隔离 read_context，真实 exit 0，逐字核对 MD、CSV 与 CRLF 章节范围。专属 profile/workspace 的自动翻译 false 及标题/单段/批量测试阻断已核，未发送、未调用真实 MCP 或实网 AI。全部运行、截图及首败保留在 AV-B3-ui*。
+
+AV-B2 功能批 74ce02bd7a0c5177e9cd8565cc6ae7c6e6b666be 普通提交，HTTP/1.1 进程级普通快进 push 与 fetch 均 exit 0，HEAD 与 origin/master 一致；日志见 AV-B2-git1。
+
 AV-B2 实施：批注管理按现有状态、暂留、用途与当前问题关联项组合筛选，显示问题专属批注或仅挂关联项及实际来源；跨筛选保留选择并单独计数。交接快照保留已注明问题的编号、文件和原文，以区分同编号问题。问题页可取消本题已选，显示本题与其他项数量及共享项影响；共享项仍按编号选择一次。AV-B2-node3 最终受影响非性能组 exit 0，包含问题归属筛选与选中问题批注交接身份；node1/2 也 exit 0。AV-B2-ui1/2 真实隔离界面实看跨两题含共享项的选择、取消、共享提示、来源区分、暂留筛选和筛选外保留；ui2 将选中批注交接到测试桩并核产物仅含所选项，未发送。ui2 MCP 版本检查与 Codex 上下文接收均为测试桩，不访问真实 MCP；翻译关闭和启动阻断正向核验，业务 Python 各自隔离证明、命令与截图在 D:/latex-writing-checks/review-pdf-insertion-20261201/AV-B2-*。UI 宿主/observer/outer 退出均 0，私有桌面关闭且无剩余窗口。
 
 AV-B1 功能批 ed21c5ad034d8da8160f35c6bd97a68fa6c044b7 普通提交；远端预核 6499bd9，进程级 HTTP/1.1 普通快进 push exit 0，fetch exit 0 后 HEAD 与 origin/master 一致。此前文档推送 SSL EOF 仍为历史失败；本次命令及完整日志在 AV-B1-git1。

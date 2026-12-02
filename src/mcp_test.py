@@ -1892,6 +1892,35 @@ class MCP(unittest.TestCase):
             with self.assertRaises(SectionSelectionConflict):
                 section_span(text, r'\section{Ignored}')
 
+    def test_material_scopes_and_duplicate_section_reach_read_context_exactly(self):
+        from ai_context import section_catalog
+        text = ('\\section{Same}\nFirst 😀.\n\\subsection{Child}\nChild text.\n'
+                '\\section{Same}\nSecond.\n\\subsection{Child}\nSecond child.\n')
+        (self.root/'chapters.tex').write_text(text, encoding='utf-8', newline='')
+        evidence='前😀,42\n'; (self.root/'results.csv').write_text(evidence, encoding='utf-8', newline='')
+        headings=section_catalog(text); second=[h for h in headings if h['section']==r'\section{Same}'][1]
+        scope={'file':'chapters.tex',**{k:second[k] for k in ('section','left','right')},'include_subsections':False}
+        start=evidence.index('42'); evidence_scope={'file':'results.csv','start':start,'end':start+2,'quote':'42'}
+        extra_evidence=[]
+        for filename,contents,quote in [('metrics.json','{"说明":"😀精度"}','精度'),('training.log','前😀 loss=0.5\n','loss=0.5')]:
+            (self.root/filename).write_text(contents,encoding='utf-8',newline='')
+            position=contents.index(quote)
+            extra_evidence.append({'file':filename,'start':position,'end':position+len(quote),'quote':quote})
+        (self.root/'opinion.md').write_text('意见：😀补充实验',encoding='utf-8',newline='')
+        opinion={'file':'opinion.md','quote':'😀补充实验','left':'意见：','right':''}
+        args={'project':str(self.root),'state':'reply.tex','ids':[],'scopes':[scope,opinion], 'evidence_scopes':[evidence_scope,*extra_evidence]}
+        result=self.server().call('read_context',args)
+        selection=result['context']['selections'][0]
+        self.assertEqual(text[selection['start']:selection['end']],r'\section{Same}'+'\nSecond.\n')
+        selected=result['context']['selections'][1]
+        self.assertEqual('意见：😀补充实验'[selected['start']:selected['end']],'😀补充实验')
+        self.assertEqual([item['quote'] for item in result['evidence_scopes']],['42','精度','loss=0.5'])
+        args['scopes']=[{**scope,'include_subsections':True}]
+        selection=self.server().call('read_context',args)['context']['selections'][0]
+        self.assertIn('Second child.',text[selection['start']:selection['end']])
+        (self.root/'results.csv').write_text('前😀,43\n',encoding='utf-8',newline='')
+        with self.assertRaises(ValueError):self.server().call('read_context',args)
+
     def test_interrupted_context_reports_actual_owner_without_guessing_or_recovery(self):
         review = self.review()
         review.state['transaction'] = {'commit': 'fixture-intent', 'files': [], 'owner': False}

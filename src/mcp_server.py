@@ -42,7 +42,7 @@ STRINGS = {'type': 'array', 'items': STRING}
 RULE_MODULES = ['core', 'writing', 'abstract', 'introduction', 'method', 'experiments', 'figures', 'response', 'questions', 'backup', 'interface', 'roles', 'feedback']
 MODULES = {'type': 'array', 'items': {'type': 'string', 'enum': RULE_MODULES}}
 RULES = {'modules': MODULES, 'known_rules': schema({'version': STRING, 'modules': MODULES}, ['version', 'modules'])}
-SCOPES = {'type': 'array', 'items': schema({'file': STRING, 'quote': STRING, 'section': STRING, 'left': STRING, 'right': STRING}, ['file'])}
+SCOPES = {'type': 'array', 'items': schema({'file': STRING, 'quote': STRING, 'section': STRING, 'left': STRING, 'right': STRING, 'include_subsections':{'type':'boolean'}}, ['file'])}
 EXCERPT_SOURCE = schema({'file':STRING, 'block_id':STRING, 'source_revision':STRING}, ['file','block_id','source_revision'])
 EXCERPT_SPEC = schema({'file':STRING, 'block_id':STRING, 'start':{'type':'integer'}, 'end':{'type':'integer'}, 'before':STRING,
     'source_revision':STRING, 'root_revision':STRING, 'mode':{'type':'string','enum':['insert','convert','update']},
@@ -54,7 +54,7 @@ FULFILLMENT = schema({'request': STRING, 'request_version': STRING, 'request_tex
     'option': {'type':'string', 'enum':['A','B','C']}, 'start': {'type':'integer'}, 'end': {'type':'integer'}, 'quote': STRING,
     'explanation': STRING, 'status': {'type':'string', 'enum':['attempted','partial','author','evidence']}},
     ['request','request_version','request_text','option','start','end','quote','explanation','status'])
-EVIDENCE_SCOPES = {'type':'array', 'items':schema({'file':STRING, 'start':{'type':'integer'}, 'end':{'type':'integer'}}, ['file','start','end'])}
+EVIDENCE_SCOPES = {'type':'array', 'items':schema({'file':STRING, 'start':{'type':'integer'}, 'end':{'type':'integer'}, 'quote':STRING}, ['file','start','end'])}
 BACKGROUND_ENTRY = schema({'kind':{'type':'string','enum':['background','method','data','constraints','other']}, 'text':STRING,
     'evidence':{'type':'string','enum':['author','source','unconfirmed']}, 'source':STRING, 'scope':STRING}, ['kind','text','evidence','source'])
 PERSONAL_ENTRY = schema({'category':{'type':'string','enum':['writing','response','review','other']}, 'text':STRING, 'enabled':{'type':'boolean'}}, ['category','text','enabled'])
@@ -622,6 +622,7 @@ class Server:
             if 'scopes' in args:
                 if not isinstance(args['scopes'], list) or any(not isinstance(s, dict) or not isinstance(s.get('file'), str)
                     or not s['file'] or any(not isinstance(s[k], str) for k in ('quote', 'section', 'left', 'right') if k in s)
+                    or 'include_subsections' in s and (type(s['include_subsections']) is not bool or 'section' not in s)
                     for s in args['scopes']):
                     raise Conflict('scopes must be an array of file and string selectors')
                 if any(Path(s['file']).suffix.lower() in ('.txt', '.md') and (not s.get('quote') or 'section' in s) for s in args['scopes']):

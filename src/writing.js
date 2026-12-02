@@ -1,10 +1,15 @@
 'use strict';
 const path = require('node:path');
-function selectedScope(editor, folder) {
+function assertCharacterBoundaries(text,start,end) {
+    const inside=at=>at>0 && at<text.length && /[\uD800-\uDBFF]/.test(text[at-1]) && /[\uDC00-\uDFFF]/.test(text[at]);
+    if (inside(start) || inside(end)) throw new Error('选区不能分割一个 Unicode 字符。');
+}
+function selectedScope(editor, folder, selection = editor.selection) {
     if (editor.document.isDirty) throw new Error('请先保存当前文件，再添加写作上下文；未自动保存或编译。');
     const source = require('./review_positions').view(editor.document.getText());
     if (!source) throw new Error('审核状态注释边界异常，请先核对。');
-    let start = editor.document.offsetAt(editor.selection.start), end = editor.document.offsetAt(editor.selection.end);
+    let start = editor.document.offsetAt(selection.start), end = editor.document.offsetAt(selection.end);
+    assertCharacterBoundaries(editor.document.getText(),start,end);
     if (source.start !== undefined) {
         if (start === end ? start >= source.start && start < source.end : start < source.end && end > source.start)
             throw new Error('请选择正文位置；审核状态记录不作为写作上下文。');
@@ -15,6 +20,43 @@ function selectedScope(editor, folder) {
     if (!file || path.isAbsolute(file) || file.split(path.sep).includes('..')) throw new Error('当前文件不在所选论文工作区内。');
     return {project: folder.uri.fsPath, scopes: [{file: file.split(path.sep).join('/'), quote: source.body.slice(start, end),
         left: source.body.slice(Math.max(0, start - 120), start), right: source.body.slice(end, end + 120)}]};
+}
+const materials = [];
+function selectedMaterial(editor, folder, selection) {
+    const file=editor.document.uri.fsPath, ext=path.extname(file).toLowerCase();
+    if (selection.isEmpty) throw new Error('请先明确选择需要加入的文字。');
+    const relative=path.relative(folder.uri.fsPath,file);
+    if (!relative || path.isAbsolute(relative) || relative.split(path.sep).includes('..') || relative.split(path.sep).some(part=>['.git','.codex-review','.latex-build','node_modules','clean_dir'].includes(part.toLowerCase()))) throw new Error('材料不在可读取的项目源文件范围内。');
+    if (['.tex','.txt','.md'].includes(ext)) {
+        const request=selectedScope(editor,folder,selection);
+        return {project:request.project,kind:'scope',value:request.scopes[0]};
+    }
+    if (!['.csv','.json','.log'].includes(ext)) throw new Error('请选择 LaTeX、TXT、Markdown、CSV、JSON 或日志文件。');
+    if (editor.document.isDirty) throw new Error('请先保存当前证据文件。');
+    const text=editor.document.getText(), start=editor.document.offsetAt(selection.start), end=editor.document.offsetAt(selection.end);
+    assertCharacterBoundaries(text,start,end);
+    const value={file:relative.split(path.sep).join('/'),start:Array.from(text.slice(0,start)).length,end:Array.from(text.slice(0,end)).length,quote:text.slice(start,end)};
+    return {project:folder.uri.fsPath,kind:'evidence',value};
+}
+function materialRequest(project) {
+    const entries=materials.filter(item=>item.project===project), scopes=entries.filter(item=>item.kind==='scope').map(item=>item.value), evidence_scopes=entries.filter(item=>item.kind==='evidence').map(item=>item.value);
+    return {project,ids:[],...(scopes.length ? {scopes} : {}),...(evidence_scopes.length ? {evidence_scopes} : {})};
+}
+function projectMaterials(project) {return materials.filter(item=>item.project===project);}
+function consumeMaterials(entries) {for (const entry of entries) {const index=materials.indexOf(entry);if(index>=0) materials.splice(index,1);}}
+async function manageMaterials(vscode, folder) {
+    while (true) {
+        const list=projectMaterials(folder.uri.fsPath);
+        if (!list.length) {vscode.window.showInformationMessage('本项目任务材料清单为空。');return;}
+        const picked=await vscode.window.showQuickPick(list.map((item,index)=>({label:`${index+1}. ${item.value.file} · ${item.kind==='evidence'?'只读证据':'正文／意见'}`,description:item.value.quote,detail:'选中后可移除或调整顺序',item})),
+            {title:'本次任务材料',placeHolder:'选择一条材料进行管理；Esc 完成'});
+        if (!picked) return;
+        const action=await vscode.window.showQuickPick([{label:'上移',id:'up'},{label:'下移',id:'down'},{label:'移除',id:'remove'}],{title:'管理材料：'+picked.item.value.file});
+        if (!action) continue;
+        const index=materials.indexOf(picked.item), peers=projectMaterials(folder.uri.fsPath), ordinal=peers.indexOf(picked.item);
+        if (action.id==='remove') materials.splice(index,1);
+        else {const other=peers[ordinal+(action.id==='up'?-1:1)];if(other){const at=materials.indexOf(other);[materials[index],materials[at]]=[materials[at],materials[index]];}}
+    }
 }
 function activate(context, vscode = require('vscode')) {
     const onboarding = require('./ai_setup').activate(context, vscode);
@@ -39,6 +81,23 @@ function activate(context, vscode = require('vscode')) {
                 keepCurrentChat: true, goal: '读取指定选区或光标位置及其必要上下文，按我随后提供的目标工作；仅添加上下文不授权改写。'});
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.addTaskMaterial', async () => {
+        try {
+            const editor=vscode.window.activeTextEditor;
+            if (!vscode.workspace.isTrusted || !editor || editor.document.uri.scheme!=='file') throw new Error('请在受信任项目中打开材料文件。');
+            const folder=vscode.workspace.getWorkspaceFolder(editor.document.uri);
+            if (!folder) throw new Error('材料不在已打开的论文项目中。');
+            const selections=editor.selections || [editor.selection];
+            const added=selections.map(selection=>selectedMaterial(editor,folder,selection));
+            materials.push(...added);
+            vscode.window.showInformationMessage(`已加入 ${added.length} 条任务材料；可继续选择其他文件，再从 AI 论文助手使用清单。`);
+        } catch(error) {vscode.window.showErrorMessage(error.message);}
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.manageTaskMaterials', async () => {
+        const editor=vscode.window.activeTextEditor, folder=editor && vscode.workspace.getWorkspaceFolder(editor.document.uri);
+        if (!folder) return vscode.window.showErrorMessage('请先打开本项目的文件。');
+        await manageMaterials(vscode,folder);
+    }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.interfaceGuide', async () => {
         const picked = await vscode.window.showQuickPick(['查看完整安装与界面说明', '打开章节目录树', '配置 VS Code 显示语言'],
             {placeHolder: '原生布局和显示语言通过官方界面处理，不写内部数据库'});
@@ -52,4 +111,4 @@ function activate(context, vscode = require('vscode')) {
     }));
     return onboarding;
 }
-module.exports = {activate, selectedScope};
+module.exports = {activate, selectedScope, selectedMaterial, materialRequest, projectMaterials, consumeMaterials, manageMaterials};

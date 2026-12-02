@@ -50,7 +50,7 @@ def read_evidence_scopes(root, requests):
         raise FieldConflict('evidence_scopes', 'Provide explicit project-relative files and character ranges')
     seen, result = {}, []
     for index, item in enumerate(requests):
-        if not isinstance(item, dict) or set(item) != {'file', 'start', 'end'} or not isinstance(item['file'], str) or type(item['start']) is not int or type(item['end']) is not int:
+        if not isinstance(item, dict) or not {'file', 'start', 'end'} <= set(item) <= {'file', 'start', 'end', 'quote'} or not isinstance(item['file'], str) or type(item['start']) is not int or type(item['end']) is not int or 'quote' in item and not isinstance(item['quote'], str):
             raise FieldConflict(f'evidence_scopes[{index}]', 'Provide file, start and end as Unicode character offsets')
         name = item['file']
         if name not in seen:
@@ -59,6 +59,8 @@ def read_evidence_scopes(root, requests):
         start, end = item['start'], item['end']
         if not evidence_range(text, start, end):
             raise FieldConflict(f'evidence_scopes[{index}]', 'Evidence range is outside the source or overlaps review state')
+        if 'quote' in item and text[start:end] != item['quote']:
+            raise Conflict('Evidence selection changed; choose it again')
         result.append({'file':name, 'start':start, 'end':end, 'quote':text[start:end], 'source_revision':digest(raw)})
     if any(path.read_bytes() != raw for path, raw, _ in seen.values()):
         raise Conflict('Evidence changed during reading; reread the selected range')

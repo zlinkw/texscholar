@@ -87,17 +87,46 @@ async function chooseTask(context, vscode, readRoles) {
     const latex = inProject && editor.document.languageId === 'latex';
     const textSelection = inProject && ['discuss', 'selection'].includes(task.id) && /\.(?:txt|md)$/i.test(editor.document.uri.fsPath);
     const hasSelection = (latex || textSelection) && !editor.selection.isEmpty;
+    const materialEntries=require('./writing').projectMaterials(folder.uri.fsPath);
     const scopes = [
         ...(hasSelection ? [{label:'当前选区', id:'selection', description:editor.document.uri.fsPath}] : []),
+        ...(materialEntries.length ? [{label:'本次任务材料清单', id:'materials', description:materialEntries.length+' 条'}] : []),
+        {label:'选择文件中的章节', id:'section'},
         ...(latex ? [{label:'当前文件', id:'file', description:editor.document.uri.fsPath}] : []),
         {label:'选择项目文件', id:'chooseFile'},
         {label:'稍后在 Codex 说明范围', id:'later'}
     ];
-    if (task.id === 'selection' && !hasSelection) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
-    const scope = response ? undefined : task.id === 'selection' ? scopes[0] : await vscode.window.showQuickPick(scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
+    if (task.id === 'selection' && !hasSelection && !materialEntries.length) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
+    const scope = response ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
     if (!scope && !response) return;
-    let readRequest = response?.readRequest;
+    let readRequest = response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine;
     if (scope?.id === 'selection') readRequest = require('./writing').selectedScope(editor, folder);
+    else if (scope?.id === 'materials') {chosenMaterials=materialEntries;readRequest=require('./writing').materialRequest(folder.uri.fsPath);}
+    else if (scope?.id === 'section') {
+        const files=await vscode.workspace.findFiles(new vscode.RelativePattern(folder,'**/*.tex'),EXCLUDE);
+        const picked=await vscode.window.showQuickPick(files.map(uri=>({label:path.relative(folder.uri.fsPath,uri.fsPath).split(path.sep).join('/'),uri})),{title:'选择章节所在文件'});
+        if (!picked) return;
+        if (vscode.workspace.textDocuments?.some(doc=>doc.uri.fsPath===picked.uri.fsPath && doc.isDirty)) throw new Error('章节文件有未保存的编辑，请先保存。');
+        const python=vscode.workspace.getConfiguration('localLatex').get('pythonPath','python');
+        const sections=JSON.parse(await run(python,['-B','-X','utf8',path.join(__dirname,'ai_context.py'),'--project',folder.uri.fsPath,'--file',picked.label],folder.uri.fsPath));
+        const section=await vscode.window.showQuickPick(sections.map(item=>({label:item.section,description:'第 '+item.line+' 行',item})),{title:'选择实际章节',placeHolder:'同名标题按文件和行号区分'});
+        if (!section) return;
+        const children=await vscode.window.showQuickPick([{label:'包含下级章节',value:true},{label:'仅本级正文，不含下级章节',value:false}],{title:'选择章节范围'});
+        if (!children) return;
+        const {section:heading,left,right}=section.item;
+        chosenSectionLine=section.item.line;
+        chosenSection={file:picked.label,section:heading,left,right,include_subsections:children.value};
+        readRequest={project:folder.uri.fsPath,scopes:[chosenSection]};
+        if (materialEntries.length) {
+            const combine=await vscode.window.showQuickPick([{label:'仅使用所选章节',combine:false},{label:'将章节与本次任务材料清单一起使用',combine:true}],{title:'选择任务材料'});
+            if (!combine) return;
+            if (combine.combine) {
+                chosenMaterials=materialEntries;
+                const request=require('./writing').materialRequest(folder.uri.fsPath);
+                readRequest={...request,scopes:[...(request.scopes || []),chosenSection]};
+            }
+        }
+    }
     else if (scope?.id === 'file') {
         if (editor.document.isDirty) throw new Error('当前文件有未保存的编辑，请先核对并保存，或稍后在聊天中说明范围。');
         const file = path.relative(folder.uri.fsPath, editor.document.uri.fsPath);
@@ -124,7 +153,9 @@ async function chooseTask(context, vscode, readRoles) {
     } else extra = await vscode.window.showInputBox({title:'填写自定义任务', prompt:'说明希望完成的任务',
         validateInput:value => value.trim() ? undefined : '请填写自定义任务。'});
     if (extra === undefined) return;
-    const goal = [task.goal, response?.goal, extra.trim()].filter(Boolean).join('\n');
+    const materialOrder=chosenMaterials?.map((item,index)=>`${index+1}. ${item.value.file} · ${item.kind==='evidence'?'只读证据':'正文／意见'} · ${item.value.quote}`).join('\n');
+    const sectionDescription=chosenSection && ['文件：'+chosenSection.file,'章节：'+chosenSection.section+'（第 '+chosenSectionLine+' 行）',chosenSection.include_subsections?'包含下级章节':'不含下级章节'].join('\n');
+    const goal = [task.goal, response?.goal, extra.trim(), materialOrder && '本次材料顺序：\n'+materialOrder].filter(Boolean).join('\n');
     if (!goal) return;
     const commands = await vscode.commands.getCommands(true);
     let keepCurrentChat = true;
@@ -136,7 +167,7 @@ async function chooseTask(context, vscode, readRoles) {
     }
     const destination = commands.includes('chatgpt.addFileToThread') ? (keepCurrentChat ? '当前聊天' : '新聊天') : '剪贴板（需要再次确认）';
     const selectedScope = readRequest?.scopes?.[0];
-    const range = selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
+    const range = chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
         : response ? '精确问题与阶段：\n' + response.preview : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
     const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),
@@ -146,7 +177,7 @@ async function chooseTask(context, vscode, readRoles) {
     const answer = await vscode.window.showInformationMessage(preview,
         {modal:true}, '确认加入');
     if (answer !== '确认加入') return;
-    return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, keepCurrentChat, verify:response?.verify, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
+    return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, keepCurrentChat, verify:response?.verify, materialEntries:chosenMaterials, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
 }
 function activate(context, vscode = require('vscode'), dependencies = {}) {
     let chain = Promise.resolve();
@@ -390,6 +421,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             if (!commands.includes('chatgpt.addFileToThread')) {
                 if (await vscode.window.showWarningMessage('未找到 Codex 的输入区接口。可复制一份合并后的任务说明到 Codex；未更改连接。', '复制完整任务说明') === '复制完整任务说明') {
                     await vscode.env.clipboard.writeText(await taskRequest(goal, roots, setup, undefined, readRequest, taskKind));
+                    if (selected?.materialEntries) require('./writing').consumeMaterials(selected.materialEntries);
                     if (selected) await context.globalState.update('paperTaskKind', selected.taskKind);
                 }
                 return;
@@ -409,6 +441,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             await write(file, await taskRequest(goal, roots, setup, connection, readRequest, taskKind));
             if (!(selected?.keepCurrentChat ?? options.keepCurrentChat) && commands.includes('chatgpt.newChat')) await vscode.commands.executeCommand('chatgpt.newChat');
             await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
+            if (selected?.materialEntries) require('./writing').consumeMaterials(selected.materialEntries);
             if (selected) await context.globalState.update('paperTaskKind', selected.taskKind);
             await vscode.commands.executeCommand('localLatex.checkAIConfiguration');
             const notice = '任务、三方案入口' + (setup ? '与完整环境配置' : connectionError ? '与连接修复要求' : '') + '已合为一份说明，加入 Codex 输入区；请检查并自行发送。';
