@@ -1447,6 +1447,13 @@ class MCP(unittest.TestCase):
         self.assertNotIn({'id':candidate_request['id'], 'version':version}, result['feedback_associations'])
         context = server.call('read_context', {**base, 'ids':[id_]})['context']['items'][id_]
         self.assertEqual(context['fulfillment'], [mapping])
+        receipt = context['feedback_receipt']
+        narrow = server.call('read_context', {**base, 'ids':[id_], 'include_feedback':False, 'known_feedback':[receipt]})['context']['items'][id_]
+        self.assertNotIn('requests', narrow)
+        self.assertNotIn('fulfillment', narrow)
+        selected = {'id':id_, 'version':version, 'request':candidate_request['id']}
+        notes = server.call('read_feedback', {**base, 'notes':[selected]})['items']
+        self.assertEqual([n['text'] for group in notes for n in group['requests']], ['候选要求'])
         updated = [{**o, 'after':o['after'] + ' Again.'} for o in revised]
         server.call('rework_options', {**args, 'version':saved['version'], 'expected_sha256':saved['sha256'],
                                       'spec':{'options':updated, 'discard_annotations':False}})
@@ -2348,6 +2355,35 @@ class MCP(unittest.TestCase):
         self.assertEqual([(hit['file'],hit['line'],hit['command']) for hit in citations['matches']],[('uses.tex',1,r'\citep[see]{one, two}')])
         labels=server.call('find_reference_usages',{'project':str(self.root),'kind':'label','key':'fig:b','files':['uses.tex']})
         self.assertEqual(len(labels['matches']),1);self.assertEqual(labels['matches'][0]['command'],r'\cref{fig:a,fig:b}')
+
+    def test_usage_offsets_include_embedded_state_and_commented_multikey(self):
+        source = (self.root/'reply.tex').read_text(encoding='utf-8') + '\n\\cite{one,% comment\n two}\n\\cref{fig:a,% comment\n fig:b}\n'
+        (self.root/'usage-state.tex').write_text(source, encoding='utf-8')
+        source = (self.root/'usage-state.tex').read_bytes().decode('utf-8')
+        for kind,key in [('citation','two'),('label','fig:b')]:
+            hit=self.server().call('find_reference_usages',{'project':str(self.root),'kind':kind,'key':key,'files':['usage-state.tex']})['matches'][0]
+            self.assertEqual(source[hit['start']:hit['end']],hit['command'])
+            self.assertEqual(hit['line'],source.count('\n',0,hit['start'])+1)
+
+    def test_question_scope_distinguishes_generated_link_from_original_comment(self):
+        question={'id':'Q1','file':'reply.tex','quote':'Thank you.'}
+        path=self.root/'reply.tex'
+        path.write_text(path.read_text(encoding='utf-8')+'\n% CODEX-QUESTION {"quote":"Thank you."}\n',encoding='utf-8')
+        id_=self.apply('propose_options',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
+            'options':[{'label':x,'after':'Candidate '+x+'.','reason':x} for x in 'ABC'],'questions':[question]})['id']
+        base={'project':str(self.root),'state':'reply.tex'}
+        scope={'file':'reply.tex','quote':'Thank you.','question_id':'Q1'}
+        first=self.server().call('read_context',{**base,'ids':[id_],'scopes':[scope]})['context']['selections'][0]
+        single=self.server().call('read_review_question',{**base,'question':question})['context']['selections'][0]
+        self.assertEqual(first,single)
+        self.assertEqual(first['start'],self.review().read('reply.tex').index('Thank you.'))
+        with self.assertRaises(Conflict):
+            self.server().call('read_context',{**base,'scopes':[{'file':'reply.tex','quote':'Thank you.'}]})
+        (self.root/'author-comment.tex').write_text('% Author selected comment.\n% CODEX-QUESTION {"quote":"Author selected comment."}\n',encoding='utf-8')
+        selected=self.server().call('read_context',{**base,'scopes':[{'file':'author-comment.tex','quote':'Author selected comment.','question_id':'Q2'}]})['context']['selections'][0]
+        self.assertEqual(selected['start'],2)
+        ordinary=self.server().call('read_context',{**base,'scopes':[{'file':'author-comment.tex','quote':'Author selected comment.','left':'% '}]})['context']['selections'][0]
+        self.assertEqual(ordinary['start'],2)
 
     def test_ordered_materials_and_reusable_duplicate_section_selectors(self):
         path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8')+'\n\\section{Repeat}\nFirst.\n\\section{Repeat}\nSecond.\n\\subsection{Child}\nChild text.\n',encoding='utf-8')

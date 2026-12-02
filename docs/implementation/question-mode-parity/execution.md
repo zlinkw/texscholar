@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AW-R1 首轮复审返修 1：问题范围显式标明问题身份，复用原文定位并排除生成的 CODEX-QUESTION 链接，普通选区和作者普通注释仍按原方式读取；不请求批注时不返回履行映射及关联，兼容已知反馈回执。核心协议按旧附件与旧服务区分动作；引用使用返回原文件行号及 Unicode 偏移，识别逗号后的 TeX 行尾注释；文件角色契约明确 owner→previous_owner、files→previous_files。
+
+AW-R1-red1 三项定向用例真实 exit 1，分别重现回执双删、带注释多键漏查及问题引用重复；AW-R1-check1 四项通过、一项因 Windows 夹具换行比较错误真实 exit 1，修正后 check2 五项 exit 0，check3 补核作者普通注释及普通选区 exit 0。AW-R1-regression1 受影响非性能 Node 179 项和 Python 9 项均 exit 0；既有未受影响的五批验证复用，不将历史失败改签。
+
+AW-R1-ui1 在私有桌面选择虚构 Q5 并实际准备回复，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-f3e93501c32743f988954aa9562730e6.png 已实看；host/observer/outer exit 0，Default HWND 前中后一致，桌面关闭，翻译 false 且三类翻译启动测试侧阻断。AW-R1-mcp1 真实隔离 stdio 原样执行界面附件首次 read_context 与 read_review_question，二者定位同一问题原文，核 get_instructions、旧附件/旧服务两个版本分支、多键及状态后原文件切片，按公开映射完成首次与已有角色登记的写入回读，exit 0。AW-R1-feedback3 隔离 stdio 用真实返修生成一条履行映射，普通读取保留、禁批注读取隐藏，组合有效回执成功，再精确读取另一条批注，exit 0。feedback1 因复制夹具未登记角色 exit 1，feedback2 因候选未改内容 exit 1；均保留，按虚构夹具确认角色及实际修改后 feedback3 通过。业务 Python 子进程自身证明 FakeHost、专属项目和非默认端点；全部命令、环境、请求、响应及真实退出码在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-R1-*。未访问真实稿、默认管道或实网 AI；不发行安装、不重启。
+
 AW 现任执行者 local/01a23804-e344-78a2-a654-eab48b7e85df，接替 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4；模型 gpt-6.1-terra/high 已实核，旧执行者停写并释放租约。五批冻结后交总控复审，复审前不发行安装。
 
 AW-B5 实施：个人提示词 MCP 可在无项目时读取和按档案身份、revision 更新；传入项目仍核登记。文件角色写入公开完整结构及作者确认和基准字段，沿用原角色保存与冲突检查。AW-B5-check1 受影响 Node 两组、Python 个人提示词、文件角色和 stdio 目录三项均 exit 0。

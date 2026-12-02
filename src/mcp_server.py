@@ -42,7 +42,7 @@ STRINGS = {'type': 'array', 'items': STRING}
 RULE_MODULES = ['core', 'writing', 'abstract', 'introduction', 'method', 'experiments', 'figures', 'response', 'questions', 'backup', 'interface', 'roles', 'feedback']
 MODULES = {'type': 'array', 'items': {'type': 'string', 'enum': RULE_MODULES}}
 RULES = {'modules': MODULES, 'known_rules': schema({'version': STRING, 'modules': MODULES}, ['version', 'modules'])}
-SCOPES = {'type': 'array', 'items': schema({'file': STRING, 'quote': STRING, 'section': STRING, 'left': STRING, 'right': STRING, 'include_subsections':{'type':'boolean'}}, ['file'])}
+SCOPES = {'type': 'array', 'items': schema({'file': STRING, 'quote': STRING, 'question_id':{**STRING, 'description':'For an explicitly selected reviewer question, locate its original quote excluding generated CODEX-QUESTION links.'}, 'section': STRING, 'left': STRING, 'right': STRING, 'include_subsections':{'type':'boolean'}}, ['file'])}
 EXCERPT_SOURCE = schema({'file':STRING, 'block_id':STRING, 'source_revision':STRING}, ['file','block_id','source_revision'])
 EXCERPT_SPEC = schema({'file':STRING, 'block_id':STRING, 'start':{'type':'integer'}, 'end':{'type':'integer'}, 'before':STRING,
     'source_revision':STRING, 'root_revision':STRING, 'mode':{'type':'string','enum':['insert','convert','update']},
@@ -94,7 +94,7 @@ TOOLS = [
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
     ('read_file_roles', 'Read exact registered project file roles and structure before author-confirmed changes.', schema(BASE, ['project']), True),
-    ('write_file_roles', 'Save only the complete author-confirmed file map. Copy previous_owner, previous_files, structure and revision from read_file_roles; choose owner and files only as confirmed by the author, and use file_sha256[owner] as owner_sha256.', schema({**BASE, 'spec':ROLE_SPEC}, ['project','spec']), False),
+    ('write_file_roles', 'Save only the complete author-confirmed file map. From read_file_roles copy owner to previous_owner, files to previous_files, and copy structure and revision unchanged. Choose owner and files only as confirmed by the author; use file_sha256[owner] as owner_sha256.', schema({**BASE, 'spec':ROLE_SPEC}, ['project','spec']), False),
     ('read_personal_prompts', 'Read this VS Code profile’s personal cross-paper preferences; project is optional. Inherit general SKILL rules rather than copying them.', schema(BASE), True),
     ('write_personal_prompts', 'Update this profile only when the author explicitly requests a cross-paper preference; project is optional. Pass exact profile_id and revision, preserve other entries.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
@@ -434,6 +434,8 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         item.update(id=id_, requests=[{**note, 'purpose':note.get('purpose', 'revision')} for note in edit.get('requests', []) if note['status'] == 'open'])
         if not include_feedback:
             item.pop('requests')
+            item.pop('feedback_associations', None)
+            item.pop('fulfillment', None)
         if edit.get('kind') == 'response':
             item['response_readiness'] = review.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
             if item['response_readiness']['ready'] and edit.get('freshness') == 'needs-recheck':
@@ -488,16 +490,18 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
             option_payload = payload
         item.update(version=edit['versions'][-1], original=payload['before'],
                     options=[review.option_view(edit,option_payload,edit['versions'][-1],option) for option in options],
-                    intent=payload.get('intent'), fulfillment=payload.get('fulfillment', []), protected_terms=payload.get('protected_terms', []),
+                    intent=payload.get('intent'), protected_terms=payload.get('protected_terms', []),
                     fact_evidence=review.evidence_status(payload.get('fact_evidence', [])), fewer_options_reason=payload.get('fewer_options_reason', ''),
                     left=payload['left'], right=payload['right'])
+        if include_feedback:
+            item['fulfillment'] = payload.get('fulfillment', [])
         from review_facts import changes as fact_changes
         item['fact_changes'] = {o['label']:fact_changes(payload['before'], o['after'], payload.get('protected_terms', [])) for o in item['options']}
         receipt = review.feedback_receipt(id_)
         item['feedback_receipt'] = receipt
         if receipt in (known_feedback or []):
             for key in ('original', 'options', 'requests'):
-                item.pop(key)
+                item.pop(key, None)
             item['feedback_reused'] = True
         text = read(edit['file'])
         try:
@@ -701,7 +705,8 @@ class Server:
                     raise Conflict('ids and files must be arrays of nonempty strings')
             if 'scopes' in args:
                 if not isinstance(args['scopes'], list) or any(not isinstance(s, dict) or not isinstance(s.get('file'), str)
-                    or not s['file'] or any(not isinstance(s[k], str) for k in ('quote', 'section', 'left', 'right') if k in s)
+                    or not s['file'] or any(not isinstance(s[k], str) for k in ('quote', 'question_id', 'section', 'left', 'right') if k in s)
+                    or 'question_id' in s and ('quote' not in s or 'section' in s)
                     or 'include_subsections' in s and (type(s['include_subsections']) is not bool or 'section' not in s)
                     for s in args['scopes']):
                     raise Conflict('scopes must be an array of file and string selectors')
@@ -779,7 +784,7 @@ class Server:
                 raise Conflict('This exact question is not registered in the current review')
             ids = [entry['id'] for entry in row['entries']]
             roles = scan_roles(root, self.registrations.parent, self.migration_record)
-            context = ai_context(review, roles, ids=ids, scopes=[{'file':question['file'], 'quote':question['quote']}])
+            context = ai_context(review, roles, ids=ids, scopes=[{'file':question['file'], 'quote':question['quote'], 'question_id':question['id']}])
             verify_read(review)
             return {'question':row, 'pending_ids':[entry['id'] for entry in row['entries'] if entry['status'] in PENDING],
                     'context':context, 'plugin_version':VERSION}

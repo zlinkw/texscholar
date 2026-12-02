@@ -1099,7 +1099,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (action === 'manuscript' ? stage.readiness.ready && !blocked.length : stage.phase !== expected[action] || !stage.readiness.ready || blocked.length) throw new Error('正文条件或回复状态已变化，请重新核对。');
             const ids = [...new Set([...(row?.entries || []).filter(entry => action === 'manuscript' ? entry.kind === 'manuscript' : entry.status === 'accepted' || action === 'review' && entry.kind === 'response').map(entry => entry.id), ...(action === 'manuscript' ? blocked.flatMap(entry=>entry.readiness.blockers || []) : [])])];
             if (action === 'manuscript') for (const id of ids) if (state.edits[id]) cleanBuffers(c,state.edits[id].file);
-            const request = {project:c.repo,state:c.owner,ids,scopes:[{file:question.file,quote:question.quote}],expected_plugin_version:require('../package.json').version};
+            const request = {project:c.repo,state:c.owner,ids,scopes:[{file:question.file,quote:question.quote,question_id:question.id}],expected_plugin_version:require('../package.json').version};
             const questionRequest = {project:c.repo,state:c.owner,question,expected_plugin_version:require('../package.json').version};
             const goal = action === 'manuscript' ? '先准备必要正文的返修，不生成回复候选' : action === 'review' ? '按所选问题的现有待审回复及批注准备返修，保留原编号' : action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选';
             const text = `请为以下精确问题${goal}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，再调用 read_review_question ${JSON.stringify(questionRequest)} 核对关联与现稿；按需读取作者笔记，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n共享回复的其他关联与阻断：${JSON.stringify(blocked)}\n审核批次：${session}\n`;

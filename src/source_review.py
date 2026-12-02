@@ -286,6 +286,19 @@ def locate(text, needle, left="", right=""):
     return hits[0], hits[0] + len(needle)
 
 
+def locate_question(text, quote):
+    """Locate original reviewer text while retaining offsets past generated link comments."""
+    excluded = [m.span() for m in re.finditer(r'(?m)^[ \t]*%[ \t]*CODEX-QUESTION[^\r\n]*', text)]
+    hits, at = [], 0
+    while quote and (at := text.find(quote, at)) >= 0:
+        if not any(at < end and at + len(quote) > start for start, end in excluded):
+            hits.append(at)
+        at += 1
+    if len(hits) != 1:
+        raise Conflict('Reviewer question quote must match its actual source uniquely')
+    return hits[0], hits[0] + len(quote)
+
+
 def question_source(repo, name):
     relative = Path(name)
     if relative.is_absolute() or '..' in relative.parts:
@@ -1374,10 +1387,7 @@ class Review:
             # Embedded state and generated linkage comments are not original
             # reviewer prose and can repeat the stored quote verbatim.
             source = body(raw.decode('utf-8-sig'))
-            source = re.sub(r'(?m)^[ \t]*%[ \t]*CODEX-QUESTION[^\r\n]*', '', source)
-            start = source.find(question['quote'])
-            if start < 0 or source.find(question['quote'], start + 1) >= 0:
-                raise Conflict('Reviewer question quote must match its actual source uniquely')
+            locate_question(source, question['quote'])
             entry = {k: question[k] for k in ('id', 'file', 'quote')}
             if entry not in normalized:
                 normalized.append(entry)

@@ -177,15 +177,31 @@ def read_usages(root, kind, key, files):
     for file in dict.fromkeys(files):
         path = source_path(root, file, {'.tex'})
         raw = path.read_bytes(); originals[file] = (path, raw)
-        text = body(raw.decode('utf-8-sig'))
-        for token, start, end in commands(text):
+        text = raw.decode('utf-8-sig')
+        if BEGIN in text or END in text:
+            before, state, after = split_state(text)
+            parsed = before + re.sub(r'[^\r\n]', ' ', state) + after
+        else:
+            parsed = text
+        for token, start, end in commands(parsed):
             if token not in supported[kind]: continue
-            at = skip_space(text, end)
-            while at < len(text) and text[at] == '[':
-                at = skip_space(text, group_end(text, at, '[', ']'))
-            if at >= len(text) or text[at] != '{': continue
-            stop = group_end(text, at)
-            if key not in [part.strip() for part in text[at+1:stop-1].split(',')]: continue
+            at = skip_space(parsed, end)
+            while at < len(parsed) and parsed[at] == '[':
+                at = skip_space(parsed, group_end(parsed, at, '[', ']'))
+            if at >= len(parsed) or parsed[at] != '{': continue
+            stop = group_end(parsed, at)
+            arg, pos = parsed[at+1:stop-1], 0
+            clean = []
+            while pos < len(arg):
+                if arg[pos] == '\\':
+                    _, end_token = _command(arg, pos)
+                    clean.append(arg[pos:end_token]); pos = end_token
+                elif arg[pos] == '%':
+                    end_comment = arg.find('\n', pos)
+                    pos = len(arg) if end_comment < 0 else end_comment + 1
+                else:
+                    clean.append(arg[pos]); pos += 1
+            if key not in [part.strip() for part in ''.join(clean).split(',')]: continue
             a, b = paragraph_context(text, start, stop)
             result.append({'file':file, 'line':text.count('\n', 0, start)+1, 'start':start, 'end':stop,
                            'command':text[start:stop], 'context':text[a:b]})

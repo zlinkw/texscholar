@@ -1,6 +1,6 @@
 """Read-only source scopes and comment roles for AI; never editing boundaries."""
 import re
-from source_review import Conflict, locate
+from source_review import Conflict, locate, locate_question
 from review_pdf import _command, _environment_end, heading_end
 
 
@@ -73,7 +73,12 @@ def source_scope(text, spec):
             error.file = spec['file']
             raise
         return (start, end), paragraph_context(text, start, end)
-    start, end = locate(text, spec['quote'], spec.get('left', ''), spec.get('right', ''))
+    if 'question_id' in spec:
+        if not spec['question_id'].strip() or not spec['quote'] or 'left' in spec or 'right' in spec:
+            raise Conflict('Question scope requires an exact question ID and quote without anchors')
+        start, end = locate_question(text, spec['quote'])
+    else:
+        start, end = locate(text, spec['quote'], spec.get('left', ''), spec.get('right', ''))
     return (start, end), paragraph_context(text, start, end)
 
 
