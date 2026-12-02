@@ -70,8 +70,14 @@ async function configureChktex(vscode, context, found) {
     ];
     for (const row of incoming) {
         const own = cfg.inspect(row.key).globalValue;
-        if (equal(own, row.value)) continue;
         const id = ':' + row.key;
+        if (equal(own, row.value)) {
+            if (!saved[id]) {
+                saved[id] = {key: row.key, hadValue: own !== undefined, before: own, applied: row.value};
+                await context.globalState.update('writingSettings', saved);
+            }
+            continue;
+        }
         const prior = saved[id] || {key: row.key, hadValue: own !== undefined, before: own};
         // Command and argument lists must be replaced exactly, not array-merged.
         await cfg.update(row.key, row.value, vscode.ConfigurationTarget.Global, false);
@@ -87,12 +93,16 @@ async function apply(vscode, context, rows, force = false) {
         if (!info || info.defaultValue === undefined && info.defaultLanguageValue === undefined) {result.unavailable.push(row.key); continue;}
         const id = (row.language || '') + ':' + row.key;
         const own = row.language ? info.globalLanguageValue : info.globalValue;
-        const merged = merge(own, row.value);
+        const named = ['latex-workshop.latex.tools', 'latex-workshop.latex.recipes'].includes(row.key) && Array.isArray(own) && Array.isArray(row.value);
+        const namedConflict = named && row.value.some(item => item.name && own.some(existing => existing.name === item.name && !equal(existing, item)));
+        const merged = named ? [...own, ...row.value.filter(item => !own.some(existing => item.name && existing.name === item.name || equal(existing, item)))] : merge(own, row.value);
         // Augment maps/lists without overwriting author-owned scalar choices.
         const owned = saved[id] && equal(own, saved[id].applied);
         const value = force || owned ? overlay(own, row.value) : merged;
+        if (!force && !owned && namedConflict) result.conflicts.push(row.key);
         if (!force && !owned && own !== undefined && !equal(merged, row.value) && equal(own, merged) && !equal(own, row.value)) {
-            result.conflicts.push(row.key); continue;
+            if (!result.conflicts.includes(row.key)) result.conflicts.push(row.key);
+            continue;
         }
         if (equal(own, value)) continue;
         const prior = saved[id] || {key: row.key, language: row.language, hadValue: own !== undefined, before: own};
@@ -106,7 +116,12 @@ async function apply(vscode, context, rows, force = false) {
 }
 async function restore(vscode, context) {
     const saved = {...context.globalState.get('writingSettings', {})}, result = {restored: [], changed: []};
+    const chktexKeys = ['latex-workshop.linting.chktex.exec.path', 'latex-workshop.linting.chktex.exec.args'];
+    const coupled = chktexKeys.map(key => saved[':' + key]);
+    const cfg = vscode.workspace.getConfiguration();
+    const keepChktex = coupled.every(Boolean) && coupled.some(row => !equal(cfg.inspect(row.key)?.globalValue, row.applied));
     for (const [id, row] of Object.entries(saved)) {
+        if (keepChktex && chktexKeys.includes(row.key)) {result.changed.push(row.key); continue;}
         const cfg = vscode.workspace.getConfiguration(undefined, row.language ? {languageId: row.language} : undefined);
         const info = cfg.inspect(row.key);
         if (!info) {result.changed.push(row.key); continue;}

@@ -15,6 +15,27 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_owned_multiline_mcp_args_update_preserves_comments_and_other_settings(self):
+        home=self.root/'codex-home'; home.mkdir(); path=home/'config.toml'
+        original=('# TeXScholar managed MCP connection\n[mcp_servers.texscholar]\ncommand = "old-python" # command note\n'
+                  'args = [\n  "-X", # argument note\n  "utf8",\n  "old launcher",\n]\n'
+                  'enabled = true\nstartup_timeout_sec = 42\napproval_policy = "never"\n'
+                  '[mcp_servers.texscholar.env]\nKEEP = "value"\n[mcp_servers.other]\ncommand = "other"\n')
+        path.write_text(original,encoding='utf-8',newline='')
+        result=configure(home,'new launcher','new-python'); self.assertTrue(result['changed'])
+        text=path.read_text(encoding='utf-8'); parsed=tomllib.loads(text)
+        self.assertEqual(parsed['mcp_servers']['texscholar']['args'],['-X','utf8','new launcher'])
+        self.assertEqual(parsed['mcp_servers']['texscholar']['env'],{'KEEP':'value'})
+        self.assertEqual(parsed['mcp_servers']['texscholar']['startup_timeout_sec'],42)
+        self.assertEqual(parsed['mcp_servers']['other'],{'command':'other'})
+        self.assertIn('# argument note',text); self.assertIn('# command note',text)
+        self.assertFalse(configure(home,'new launcher','new-python')['changed'])
+        unmanaged=self.root/'unmanaged-home'; unmanaged.mkdir()
+        target=unmanaged/'config.toml'; target.write_text('[mcp_servers.texscholar]\ncommand="custom"\n',encoding='utf-8')
+        before=target.read_bytes()
+        with self.assertRaises(ValueError): configure(unmanaged,'new launcher','new-python',True)
+        self.assertEqual(target.read_bytes(),before)
+
     def test_reassociated_block_only_supersedes_the_replaced_range(self):
         from review_blocks import index
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')

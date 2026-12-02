@@ -9,6 +9,42 @@ import uuid
 
 MARKER = '# TeXScholar managed MCP connection\n'
 
+def replace_owned_value(table, field, value):
+    match = re.search(r'(?m)^' + field + r'[ \t]*=[ \t]*', table)
+    line = field + ' = ' + (str(value).lower() if field == 'enabled' else json.dumps(value, ensure_ascii=False))
+    if not match:
+        return table.rstrip('\n') + '\n' + line + '\n'
+    start = match.end()
+    for end in range(start + 1, len(table) + 1):
+        try:
+            tomllib.loads(field + ' = ' + table[start:end])
+        except tomllib.TOMLDecodeError:
+            continue
+        break
+    else:
+        raise ValueError('Managed MCP field has no complete TOML value')
+    old = table[start:end]
+    comments, quote, escaped, index = [], None, False, 0
+    while index < len(old):
+        char = old[index]
+        if quote:
+            if quote.startswith('"') and escaped:
+                escaped = False
+            elif quote.startswith('"') and char == '\\':
+                escaped = True
+            elif old.startswith(quote, index):
+                index += len(quote) - 1; quote = None
+        elif char in ('"', "'"):
+            quote = char * 3 if old.startswith(char * 3, index) else char
+            index += len(quote) - 1
+        elif char == '#':
+            stop = old.find('\n', index)
+            stop = len(old) if stop < 0 else stop
+            comments.append(old[index:stop]); index = stop - 1
+        index += 1
+    prefix = ''.join(comment + '\n' for comment in comments)
+    return table[:match.start()] + prefix + line + table[end:]
+
 def check(home, launcher, python):
     path = Path(home) / 'config.toml'
     if not path.exists():
@@ -69,12 +105,7 @@ def configure(home, launcher, python, connect=False):
             # Preserve author-configured timeouts, approvals and enablement.
             table = '[mcp_servers.texscholar]\n' + original_table
             for field in ('command', 'args', 'enabled'):
-                line = field + ' = ' + (str(wanted[field]).lower() if field == 'enabled' else json.dumps(wanted[field], ensure_ascii=False))
-                pattern = r'(?m)^' + field + r'\s*=.*$'
-                if re.search(pattern, table):
-                    table = re.sub(pattern, lambda m: line, table)
-                else:
-                    table = table.rstrip('\r\n') + '\n' + line + '\n'
+                table = replace_owned_value(table, field, wanted[field])
     if managed:
         next_table = re.search(r'(?m)^\s*\[', text[match.end():])
         end = match.end() + next_table.start() if next_table else len(text)

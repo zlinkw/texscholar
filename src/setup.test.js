@@ -58,6 +58,30 @@ test('owned tool recipes update by name rather than duplicating or erasing other
     assert.equal(values.length, 2); assert.equal(values[1].command, '/second/latexmk');
     assert.equal(overlay({'*.typ': 'keep'}, {'*.pdf': 'workshop'})['*.typ'], 'keep');
 });
+test('unowned tool and recipe names remain unique until explicitly replaced', async () => {
+    const toolsKey='latex-workshop.latex.tools', recipesKey='latex-workshop.latex.recipes';
+    const f=fixture({[':'+toolsKey]:[{name:'local-paper-pdf',command:'author-latexmk'}],[':'+recipesKey]:[{name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['author']}]});
+    const rows=[{key:toolsKey,value:[{name:'local-paper-pdf',command:'plugin-latexmk'}]}, {key:recipesKey,value:[{name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['local-paper-pdf']}]}];
+    const result=await apply(f.vscode,f.context,rows); assert.deepEqual(result.conflicts,[toolsKey,recipesKey]);
+    assert.equal(f.values.get(':'+toolsKey).length,1); assert.equal(f.values.get(':'+toolsKey)[0].command,'author-latexmk');
+    assert.equal((await apply(f.vscode,f.context,rows)).conflicts.length,2);
+    await apply(f.vscode,f.context,rows,true);
+    assert.equal(f.values.get(':'+toolsKey).length,1); assert.equal(f.values.get(':'+toolsKey)[0].command,'plugin-latexmk');
+    assert.deepEqual(f.values.get(':'+recipesKey)[0].tools,['local-paper-pdf']);
+});
+test('restore keeps ChkTeX command and arguments paired when either was changed', async () => {
+    const executable='latex-workshop.linting.chktex.exec.path', args='latex-workshop.linting.chktex.exec.args';
+    for (const changed of [executable,args]) {
+        const f=fixture({[':'+executable]:'chktex',[':'+args]:['-q']});
+        await configureChktex(f.vscode,f.context,{pythonPath:'/python',chktexPath:'/chktex'});
+        if (changed===args) f.values.set(':'+args,[...f.values.get(':'+args),'-v']);
+        else f.values.set(':'+executable,'/another-python');
+        const before=[f.values.get(':'+executable),f.values.get(':'+args)];
+        const result=await restore(f.vscode,f.context);
+        assert.deepEqual([f.values.get(':'+executable),f.values.get(':'+args)],before);
+        assert.deepEqual(new Set(result.changed),new Set([executable,args]));
+    }
+});
 test('platform discovery uses Windows executables and macOS TeX/Homebrew paths without case folding Mac files', () => {
     const winDirs = tools.searchDirectories('win32', {PATH: 'D:\\Bin', LOCALAPPDATA: 'C:\\Local'}, 'C:\\User');
     assert(winDirs.includes('C:\\Local\\Programs\\TinyTeX\\bin\\windows'));
