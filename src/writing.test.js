@@ -183,6 +183,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     assert(!/read_context|expected_plugin_version|"scopes"/.test(preview));
     const packet = await taskRequest(polish.goal, polish.roots, false, undefined, polish.readRequest, polish.taskKind);
     assert(packet.includes('read_context') && packet.includes('expected_plugin_version') && packet.includes('"quote":"原文"'));
+    assert(packet.includes('sci-paper-writing') && packet.includes('rules_receipt') && packet.includes('读取不授权修改正文'));
     const slim = await taskRequest('明确目标', ['/paper'], false, undefined, polish.readRequest, 'polish', {personal_prompts:{entries:['私人哨兵']},entries:[{text:'历史迁移哨兵'}]}, {files:[{file:'无关哨兵.tex'}]});
     assert(slim.includes('明确目标') && slim.includes('"quote":"原文"') && slim.includes('read_personal_prompts'));
     assert(!slim.includes('私人哨兵') && !slim.includes('历史迁移哨兵') && !slim.includes('无关哨兵.tex'));

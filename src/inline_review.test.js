@@ -324,11 +324,28 @@ test('response feedback handoff carries the exact blocked question stage', async
     const q={id:'Q1',file:'review.tex',quote:'Explain this.'};
     const note={id:'n',version:'v1',side:'original',start:0,end:0,quote:'',text:'Please revise',status:'open'};
     f.edit.kind='response';f.edit.questions=[q];f.edit.requests=[note];
-    f.cardsTransform=packet=>({...packet,sha256:'fixture',question_stages:[{question:q,phase:'正文审核中',readiness:{ready:false,blockers:['1']}}]});
+    f.cardsTransform=packet=>({...packet,sha256:'fixture',edits:{...packet.edits,'1':{...packet.edits['1'],response_readiness:{ready:false,reason:'等待正文',blockers:['1']}}},question_stages:[{question:q,phase:'正文审核中',readiness:{ready:false,blockers:['1']}}]});
     const row={id:'1',version:'v1',file:f.edit.file,kind:'response',source:'requests',note};
     await f.ui.addRequests({repo:f.root,owner:'reply.tex',id:'1',version:'v1'},[row],'batch');
     const file=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,text=fs.readFileSync(file,'utf8');
-    assert(text.includes('Explain this.'));assert(text.includes('正文审核中'));assert(text.includes('不生成或返修回复'));assert(text.includes('"blockers":["1"]'));
+    assert(text.includes('Explain this.'));assert(text.includes('正文审核中'));assert(text.includes('不生成或返修回复'));assert(text.includes('回复完整就绪状态'));assert(text.includes('等待正文'));assert(text.includes('"blockers":["1"]'));
+});
+
+test('selected discussion and revision handoffs preserve purpose and do not write candidates', async () => {
+    const f=hostFixture(); await f.ui.ready;
+    const current=f.rows()[0].children[0].command.arguments[0];
+    const note={id:'n',version:'v1',side:'original',start:0,end:5,quote:'First',text:'Explain the evidence',status:'open',purpose:'discussion'};
+    f.edit.requests=[note]; const row={id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:'requests',note};
+    const before=structuredClone(f.edit), count=f.backendCalls.length;
+    await f.ui.addRequests(current,[row],'batch');
+    let text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+    assert.match(text,/意见用途：discussion/); assert.match(text,/讨论或规则诊断只在其范围内处理，不自动改写/);
+    assert.match(text,/sci-paper-writing/); assert.match(text,/"id":"n","version":"v1"/);
+    note.purpose='revision'; await f.ui.addRequests(current,[row],'batch');
+    text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+    assert.match(text,/意见用途：revision/); assert.match(text,/获授权返修且确认位置后按原编号/);
+    assert(!f.backendCalls.slice(count).some(call=>call.args.includes('--apply') || call.args.some(arg=>/rework|propose/.test(String(arg)))));
+    assert.deepEqual({...f.edit,requests:[{...note,purpose:'discussion'}]},before);
 });
 
 test('adaptation command opens the selected item and rejects changed batches', async () => {

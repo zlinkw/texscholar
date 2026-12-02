@@ -642,6 +642,19 @@ class MCP(unittest.TestCase):
             self.assertIn('intent.goal 写该段或该回复要回答的问题', text)
             self.assertIn('不复制已被后续决定取代的措辞或历轮操作经过', text)
 
+    def test_writing_skill_guidance_is_available_without_modules_or_local_skill_dependency(self):
+        server = self.server()
+        initialized = server.message({'jsonrpc':'2.0','id':1,'method':'initialize','params':{}})['result']
+        self.assertIn('sci-paper-writing', initialized['instructions'])
+        result = server.call('read_context', {'project':str(self.root), 'state':'reply.tex'})
+        self.assertIn('sci-paper-writing', result['writing_guidance'])
+        self.assertIn('when available', result['writing_guidance'])
+        self.assertNotIn('protocol', result)
+        core = server.call('get_instructions', {})
+        self.assertIn('sci-paper-writing', core['protocol'])
+        self.assertIn('讨论、规则诊断', core['protocol'])
+        self.assertEqual(server.call('get_instructions', {'known_rules':core['rules_receipt']})['protocol'], '')
+
     def test_paper_roles_share_identity_without_overwriting_background(self):
         from paper_background import read, write, read_roles, write_roles
         storage = self.server().registrations.parent

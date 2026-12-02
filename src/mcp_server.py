@@ -12,16 +12,18 @@ from ai_context import paragraph_context, source_scope, comment_context, Section
 
 HERE = Path(__file__).resolve().parent
 VERSION = json.loads((HERE.parent / 'package.json').read_text(encoding='utf-8'))['version']
+WRITING_GUIDANCE = ('For LaTeX manuscript, author reply or candidate rework, use the current environment’s installed sci-paper-writing skill and its applicable sections when available; '
+                    'otherwise continue with the existing protocol. Plugin modules and rules_receipt cover the tool protocol, not the local writing rules.')
 INSTRUCTIONS = (
     'TeXScholar manages local LaTeX manuscript and reviewer-response drafting/revision. '
     'First call read_context; use author-confirmed file_roles, never guess filenames or overwrite templates. '
-    'Submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
+    'When authorized to draft, submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
     'never overwrite formal prose before author acceptance. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
     'Acceptance, Git checkpoint and scientific closure are separate; AI tools do not accept candidates. '
     'Scope reads with ids/scopes/files; get_instructions core covers stable blocks and insertion boundaries; request relevant modules and reuse rules_receipt as known_rules. Do not reread CLI help or run setup for ordinary revisions. '
     'Writes validate and save by default; chain returned sha256/version, rereading only on conflicts or new input. '
-    'Use plugin tools, not retired single-candidate CLI interfaces. Unrelated code/Typst tasks are outside this server.'
+    'Use plugin tools, not retired single-candidate CLI interfaces. Unrelated code/Typst tasks are outside this server. ' + WRITING_GUIDANCE
 )
 
 def schema(properties, required=()):
@@ -643,7 +645,7 @@ class Server:
             elif not owners:
                 context = initial_source_context(root, roles, args)
                 context.update(Review(root, '.codex-review/state.json', git, initialize=True).backup_packet())
-                return {'initialized': False, 'plugin_version': VERSION, 'files': sources,
+                return {'initialized': False, 'plugin_version': VERSION, 'files': sources, 'writing_guidance': WRITING_GUIDANCE,
                         **(rule_packet(args) if 'modules' in args or 'known_rules' in args else {}),
                         'context': context,
                         **self.references(root, args),
@@ -665,7 +667,7 @@ class Server:
             rules = args if review.state else {**args, 'modules': [*args.get('modules', []), 'writing']}
             references = self.references(root, args)
             verify_read(review)
-            packet = {'owner': state, 'context': result, 'plugin_version': VERSION, **references,
+            packet = {'owner': state, 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references,
                       **(rule_packet(rules) if 'modules' in args or 'known_rules' in args else {})}
             return packet
         if name == 'read_feedback':
