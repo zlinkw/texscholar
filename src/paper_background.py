@@ -91,11 +91,10 @@ def write_roles(storage, root, review_owner, revision, record):
                 raise ValueError('文件角色已变化，请重新读取后确认；未覆盖。')
             if row and json.loads(row[1])['owner'] != record['owner']:
                 raise ValueError('已有角色登记保留原拥有文件；不能自动搬迁。')
-            if local:
-                db.execute('UPDATE project_roles SET revision=?,record=? WHERE root=?', (revision + 1, json.dumps(record, ensure_ascii=False), project))
-            else:
-                db.execute('INSERT INTO paper_roles(paper_id,revision,record) VALUES(?,?,?) ON CONFLICT(paper_id) DO UPDATE SET revision=excluded.revision,record=excluded.record',
-                           (paper, revision + 1, json.dumps(record, ensure_ascii=False)))
+            # Legacy paper_roles remains the read baseline for locations without a
+            # local record. A confirmation belongs only to this project root.
+            db.execute('INSERT INTO project_roles(root,revision,record) VALUES(?,?,?) ON CONFLICT(root) DO UPDATE SET revision=excluded.revision,record=excluded.record',
+                       (project, revision + 1, json.dumps(record, ensure_ascii=False)))
     return read_roles(storage, root)
 
 

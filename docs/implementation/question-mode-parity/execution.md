@@ -1,5 +1,17 @@
 # 问题审核能力对照执行记录
 
+AS最终审核R1返修（执行返修1，待总控复审）：总控原始 `controller-as-role-link1` 实际exit 1，先关联旧背景再确认新位置角色时旧位置角色被改，原始日志与结果不改签。现在角色确认始终写当前project_roles；旧共享paper_roles保留为无本地记录位置的读取基准，已有版本及owner保护不变，共享背景身份与revision不变。`AS-R1-probe1` 按原实际scan/save/link步骤在独立根复现，修后exit 0，旧角色及源位置不变、两位置均confirmed且背景相同。`AS-R1-check1` 八项exit 0，覆盖先角色后关联、先关联后确认、两位置分别更新、从实际角色确认构造的旧共享paper_roles无本地记录后各自保存、背景读取、冲突与旧版本保护；`AS-R1-check2` 实际MCP角色写入口exit 0。各业务child正向FakeHost、专属根和非默认私有endpoint证明及argv/cwd/env/stdout/stderr/真实exit在各目录；未重跑已有效UI或无关功能。
+
+总控指出原 `AS5-writing-example.md` 在面向审稿人的末句混入内部审核过程，首轮行为样例不通过；原文件保留。依据两接口实际返回重新撰写的虚构样例为 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS-R1-example/writing-example.md`，审核状态仅列在审核元信息，回复正文陈述已给事实和章节，不声称待审修改已完成；这是一次人工模型行为样例，待总控人工评阅，接口检查结果与行为质量分别判断。
+
+`AS-ui32` 在私有Development桌面实际选择原背景，随后实际点击“使用现有角色”和“确认加入”，成功生成包含新项目路径和背景读取的助手附件；角色由隔离夹具预先登记为正文及回复信，实际核对与任务确认未代答。为在不切换Default桌面的情况下交互，专属profile使用VS Code自带custom对话框；host/observer/outer均exit 0，Default前中后HWND均12060640，宿主不在Default，五图逐张实看。`AS-ui31` 同样完成实际交互并生成附件，但测试断言误保留旧夹具路径as-ui13导致observer/outer exit 1，五图与原日志保留；32仅修正夹具断言。
+
+AS最终执行补验：`AS-ui26` 在私有Development桌面以鼠标新建首个真实TeX，自动配置完成后通过实际设置编辑器将专属profile从full切换off再切换latex-only，观察到后者重新执行并完成；`AS-ui29` 在独立空代码工作区实际加入含TeX的文件夹、触发配置并保留用户冲突项comments.maxHeight，再移除该文件夹；菜单点击后因焦点仍在菜单，另用同一私有CDP实际Enter完成移除。两次host/observer/outer均exit 0，Default前三后HWND均12060640，宿主不在Default，六图逐张实看。宿主为已激活情形，测试扩展在启动时由夹具激活；LaTeX Workshop为从已安装manifest提取配置声明的本地桩，并非完整扩展。`AS-ui30` 实际桌面失配通知、桌面重启步骤按钮及助手任务附件，三个退出均0、Default三次12060640、三图实看；运行版本归属由隔离桌面失配桩提供，角色及任务确认由夹具代答，通知的完整步骤通过真实DOM读取，截图中通知动画尚未完全展开。未检查用户当前MCP连接或重启任何宿主。
+
+保留首次失败：`AS-ui19` 缺失Workshop依赖导致扩展未激活，host 0、observer 0但未采到ready，外层断言失败；`AS-ui20` 首个TeX触发设置写入但观察器在配置完成前退出，只算触发证据；`AS-ui21` 极简依赖桩缺配置声明，配置未完成、观察器超时exit 1；`AS-ui22/23` 实际配置完成但观察器错误等待设置编辑器，observer/outer exit 1且Default前后变化；`AS-ui24/25` 观察器编辑隔离设置时形成无效JSON，observer/outer exit 1，24的Default前后变化；`AS-ui28` 文件夹移除异步未完成即断言，observer/outer exit 1。原截图及日志不删除不改签；`AS-ui27` 仅为私有选择器观察。`AS-ui15/check-background-verify2.json` 记录独立MCP角色与新旧背景读取实际argv、环境和exit 0。各隔离UI目录有实际进程日志和退出，业务Python child证明FakeHost、隔离根及私有端点；交互不调用实网AI、默认pipe或真实稿件。
+
+AS6功能批 `56159def5efd17888e94f3d53bc92fdd5d36481d` 已普通提交、push及fetch，HEAD与origin/master一致；其接口、场景和写作样例证据见下。UI补验记录留本文件dirty供总控集中结案；AS1–AS6及AS-I7仍待总控最终审核，执行返修0，未版本、打包、发行、安装或重载重启。
+
 AS6写作上下文（进行中，尚待总控审核）：JSON-RPC初始化及不传modules的read_context都可发现当前环境已安装时使用sci-paper-writing、插件receipt不等于本地写作规则；未安装时沿原协议。core及首次任务、所选批注附件按作者要求、用途、已确认角色、位置、版本、问题和依赖区分写作、讨论、诊断与决定，读取正文不自动授权修改；共享回复附件补充实际cards完整response_readiness及阶段，不放宽后端保存边界。`AS6-interface3` 实际独立stdio JSON-RPC初始化、read_context和core/writing/response/feedback及receipt去重exit 0，完整请求/返回见response.json；隔离服务源码为仓库`src/mcp_server.py`，serverInfo/plugin_version为0.9.86，测试源码基于HEAD `29f2d27b17582f8b8333c3893ac6c52d21ad8f40`加本批工作区改动。不能据相同版本数字推断用户活动MCP包含新源码，活动连接未探测。空专属CODEX_HOME和接口实现不要求安装skill，不等于已在无全局skill的另一台机器实测。
 
 `AS6-scenarios` 在独立虚构项目实际Server.message调用，比较同位置scopes与关联正文/回复ids读取；正文3/4待接收时回复原编号返修实际拒绝并保持状态，读取discussion批注不写，正文接收后原回复呈现需适配且blockers为空，实际rework_options按原a保存成功；保留完整结果与隔离proof。`AS6-check4` 七项Python接口及七项Node实际助手、所选批注消息链exit 0；测试校验上下文与调用，不把提示或固定文本断言称为模型写作质量。AS5一次人工虚构写作样例继续供总控评阅，不是实网模型测试。`AS-ui15` 实际选择原背景、读取确认的正文/回复角色并生成带新项目路径和read_paper_background的任务附件；角色核对和最终加入确认由本地夹具代答，不能称两次确认真实点击，截图及host/observer/outer为0，Default前中后HWND54986994一致。`AS-ui13/14` 分别等待角色和任务原生确认界面超时、observer/outer exit 1，原结果保留。`AS-ui18` 真实鼠标批量接收3与4、原a返修接收，host/observer/outer均0、Default前中后HWND23464904一致，三图实看；ui16目录仍打开时误点背景关闭导致观察超时，ui17功能完成但Default前后窗口不同，均outer exit 1。此前ui5/8/10/11/12部分后续截图沿用`.png`后缀再追加名称，未遵技能规定的独立`ui-<32位>.png`格式；文件均保留、不删除，ui15/18已改用独立合规名称。

@@ -10,6 +10,93 @@ from chktex_filter import ledger_lines
 
 
 class FileRoles(unittest.TestCase):
+    def test_link_before_role_confirmation_keeps_each_project_independent(self):
+        import json
+        from paper_background import link, read, read_roles, write
+        from mcp_server import Server
+        storage = self.root.parent / ('linked-' + self.root.name)
+        old, new = self.root / 'old', self.root / 'new'
+        for project in (old, new):
+            project.mkdir()
+            (project / 'main.tex').write_text('\\documentclass{article}\n\\begin{document}\nToy.\n\\end{document}\n', encoding='utf-8')
+            (project / 'reply.tex').write_text('\\documentclass{article}\nReply.\n', encoding='utf-8')
+
+        def confirm(project):
+            current = scan(project, storage)
+            files = [{'file': row['file'], 'roles': ['manuscript'] if row['file'] == 'main.tex' else ['response'] if row['file'] == 'reply.tex' else ['chapter'],
+                      'root': 'main.tex' if row['file'] == 'appendix.tex' else None} for row in current['structure']]
+            return save(project, {'owner':'main.tex', 'previous_owner':current['owner'], 'previous_files':current['files'],
+                                  'structure':current['structure'], 'revision':current['revision'],
+                                  'owner_sha256':digest((project / 'main.tex').read_bytes()), 'files':files}, storage)
+
+        confirm(old)
+        entry = {'kind':'background', 'text':'Fictional background', 'evidence':'author', 'source':''}
+        source = write(storage, old, '.codex-review/state.json', 0, [entry])
+        before = read_roles(storage, old)
+        old_sources = {p.name:p.read_bytes() for p in old.glob('*.tex')}
+        link(storage, new, '.codex-review/state.json', {'project':source['project'], 'state':source['state']}, source['revision'])
+        (new / 'appendix.tex').write_text('\\section{Appendix}\n', encoding='utf-8')
+        confirm(new)
+        self.assertEqual(read_roles(storage, old), before)
+        self.assertEqual(scan(old, storage)['status'], 'confirmed')
+        self.assertEqual(scan(new, storage)['status'], 'confirmed')
+        self.assertEqual({p.name:p.read_bytes() for p in old.glob('*.tex')}, old_sources)
+        registrations = storage / 'mcp-workspaces'; registrations.mkdir()
+        (registrations / 'workspace.json').write_text(json.dumps({'roots':[str(old), str(new)]}), encoding='utf-8')
+        server = Server(registrations)
+        self.assertEqual(server.call('read_file_roles', {'project':str(old)})['status'], 'confirmed')
+        self.assertEqual(server.call('read_file_roles', {'project':str(new)})['status'], 'confirmed')
+        self.assertEqual(server.call('read_paper_background', {'project':str(new), 'state':'.codex-review/state.json'})['entries'], [entry])
+        new_before = read_roles(storage, new)
+        (old / 'appendix.tex').write_text('\\section{Old appendix}\n', encoding='utf-8')
+        confirm(old)
+        self.assertEqual(read_roles(storage, new), new_before)
+        self.assertEqual(read(storage, old, '.codex-review/state.json')['revision'], source['revision'])
+        self.assertEqual(read(storage, new, '.codex-review/state.json')['entries'], [entry])
+
+    def test_legacy_shared_roles_are_copied_on_project_confirmation(self):
+        import json
+        import shutil
+        from contextlib import closing
+        from paper_background import connect, identity, read_roles, write_roles
+        storage = self.root.parent / ('legacy-' + self.root.name)
+        sources = list(self.root.rglob('*.tex'))
+        first, second = self.root / 'first', self.root / 'second'
+        first.mkdir(); second.mkdir()
+        for project in (first, second):
+            for source in sources:
+                target = project / source.relative_to(self.root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+        # Build a legacy shared row from an actual role confirmation.
+        actual_storage = self.root.parent / ('actual-' + self.root.name)
+        current = scan(self.root, actual_storage)
+        actual = save(self.root, {**self.spec(current), 'revision':current['revision']}, actual_storage)
+        confirmed = read_roles(actual_storage, self.root)
+        self.assertEqual(actual['revision'], confirmed['revision'])
+        with closing(connect(storage)) as db, db:
+            paper = db.execute('INSERT INTO papers(revision,entries) VALUES(1,?)', ('[]',)).lastrowid
+            for project in (first, second):
+                root, owner = identity(project, '.codex-review/state.json')
+                db.execute('INSERT INTO aliases(root,owner,paper_id) VALUES(?,?,?)', (root, owner, paper))
+            db.execute('INSERT INTO paper_roles(paper_id,revision,record) VALUES(?,?,?)',
+                       (paper, confirmed['revision'], json.dumps(confirmed['record'], ensure_ascii=False)))
+        self.assertEqual(read_roles(storage, first), confirmed)
+        (first / 'extra.tex').write_text('First project.\n', encoding='utf-8')
+        first_scan = scan(first, storage)
+        first_spec = {**self.spec(first_scan), 'revision':first_scan['revision']}
+        save(first, first_spec, storage)
+        updated = read_roles(storage, first)
+        self.assertEqual(read_roles(storage, second), confirmed)
+        with self.assertRaisesRegex(ValueError, '角色已变化'):
+            write_roles(storage, first, '.codex-review/state.json', confirmed['revision'], updated['record'])
+        (second / 'other.tex').write_text('Second project.\n', encoding='utf-8')
+        second_scan = scan(second, storage)
+        save(second, {**self.spec(second_scan), 'revision':second_scan['revision']}, storage)
+        self.assertEqual(read_roles(storage, first), updated)
+        self.assertEqual(scan(first, storage)['status'], 'confirmed')
+        self.assertEqual(scan(second, storage)['status'], 'confirmed')
+
     def test_paper_role_confirmation_preserves_sources_and_rejects_conflicts(self):
         from unittest.mock import patch
         from review_host_test_support import FakeHostSession
