@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AV计划检查完成：按用户“继续检查功能扩展和完善计划，暂不考虑兜底”，基于0.9.90产品6499bd9及本地结案文档d61010e，只读审核正常入口/消费者与既有测试，形成plan顶部15项待审、五功能批。唯一Terra核问题审核/批注链，总控核任务/资料/工具/产物链及历史要求，无产品或测试写入、动态测试、UI、编译、真实MCP、实网翻译/AI或真稿操作。方案理由显示曾被误列，复核S阶段用户明确精简决定后排除；已向用户纠正，不能把字段存在或历史旧实现当当前界面承诺。其他已有AU能力去重，未新增退役或兜底。检查命令与候选交包保留于两聊天；rg无匹配的exit1是检索结果，不是产品失败。前轮文档push两次SSL EOF/exit1保留，本轮fetch exit0后远端仍6499bd9、本地d61010e，开始工作区clean；本轮计划与该待同步文档沿普通快进同步，不重写提交。尚未批准AV实施，无在途业务进程。
+
 AU总控交付结案：五批22项及AU-R1通过，返修1；0.9.90唯一构建源码6499bd9c92c0dae298964755e8c5b2135699c11f，build.py exit0，未重建。附注tag对象9e06c3e23ac2983c95846112e85476e83c694523，远端target/注释源码和双包SHA正确。总控实时读取正式Release非draft/prerelease、恰三附件，并重算本地SHA256与API digest一致：VSIX c53973a7d0713599912483e27bc100a6ed46f4655d79e22e17b138b707cb9de2；source.zip e37052bb57b7edf400f41c87b25e7a70d3052713e1c639fc5f6f88476702db44；SHA256SUMS.txt 0f77352061b68fc3a0248b98fada5a27af5ce954eab232a20330febeadf44810。原同包code.cmd --install-extension无force、exit0，CLI及总控实际读取manifest/extensions.json确认为0.9.90/source=vsix/pinned=true；DEP0169警告保留。运行闭包、MCP两项、发行工具检查exit0和业务child私有隔离证明已核；首次tag push SSL unexpected EOF、查无tag后普通重试成功如实保留。全部证据在AU-delivery-*及执行聊天，原测试失败/界面限制/翻译联网未知不改签。未包后烟、未reload/restart，活动MCP加载未知；无在途、租约已全部归还。
 
 AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。五批及必要界面验收完成后交总控复审，复审前不发行安装。
