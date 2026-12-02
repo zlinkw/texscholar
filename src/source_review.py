@@ -286,6 +286,23 @@ def locate(text, needle, left="", right=""):
     return hits[0], hits[0] + len(needle)
 
 
+def question_source(repo, name):
+    relative = Path(name)
+    if relative.is_absolute() or '..' in relative.parts:
+        raise Conflict('Reviewer question source must be inside this paper project')
+    target = repo / relative
+    for component in [target, *target.parents]:
+        if component == repo:
+            break
+        if component.is_symlink() or component.is_junction():
+            raise Conflict('Reviewer question source cannot be a link')
+    if not target.resolve(strict=True).is_relative_to(repo) or not target.is_file():
+        raise Conflict('Reviewer question source is not a regular project file')
+    if target.suffix.lower() not in ('.tex', '.txt', '.md'):
+        raise Conflict('Exact reviewer-question links currently require a UTF-8 .tex, .txt or .md source')
+    return target.read_bytes()
+
+
 class Review:
     def __init__(self, repo, state, git="git", storage=None, initialize=False):
         started = time.perf_counter()
@@ -1341,20 +1358,7 @@ class Review:
         return {}, {"round": name, "baseline": base, "accepted": acc}
 
     def question_source(self, name):
-        relative = Path(name)
-        if relative.is_absolute() or '..' in relative.parts:
-            raise Conflict('Reviewer question source must be inside this paper project')
-        target = self.repo / relative
-        for component in [target, *target.parents]:
-            if component == self.repo:
-                break
-            if component.is_symlink() or component.is_junction():
-                raise Conflict('Reviewer question source cannot be a link')
-        if not target.resolve(strict=True).is_relative_to(self.repo) or not target.is_file():
-            raise Conflict('Reviewer question source is not a regular project file')
-        if target.suffix.lower() not in ('.tex', '.txt', '.md'):
-            raise Conflict('Exact reviewer-question links currently require a UTF-8 .tex, .txt or .md source')
-        return target.read_bytes()
+        return question_source(self.repo, name)
 
     def question_links(self, questions):
         if not isinstance(questions, list):

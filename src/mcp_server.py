@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sys
-from source_review import Review, Conflict, FieldConflict, OverlapConflict, PENDING, body, digest, locate, feedback_notes
+from source_review import Review, Conflict, FieldConflict, OverlapConflict, PENDING, body, digest, locate, feedback_notes, question_source
 from document_roles import scan as scan_roles, relative_file
 from ai_context import paragraph_context, source_scope, comment_context, SectionSelectionConflict
 
@@ -264,7 +264,7 @@ def initial_source_context(root, roles, args):
     texts, originals, spans, selections = {}, {}, {}, []
     def read(file):
         if file not in texts:
-            originals[file] = relative_file(root, file).read_bytes()
+            originals[file] = question_source(root, file) if Path(file).suffix.lower() in ('.txt', '.md') else relative_file(root, file).read_bytes()
             texts[file] = body(originals[file].decode('utf-8-sig'))
         return texts[file]
     for spec in args.get('scopes', []):
@@ -272,13 +272,15 @@ def initial_source_context(root, roles, args):
         spans.setdefault(spec['file'], []).append(surrounding)
         selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1]})
     for file in args.get('files', []):
+        relative_file(root, file)  # Full-file reads remain limited to LaTeX sources.
         spans[file] = [(0, len(read(file)))]
     for entry in roles['structure']:
         read(entry['file'])
     result = {'sources': {file: [{'start': a, 'end': b, 'text': texts[file][a:b]} for a, b in ranges] for file, ranges in spans.items()},
               'selections': selections, 'author_comments': comment_context(texts, spans, roles)}
-    result['author_comments']['global'] = {file: value for file, value in result['author_comments']['global'].items() if file in args.get('files', [])}
-    if any(relative_file(root, file).read_bytes() != raw for file, raw in originals.items()):
+    selected_tex = {s['file'] for s in args.get('scopes', []) if Path(s['file']).suffix.lower() == '.tex'}
+    result['author_comments']['global'] = {file: value for file, value in result['author_comments']['global'].items() if file in args.get('files', []) or file in selected_tex}
+    if any((question_source(root, file) if Path(file).suffix.lower() in ('.txt', '.md') else relative_file(root, file).read_bytes()) != raw for file, raw in originals.items()):
         raise ToolConflict('Source changed during reading', 'context_changed', {'action': 'read_context', 'automatic_retry': False})
     return result
 
@@ -306,7 +308,12 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
     texts, spans, selections = {}, {}, []
     def read(file):
         if file not in texts:
-            texts[file] = review.read(file)
+            if Path(file).suffix.lower() in ('.txt', '.md'):
+                raw = review.question_source(file)
+                review.question_original[file] = raw
+                texts[file] = body(raw.decode('utf-8-sig'))
+            else:
+                texts[file] = review.read(file)
         return texts[file]
     for spec in scopes or []:
         selected, surrounding = source_scope(read(spec['file']), spec)
@@ -442,6 +449,7 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         spans.setdefault(edit['file'], []).append(paragraph_context(text, start, end))
     full_files = files or []
     for file in full_files:
+        review.path(file)  # Whole-file requests retain the LaTeX-only boundary.
         text = read(file)
         spans[file] = [(0, len(text))]
     for file, ranges in spans.items():
@@ -616,6 +624,10 @@ class Server:
                     or not s['file'] or any(not isinstance(s[k], str) for k in ('quote', 'section', 'left', 'right') if k in s)
                     for s in args['scopes']):
                     raise Conflict('scopes must be an array of file and string selectors')
+                if any(Path(s['file']).suffix.lower() in ('.txt', '.md') and (not s.get('quote') or 'section' in s) for s in args['scopes']):
+                    raise Conflict('TXT and Markdown context requires an explicit nonempty text selection')
+                if any(Path(s['file']).suffix.lower() in ('.txt', '.md') and any(part.lower() in ('.git', '.codex-review') for part in Path(s['file']).parts) for s in args['scopes']):
+                    raise Conflict('Review state and Git metadata are not text selection sources')
         roles = scan_roles(root, self.registrations.parent, self.migration_record) if name == 'read_context' else None
         state = args.get('state')
         if name == 'read_context' and not state:

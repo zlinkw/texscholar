@@ -70,7 +70,7 @@ async function chooseTask(context, vscode, readRoles) {
         throw new Error('所选项目没有 LaTeX 文件，请选择实际论文项目。');
     const roleCall = () => readRoles ? readRoles(folder.uri.fsPath) : require('./document_roles').call(vscode, folder.uri.fsPath, 'scan', undefined, run, context.globalStorageUri.fsPath);
     let roles = await roleCall();
-    while (true) {
+    while (!['discuss', 'selection'].includes(task.id)) {
         const detail = roles.files.map(f => `${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') || '尚未确认文件角色。';
         const action = await vscode.window.showInformationMessage('核对本论文文件角色', {modal:true, detail:detail + (roles.authority === 'legacy' ? '\n旧源码登记待迁移。' : '')},
             ...(roles.status === 'confirmed' ? ['使用现有角色'] : []), '调整角色');
@@ -83,15 +83,17 @@ async function chooseTask(context, vscode, readRoles) {
     }
     const response = task.id === 'response' ? await vscode.commands.executeCommand('localLatex.prepareResponseFromAssistant', folder.uri.fsPath, true) : undefined;
     if (task.id === 'response' && !response) return;
-    const inProject = editor && current && current.uri.fsPath === folder.uri.fsPath && editor.document.languageId === 'latex';
-    const hasSelection = inProject && !editor.selection.isEmpty;
+    const inProject = editor && current && current.uri.fsPath === folder.uri.fsPath && editor.document.uri.scheme === 'file';
+    const latex = inProject && editor.document.languageId === 'latex';
+    const textSelection = inProject && ['discuss', 'selection'].includes(task.id) && /\.(?:txt|md)$/i.test(editor.document.uri.fsPath);
+    const hasSelection = (latex || textSelection) && !editor.selection.isEmpty;
     const scopes = [
         ...(hasSelection ? [{label:'当前选区', id:'selection', description:editor.document.uri.fsPath}] : []),
-        ...(inProject ? [{label:'当前文件', id:'file', description:editor.document.uri.fsPath}] : []),
+        ...(latex ? [{label:'当前文件', id:'file', description:editor.document.uri.fsPath}] : []),
         {label:'选择项目文件', id:'chooseFile'},
         {label:'稍后在 Codex 说明范围', id:'later'}
     ];
-    if (task.id === 'selection' && !hasSelection) throw new Error('请先在当前论文的 LaTeX 编辑器中选中文字，再添加选区上下文。');
+    if (task.id === 'selection' && !hasSelection) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
     const scope = response ? undefined : task.id === 'selection' ? scopes[0] : await vscode.window.showQuickPick(scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
     if (!scope && !response) return;
     let readRequest = response?.readRequest;
@@ -138,7 +140,7 @@ async function chooseTask(context, vscode, readRoles) {
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
         : response ? '精确问题与阶段：\n' + response.preview : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
     const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),
-        '目标：' + destination, '项目：' + folder.uri.fsPath, '文件角色：\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n'), range,
+        '目标：' + destination, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),
         '论文资料和批注由 MCP 按需读取；确认后可能登记连接。仅加入输入区或复制，不自动发送，也不接收修改。'].join('\n\n');
     const answer = await vscode.window.showInformationMessage(preview,

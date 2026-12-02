@@ -1,6 +1,10 @@
 # 问题审核能力对照执行记录
 
-AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。AU-B1 正在实施，五批及必要界面验收完成后交总控复审，复审前不发行安装。
+AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。五批及必要界面验收完成后交总控复审，复审前不发行安装。
+
+AU-B3功能批c4cba2bbad066039c08f6d6c1f200f78e9bb9677普通提交、push及fetch后与origin/master一致。AU-B4区分正文单段及完整回复协议；只读任务不强制角色确认，预览明确角色状态；项目内TXT/MD仅明确选区进入上下文，未保存、越界及写作角色保护保留。AU-B4-node2真实13项exit 0；python4六项exit 0，涵盖未初始化和已有审核状态的文本选区、协议、角色写入保护与完整回复；业务Python子进程自身记录专属根、FakeHost及私有端点。python1真实exit 1暴露原有新稿选区漏返所选TeX文件头作者要求，修复后python2/3/4 exit 0；node1因夹具缺Python路径和新增测试桩问题四项失败，保留原记录。
+
+AU-B4-ui2隔离Development宿主使用真实chooseTask与真实编辑器，鼠标划选虚构Markdown后分别从任务选择进入仅选区和只读讨论，最终预览均实看文件名、准确选中文字及未确认角色，取消且未复制或发送。该宿主使用测试入口调用产品chooseTask，未验证确认后连接或交接。宿主/observer/outer均0，Default前中后HWND一致、宿主不在Default、私有桌面关闭且无残留；专属profile与workspace的autoTranslate=false实核，测试侧阻断标题/单段/批量翻译并记录，业务角色扫描子进程自身证明专属根及私有端点。截图ui-82636f0df5b04b0e837ddd8bcafbc5d6和ui-2cfb28051e54447fa14e3399f754379c已实看。ui1因缺LaTeX Workshop依赖未激活，手动经私有CDP关闭宿主，observer/outer 1，Default前后HWND不同、来源未知，桌面关闭且无残留；不冒称通过。命令、环境、首败、日志和截图均保留于AU-B4目录。
 
 AU-B1进行中：AU-B1-pdf1真实编译证明includeonly排除章节仍误列shown，exit 1；pdf2夹具根配置错误exit 93；pdf3修正夹具exit 0。pdf4补测发现摘录未计入SyncTeX及缓存复用漏校验选中章节，真实exit 1；修后pdf5五项真实exit 0，覆盖排除章节、缓存选中项、带引号与多层包含、回复和摘录。node8受影响非性能组152项exit 0，含暂缓、源变化、项目重开及正式/审核PDF时序。证据均在D:/latex-writing-checks/review-pdf-insertion-20261201/对应目录，原失败不覆盖。
 

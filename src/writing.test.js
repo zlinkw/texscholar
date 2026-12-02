@@ -165,7 +165,7 @@ test('response task instructs the actual accepted manuscript and update path', a
 test('task choices retain exact selection, project identity and distinct instructions', async () => {
     const {chooseTask, taskRequest} = require('./mcp_setup');
     const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};
-    const editor = {document:{uri:{fsPath:'/paper/main.tex'}, languageId:'latex', getText:() => '原文内容', offsetAt:x => x},
+    const editor = {document:{uri:{scheme:'file', fsPath:'/paper/main.tex'}, languageId:'latex', getText:() => '原文内容', offsetAt:x => x},
         selection:{start:0, end:2, isEmpty:false}};
     let picks = [], preview = '';
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:() => folder, findFiles:async () => ['main.tex']},
@@ -220,6 +220,32 @@ test('task choices retain exact selection, project identity and distinct instruc
     editor.document.isDirty = true;
     picks = ['polish','file'];
     await assert.rejects(chooseTask(context, vscode, readRoles), /未保存/);
+});
+
+test('read-only tasks accept explicit project text selections without confirming roles', async () => {
+    const {chooseTask} = require('./mcp_setup');
+    const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};
+    const editor = {document:{uri:{scheme:'file', fsPath:'/paper/reviewer.md'}, languageId:'markdown', getText:()=>'前文 审稿意见 后文', offsetAt:x=>x},
+        selection:{start:3,end:7,isEmpty:false}};
+    let picks, preview, confirmations = 0;
+    const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:()=>folder, findFiles:async()=>['main.tex']},
+        commands:{getCommands:async()=>[], executeCommand:async()=>{throw Error('must not confirm roles');}},
+        window:{activeTextEditor:editor, showQuickPick:async choices=>{if (choices[0].edit === false) return choices[0]; const id=picks.shift(); return choices.find(c=>c.id===id);},
+            showInformationMessage:async value=>{if (value === '核对本论文文件角色') {confirmations++; return undefined;} preview=value; return '确认加入';}}};
+    const context={globalState:{get:()=>undefined}}, roles=async()=>({status:'unconfirmed',authority:null,files:[]});
+    picks=['selection'];
+    const selected=await chooseTask(context,vscode,roles);
+    assert.equal(selected.readRequest.scopes[0].quote,'审稿意见');
+    assert.match(preview,/文件角色：未确认/);
+    picks=['discuss','selection'];
+    assert.equal((await chooseTask(context,vscode,roles)).readRequest.scopes[0].file,'reviewer.md');
+    picks=['polish'];
+    assert.equal(await chooseTask(context,vscode,roles),undefined);
+    assert.equal(confirmations,1);
+    editor.document.isDirty=true; picks=['selection'];
+    await assert.rejects(chooseTask(context,vscode,roles),/先保存/);
+    editor.document.isDirty=false; editor.document.uri.fsPath='/other/reviewer.txt'; picks=['selection'];
+    await assert.rejects(chooseTask(context,vscode,roles),/不在所选论文工作区/);
 });
 
 test('AI setup prompt is portable, complete and reuses one configuration/shortcut authority', async () => {

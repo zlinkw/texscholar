@@ -15,6 +15,37 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_readonly_text_selection_and_response_rules(self):
+        server = self.server()
+        root = self.root / 'readonly-paper'; root.mkdir()
+        source = '\\documentclass{article}\n\\begin{document}\nFictional draft.\n\\end{document}\n'
+        (root / 'draft.tex').write_text(source, encoding='utf-8')
+        (server.registrations / 'readonly.json').write_text(json.dumps({'roots':[str(root)]}), encoding='utf-8')
+        self.assertEqual(server.call('read_file_roles', {'project':str(root)})['status'], 'unconfirmed')
+        for filename in ('review.txt', 'review.md'):
+            original = '前文\n审稿意见：请解释。\n后文\n'
+            (root / filename).write_text(original, encoding='utf-8')
+            args = {'project':str(root), 'scopes':[{'file':filename, 'quote':'审稿意见：请解释。'}], 'modules':['writing','questions']}
+            packet = server.call('read_context', args)
+            self.assertFalse(packet['initialized'])
+            self.assertIn('审稿意见：请解释。', packet['context']['sources'][filename][0]['text'])
+            self.assertIn('一条完整审稿回复', packet['protocol'])
+            self.assertEqual((root / filename).read_text(encoding='utf-8'), original)
+            with self.assertRaises(ValueError): server.call('read_context', {'project':str(root), 'files':[filename]})
+            with self.assertRaisesRegex(ValueError, 'explicit nonempty'):
+                server.call('read_context', {'project':str(root), 'scopes':[{'file':filename, 'quote':''}]})
+        self.assertIn('一条完整审稿回复', server.call('get_instructions', {'modules':['writing']})['protocol'])
+        self.assertFalse((root / '.codex-review' / 'state.json').exists())
+        (self.root / 'review.txt').write_text('Context before.\nSelected review.\nContext after.\n', encoding='utf-8')
+        packet = server.call('read_context', {'project':str(self.root), 'state':'reply.tex',
+            'scopes':[{'file':'review.txt', 'quote':'Selected review.'}]})
+        self.assertIn('Selected review.', packet['context']['sources']['review.txt'][0]['text'])
+        with self.assertRaises(ValueError):
+            server.call('read_context', {'project':str(self.root), 'state':'reply.tex', 'files':['review.txt']})
+        with self.assertRaises(ValueError):
+            server.call('read_context', {'project':str(self.root), 'state':'reply.tex',
+                'scopes':[{'file':'../review.txt', 'quote':'Selected review.'}]})
+
     def test_selected_review_records_delete_atomically_without_reusing_ids(self):
         fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
         def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')

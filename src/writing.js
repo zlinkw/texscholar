@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 function selectedScope(editor, folder) {
-    if (editor.document.isDirty) throw new Error('请先保存当前 LaTeX 文件，再添加写作上下文；未自动保存或编译。');
+    if (editor.document.isDirty) throw new Error('请先保存当前文件，再添加写作上下文；未自动保存或编译。');
     const source = require('./review_positions').view(editor.document.getText());
     if (!source) throw new Error('审核状态注释边界异常，请先核对。');
     let start = editor.document.offsetAt(editor.selection.start), end = editor.document.offsetAt(editor.selection.end);
@@ -28,10 +28,13 @@ function activate(context, vscode = require('vscode')) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.addWritingContext', async () => {
         try {
             const editor = vscode.window.activeTextEditor;
-            if (!vscode.workspace.isTrusted || !editor || editor.document.uri.scheme !== 'file' || editor.document.languageId !== 'latex')
-                throw new Error('请先打开受信任的本地 LaTeX 正文或回复信。');
+            if (!vscode.workspace.isTrusted || !editor || editor.document.uri.scheme !== 'file' ||
+                !(editor.document.languageId === 'latex' || /\.(?:txt|md)$/i.test(editor.document.uri.fsPath)))
+                throw new Error('请先打开受信任项目中的本地 LaTeX、TXT 或 Markdown 文件。');
+            if (editor.document.languageId !== 'latex' && editor.selection.isEmpty)
+                throw new Error('请先选中需要加入上下文的文字。');
             const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
-            if (!folder) throw new Error('请先将当前 LaTeX 文件所在项目作为工作区打开。');
+            if (!folder) throw new Error('请先将当前文件所在项目作为工作区打开。');
             await vscode.commands.executeCommand('localLatex.startPaperTask', {readRequest: selectedScope(editor, folder),
                 keepCurrentChat: true, goal: '读取指定选区或光标位置及其必要上下文，按我随后提供的目标工作；仅添加上下文不授权改写。'});
         } catch (error) {vscode.window.showErrorMessage(error.message);}
