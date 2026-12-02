@@ -194,6 +194,24 @@ function createInlineReview(vscode, context, execute = run) {
     let deleted = vscode.window.createTextEditorDecorationType({color: style().removedColor, textDecoration: style().strikeDeleted ? 'line-through' : 'none'});
     const protectedBlock = vscode.window.createTextEditorDecorationType({isWholeLine: true, borderWidth: '0 0 0 2px', borderStyle: 'solid', borderColor: new vscode.ThemeColor('editorWarning.foreground')});
     let activeScope, busy = false, startup = Promise.resolve(), ownerAfterWrite, batch;
+    let selectedSourceEditor = vscode.window.activeTextEditor;
+    let selectedSourceColumn = selectedSourceEditor?.viewColumn;
+    let sourceEditorGeneration = 0;
+    const sourceTabOpen = (editor, column) => vscode.window.tabGroups.all.some(group => group.viewColumn === column && group.tabs.some(tab =>
+        tab.input?.uri?.scheme === 'file' && editor.document.uri.scheme === 'file' &&
+        sameFile(tab.input.uri.fsPath, editor.document.uri.fsPath)));
+    function sourceSelection() {
+        const editor = selectedSourceEditor;
+        if (!editor || editor.document.isClosed || !sourceTabOpen(editor, selectedSourceColumn)) return;
+        return {editor, document: editor.document, version: editor.document.version, selection: editor.selection, generation: sourceEditorGeneration, column: selectedSourceColumn};
+    }
+    function requireSourceSelection(target) {
+        if (!target || selectedSourceEditor !== target.editor || target.generation !== sourceEditorGeneration || target.document.isClosed || !sourceTabOpen(target.editor, target.column) ||
+            target.editor.document !== target.document || target.document.version !== target.version ||
+            !target.editor.selection.isEqual(target.selection))
+            throw new Error('源文件或选区已变化，请重新选择后再修复。');
+        return target.editor;
+    }
     let watchedScope, watcher, stateWatcher, autoRefresh, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
@@ -878,7 +896,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     async function relocate(c) {
         c = decisionContext(c);
-        const data = await readCurrent(c, false), editor = vscode.window.activeTextEditor;
+        const target = sourceSelection(), data = await readCurrent(c, false), editor = target && requireSourceSelection(target);
         if (!editor || !sameFile(editor.document.uri.fsPath, path.join(c.repo, data.edit.file))) throw new Error('先打开 ' + data.edit.file + '，选择准确原文；插入项请放置光标，再点修复位置。');
         cleanBuffers(c, data.edit.file);
         const text = editor.document.getText(), a = editor.document.offsetAt(editor.selection.start), b = editor.document.offsetAt(editor.selection.end);
@@ -886,6 +904,7 @@ function createInlineReview(vscode, context, execute = run) {
         const view = positions.view(text);
         if (!view || view.start !== undefined && (a < view.end && b >= view.start)) throw new Error('不能在审核运行状态块内定位。');
         const offset = x => view.end !== undefined && x >= view.end ? x - (view.end-view.start) : x;
+        requireSourceSelection(target);
         await backend(c, ['relocate', '--id', c.id, '--version', c.version],
             {before: data.original, left: view.body.slice(0,offset(a)), right: view.body.slice(offset(b))}, data.sha256);
         await refresh(c);
@@ -1114,7 +1133,7 @@ function createInlineReview(vscode, context, execute = run) {
             return readCurrent({...c, version: saved.version}, false);
         }),
         repairBlock: (c, displayed) => exclusive(async () => {
-            const data = await readCurrent(c, false), editor = vscode.window.activeTextEditor;
+            const target = sourceSelection(), data = await readCurrent(c, false), editor = target && requireSourceSelection(target);
             if (!data.edit.block_id || data.edit.block_id !== displayed.edit.block_id) throw new Error('审核块身份已变化，请重新打开。');
             if (!editor || editor.document.uri.scheme !== 'file' || editor.document.languageId !== 'latex' || !vscode.workspace.getWorkspaceFolder(editor.document.uri))
                 throw new Error('请先在论文工作区打开需要修复或重新关联的源文件。');
@@ -1139,6 +1158,7 @@ function createInlineReview(vscode, context, execute = run) {
             const detail = preview.marked || `文件：${preview.previous_file} → ${preview.file}\n受影响审核项：${preview.ids.join('、')}`;
             const approved = await vscode.window.showWarningMessage('请核对审核块修复预览；候选和批注会保留，不自动接收。', {modal:true, detail}, '确认修复');
             if (approved !== '确认修复') return;
+            requireSourceSelection(target);
             await backend(c,['reassociate-block'],spec,data.sha256);
             await refresh(c);
             return readCurrent(c,false);
@@ -1703,6 +1723,7 @@ function createInlineReview(vscode, context, execute = run) {
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }}));
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => {
+        if (editor) {selectedSourceEditor = editor; selectedSourceColumn = editor.viewColumn; sourceEditorGeneration++;}
         decorate(); setContext().catch(error => vscode.window.showErrorMessage(error.message));
         if (!activeScope && editor?.document.languageId === 'latex')
             startup = startup.then(() => enableReview()).catch(error => vscode.window.showErrorMessage(error.message));

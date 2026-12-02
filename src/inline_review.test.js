@@ -27,14 +27,15 @@ test('one PDF queue coalesces pending document updates and preserves running wor
     assert.equal(events.at(-1), 'recovered');
 });
 
-function hostFixture({tex = true, state = true, autoPDF = true, questionStore = false, initialMode} = {}) {
+function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode} = {}) {
     const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'review-list-'));
     const file = path.join(root, tex ? 'paper.tex' : 'main.js'), owner = path.join(root, 'reply.tex');
     let value = tex ? '\\documentclass{article}\n😀 First sentence. Second sentence.' : 'const x = 1;';
     fs.writeFileSync(file, value, 'utf8');
-    if (state) fs.writeFileSync(owner, '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
+    if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
+    if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [];
-    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, revealHook, statusHook, statusSession = 'batch';
+    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -46,8 +47,8 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
     const uri = p => ({scheme: 'file', fsPath: p});
     const document = {uri: uri(file), languageId: tex ? 'latex' : 'javascript', isDirty: false,
         getText: r => r ? value.slice(r.start, r.end) : value, positionAt: x => x, offsetAt: x => x};
-    const editor = {document, selection: {start: 0, end: 0, isEmpty: true}, setDecorations() {}, revealRange() {}};
-    const pdfGroup = {tabs: [], viewColumn: 2};
+    const editor = {document, viewColumn:2, selection: {start: 0, end: 0, isEmpty: true, isEqual(other) {return this.start === other.start && this.end === other.end;}}, setDecorations() {}, revealRange() {}};
+    const pdfGroup = {tabs: [{input: {uri: uri(file)}}], viewColumn: 2};
     const vscode = {
         Range, Selection: Range, ThemeColor: class {constructor(id) {this.id = id;}}, Uri: {file: uri}, RelativePattern: class {}, ViewColumn: {One: 1, Beside: -2},
         TreeItem: class {constructor(label, collapsibleState) {Object.assign(this, {label, collapsibleState});}},
@@ -60,7 +61,7 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
             createTreeView(id, options) {provider = options.treeDataProvider; trees.push(id); return {dispose() {}, message: '', selection: [],
                 async reveal(item, options) {if(revealHook) await revealHook(item,provider); assert(provider.getParent(item)); reveals.push({item, options}); this.selection = [item];}};},
             createWebviewPanel() {panels++; return {visible: true, onDidChangeViewState: disposable, webview: {html: '', cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}), postMessage: m => packets.push(m), onDidReceiveMessage: f => {receive = f;}}, reveal() {}, onDidDispose(f) {panelDispose=f;}, dispose() {panelDispose?.();}};},
-            createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: disposable,
+            createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
             async showTextDocument(target, options) {calls.push(['showTextDocument', target, options]); return editor;},
             withProgress: async (_, action) => action(), showInformationMessage: m => notices.push(m), showQuickPick: async choices => choices.slice(0,1),
@@ -84,6 +85,7 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
         if (args.includes('manual-rebase')) return JSON.stringify(await manualHook(args,input));
         if (args.includes('save-block-source')) return JSON.stringify(await saveSourceHook(args,input));
         if (args.includes('sync-saved')) return JSON.stringify(await syncHook(args,input));
+        if (args.includes('relocate') || args.includes('reassociate-block')) return JSON.stringify(await relocationHook(args,input));
         if (args.some(x => String(x).endsWith('document_roles.py'))) return JSON.stringify({status: 'unconfirmed'});
         if (args.includes('cards')) {
             const packet = {session: 'batch', sha256: 'fresh', edits: Object.fromEntries(Object.entries(allCards).map(([id, item]) => [id, item.edit])),
@@ -122,13 +124,51 @@ function hostFixture({tex = true, state = true, autoPDF = true, questionStore = 
     const storage = () => {const values = new Map(); return {get:(key,fallback)=>values.has(key) ? values.get(key) : fallback, update:async(key,value)=>{values.set(key,value);}};};
     const context = {subscriptions: [], ...(questionStore ? {workspaceState:storage(), globalState:storage()} : {})};
     if (initialMode) context.globalState.update('reviewMode',initialMode);
+    if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
     return {root, file, original, editor, document, vscode, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, ui,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
-        rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event),
+        rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
+
+test('repair actions retain the explicitly selected editor across webview focus and reject stale targets', async () => {
+    const f=hostFixture(); await f.ui.ready;
+    f.edit.block_id='block-1';
+    const c=f.rows()[0].children[0].command.arguments[0]; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    f.editor.selection={start:f.original.indexOf('First'),end:f.original.indexOf('First')+15,
+        isEqual(other){return this.start===other.start && this.end===other.end;}};
+    f.activeEditor(f.editor); f.activeEditor(undefined);
+    let commits=0;
+    f.relocationHook=async (args,input)=>{if(args.includes('relocate')) {commits++;return {};}
+        if(args.includes('reassociate-block')) {commits++;return {changed:false};}};
+    await f.receive({type:'relocate',instance:'page',id:'1',version:'v1'});
+    assert.equal(commits,1);
+    await f.receive({type:'repairBlock',instance:'page',id:'1',version:'v1'});
+    assert.equal(commits,2);
+    f.document.isClosed=true;
+    await f.receive({type:'repairBlock',instance:'page',id:'1',version:'v1'});
+    assert.equal(commits,2);
+    f.document.isClosed=false;
+    const group=f.vscode.window.tabGroups.all[0], tabs=group.tabs; group.tabs=[];
+    await f.receive({type:'repairBlock',instance:'page',id:'1',version:'v1'});
+    assert.equal(commits,2); group.tabs=tabs;
+    const other={...f.editor,document:{...f.document,uri:{scheme:'file',fsPath:path.join(f.root,'..','other','paper.tex')}}};
+    f.activeEditor(other); f.activeEditor(undefined);
+    await f.receive({type:'relocate',instance:'page',id:'1',version:'v1'});
+    assert.equal(commits,2);
+    f.activeEditor(f.editor); f.activeEditor(undefined);
+    f.relocationHook=async ()=>{f.document.version=2;return {changed:true,previous_file:'paper.tex',file:'paper.tex',ids:['1']};};
+    f.vscode.window.showQuickPick=async choices=>choices[0];
+    f.vscode.window.showWarningMessage=async ()=> '确认修复';
+    await f.receive({type:'repairBlock',instance:'page',id:'1',version:'v1'});
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('reassociate-block')).length,2,'changed source cannot be committed after preview');
+    f.document.version=1;
+    f.relocationHook=async ()=>{f.activeEditor(other);f.activeEditor(f.editor);f.activeEditor(undefined);return {changed:true,previous_file:'paper.tex',file:'paper.tex',ids:['1']};};
+    await f.receive({type:'repairBlock',instance:'page',id:'1',version:'v1'});
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('reassociate-block')).length,3,'switching away and back cannot commit the old preview');
+});
 
 test('workbench follows selected project without mixing matching item ids', async () => {
     const f=hostFixture({questionStore:true,initialMode:'question'});f.edit.questions=[{id:'Q1',file:'review.txt',quote:'A question'}];await f.ui.ready;const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
@@ -625,15 +665,16 @@ test('related review shows pending items and excludes completed history', async 
 });
 
 test('workbench source save reconciles before replacing the rendered snapshot', async () => {
-    const f = hostFixture(); await f.ui.ready;
+    const f = hostFixture({sidecar:true}); await f.ui.ready;
     f.data.block={id:'block-1',text:'First sentence.',source_revision:'r1'};
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const c=f.rows()[0].children[0].command.arguments[0]; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
     f.saveSourceHook=async (_,input)=>{f.value=f.value.replace('First sentence.',input.text); fs.writeFileSync(f.file,f.value,'utf8'); return {changed:true};};
     f.syncHook=async ()=>{f.data.version='v2';f.edit.versions.push('v2');f.data.original='Manual sentence.';f.data.block={id:'block-1',text:'Manual sentence.',source_revision:'r2'};return {changed:true,items:[{id:'1',version:'v2'}],conflicts:[]};};
+    const beforeSave=f.backendCalls.length;
     await f.receive({type:'saveSource',instance:'page',id:'1',version:'v1',value:'Manual sentence.'});
-    const operations=f.backendCalls.map(call=>call.args.find(arg=>['save-block-source','sync-saved','cards'].includes(arg))).filter(Boolean);
-    assert(operations.indexOf('sync-saved')>operations.indexOf('save-block-source'));
+    const operations=f.backendCalls.slice(beforeSave).map(call=>call.args.find(arg=>['save-block-source','sync-saved','cards'].includes(arg))).filter(Boolean);
+    assert(operations.indexOf('sync-saved')>operations.indexOf('save-block-source'), JSON.stringify({c, operations, notices:f.notices, packets:f.packets.slice(-3)}));
     assert.equal(f.packets.filter(m=>m.type==='content').at(-1).c.version,'v2');
     assert.equal(f.edit.status,'pending');
 });
