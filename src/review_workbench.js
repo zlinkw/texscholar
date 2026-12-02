@@ -51,6 +51,7 @@ function nextQuestionItem(rows, eligible, key, directory, filter) {
 function questionPhaseMessage(row) {
     const blockers = [...new Set([...(row.readiness?.blockers || []),...(row.blockedResponses || []).flatMap(e=>e.readiness.blockers || [])])];
     if (row.blockedResponses?.length) return '共享回复关联的问题尚有正文未就绪：' + [...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、') + '；等待正文：' + blockers.join('、') + '。';
+    if (row.phase === '回复审核中' && row.needsReview) return '现有待审回复需要按已接收正文重新适配；可查看并按原编号准备返修。';
     if (row.phase === '可撰写回复') return '正文已接收；可准备撰写此问题的回复。';
     if (row.phase === '回复待更新') return '正文已接收；可准备更新此问题的回复。';
     return '当前问题尚未就绪；请核对阶段及阻断原因。' + (blockers.length ? ' 等待正文：' + blockers.join('、') + '。' : '');
@@ -142,7 +143,7 @@ function phaseHtml(nonce) {
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);padding:1em}button,select{margin:.4em}pre{white-space:pre-wrap}</style></head><body><h2>论文审核 · 问题阶段</h2><label>问题 <select id="choice" aria-label="选择完整审稿问题"></select></label><p id="filter"></p><button id="clearFilter">清除筛选条件</button><pre id="quote"></pre><p id="phase"></p><button id="prepare">准备撰写回复</button><button id="exception">无需正文修改，直接回复</button><button id="check">本轮已核对</button><button id="open" hidden>打开待审候选</button><p id="status" role="status"></p><script nonce="${nonce}">
     const api=acquireVsCodeApi(), instance=String(Date.now())+Math.random(); let rows=[],session,scope,selected='';
     const el=id=>document.getElementById(id), send=(type,extra={})=>api.postMessage({type,instance,session,...scope,...extra});
-    function draw(){const row=rows.find(r=>r.key===selected);if(!row)return;el('choice').value=selected;el('quote').textContent=row.question.quote;el('phase').textContent=row.question.id+' · '+(row.phase||'关联待核对')+(!row.readiness?.ready&&row.readiness?.reason?' · '+row.readiness.reason:'')+((row.readiness?.blockers||[]).length?' · 等待正文 '+row.readiness.blockers.join('、'):'')+(row.blockedResponses?.length?' · 共享回复等待正文 '+row.blockedResponses.flatMap(e=>e.readiness.blockers||[]).join('、')+' · 关联问题 '+[...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、'):'')+(row.checked?' · 本轮已核对':row.recheck?' · 需再核对':'');el('prepare').hidden=!row.blockedResponses?.length&&!['可撰写回复','回复待更新'].includes(row.phase);el('prepare').textContent=row.blockedResponses?.length?'准备正文返修':row.phase==='回复待更新'?'准备更新回复':'准备撰写回复';el('exception').hidden=!!row.readiness?.ready||row.readiness?.reason==='关联问题待核对'||row.phase==='正文审核中';}
+    function draw(){const row=rows.find(r=>r.key===selected);if(!row)return;el('choice').value=selected;el('quote').textContent=row.question.quote;el('phase').textContent=row.question.id+' · '+(row.phase||'关联待核对')+(!row.readiness?.ready&&row.readiness?.reason?' · '+row.readiness.reason:'')+((row.readiness?.blockers||[]).length?' · 等待正文 '+row.readiness.blockers.join('、'):'')+(row.blockedResponses?.length?' · 共享回复等待正文 '+row.blockedResponses.flatMap(e=>e.readiness.blockers||[]).join('、')+' · 关联问题 '+[...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、'):'')+(row.needsReview?' · 回复需重新适配或复核':'')+(row.checked?' · 本轮已核对':row.recheck?' · 需再核对':'');el('prepare').hidden=!row.blockedResponses?.length&&!['可撰写回复','回复待更新'].includes(row.phase)&&!(row.phase==='回复审核中'&&row.needsReview);el('prepare').textContent=row.blockedResponses?.length?'准备正文返修':row.phase==='回复待更新'?'准备更新回复':row.phase==='回复审核中'?'准备回复返修':'准备撰写回复';el('exception').hidden=!!row.readiness?.ready||row.readiness?.reason==='关联问题待核对'||row.phase==='正文审核中';}
     el('choice').onchange=()=>{selected=el('choice').value;draw();send('phaseSelect',{questionKey:selected});};
     el('clearFilter').onclick=()=>send('phaseClearFilter');
     for(const [id,type] of [['prepare','phasePrepare'],['exception','phaseException'],['check','phaseCheck']])el(id).onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send(type,{questionKey:row.key,snapshot:row.snapshot});};
@@ -453,7 +454,11 @@ function createWorkbench(vscode, context, services) {
             return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true,
                 message:'正文尚未就绪；请核对阻断编号、返修或由作者确认无需修改。'});
         }
-        if (!next) next = related?.find(item => item.kind === 'response');
+        if (!next && row?.phase === '回复审核中' && related?.some(item => item.kind === 'response' && item.readiness?.ready === false)) {
+            hasPending = false;
+            return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(row)});
+        }
+        if (!next) next = related?.find(item => item.kind === 'response' && item.readiness?.ready !== false);
         if (!next && original) {
             const following = nextQuestionItem(questionTable(c), eligible, original.key, directory(c), navigationFilter);
             if (following) {
@@ -782,7 +787,7 @@ function createWorkbench(vscode, context, services) {
             if (row.snapshot!==message.snapshot) return post({type:'phaseResult',message:'问题已变化，请重新核对。'});
             if (message.type==='phaseOpen') {
                 const items=filterItems(directory(active),{...navigationFilter,queue:'active'}).filter(item=>item.source_match!==false && row.entries.some(entry=>entry.id===item.id && entry.version===item.version));
-                const next=items.find(item=>item.kind==='manuscript') || (row.readiness?.ready!==false && items.find(item=>item.kind==='response' && item.readiness?.ready!==false));
+                const next=items.find(item=>item.kind==='manuscript') || (row.readiness?.ready!==false && !row.blockedResponses?.length && items.find(item=>item.kind==='response'));
                 if (!next) return post({type:'phaseResult',message:'当前问题没有可审核的活跃候选，请核对阶段和筛选。'});
                 return show(lastRecords.get(next.id).c);
             }
@@ -791,7 +796,7 @@ function createWorkbench(vscode, context, services) {
                 saved[scope]={...saved[scope],[row.key]:row.snapshot};await context.workspaceState.update('reviewQuestionChecks',saved);sendPhases();return;
             }
             try {
-                const action=message.type==='phaseException'?'exception':row.blockedResponses?.length?'manuscript':row.phase==='回复待更新'?'update':'prepare';
+                const action=message.type==='phaseException'?'exception':row.blockedResponses?.length?'manuscript':row.phase==='回复待更新'?'update':row.phase==='回复审核中'?'review':'prepare';
                 const result=await services.responseAction(active,row.question,message.session,action);
                 post({type:'phaseResult',message:result});
             } catch(error) {post({type:'phaseResult',message:error.message});}
@@ -1044,7 +1049,7 @@ function createWorkbench(vscode, context, services) {
                 if (!session || session !== message.session || !row || row.snapshot !== message.snapshot) throw new Error('问题或审核批次已变化，请重新核对。');
                 const request = showRequest;
                 const result = await services.responseAction(c, row.question, session,
-                    message.type === 'prepareResponse' ? (row.blockedResponses?.length ? 'manuscript' : row.phase === '回复待更新' ? 'update' : 'prepare') : 'exception');
+                    message.type === 'prepareResponse' ? (row.blockedResponses?.length ? 'manuscript' : row.phase === '回复待更新' ? 'update' : row.phase === '回复审核中' ? 'review' : 'prepare') : 'exception');
                 if (request === showRequest && panel === operationPanel && services.session(c) === session) {
                     post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), message:result});
                 }
@@ -1355,7 +1360,10 @@ function createWorkbench(vscode, context, services) {
                     return post({type:'responsePhase', questionKey:updatedQuestion.key, questions:questionTable(c), unavailable:true,
                         message:updatedQuestion.phase === '可撰写回复' ? '正文已接收；可准备撰写此问题的回复。' : '当前问题仍需核对，请查看阶段及阻断原因。'});
                 }
-                if (!next && question) next = eligible.find(item=>relatedIds.has(item.id));
+                if (!next && updatedQuestion?.phase === '回复审核中' && eligible.some(item=>relatedIds.has(item.id) && item.kind==='response' && item.readiness?.ready===false)) {
+                    return post({type:'responsePhase', questionKey:updatedQuestion.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(updatedQuestion)});
+                }
+                if (!next && question) next = eligible.find(item=>relatedIds.has(item.id) && item.readiness?.ready!==false);
                 if (!next && question) {
                     const following=nextQuestionItem(questionTable(c),eligible,question.key,remaining,navigationFilter);
                     if (following) {

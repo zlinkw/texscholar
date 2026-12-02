@@ -421,9 +421,10 @@ function createInlineReview(vscode, context, execute = run) {
                 item.tooltip = stage.question.quote; item.children = []; fileRows.push(item);
                 continue;
             }
-            const action = stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '回复待更新' ? 'update' : stage.phase === '正文待处理' ? 'exception' : undefined;
+            const row = questionRows(latestReviewState).find(item => ['id','file','quote'].every(key => item.question[key] === stage.question[key]));
+            const action = row?.blockedResponses?.length ? 'manuscript' : stage.phase === '回复审核中' && stage.needs_review ? 'review' : stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '回复待更新' ? 'update' : stage.phase === '正文待处理' ? 'exception' : undefined;
             if (!action) continue;
-            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : action === 'update' ? '准备更新回复' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
+            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : action === 'update' ? '准备更新回复' : action === 'review' ? '准备回复返修' : action === 'manuscript' ? '准备正文返修' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
             item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
             item.tooltip = stage.question.quote;
             item.command = {command:'localLatex.reviewResponseStage', title:item.label,
@@ -1533,7 +1534,7 @@ function createInlineReview(vscode, context, execute = run) {
         vscode.window.showInformationMessage(message);
     }, true);
     command('localLatex.reviewResponseStage', async target => {
-        if (!target || !['prepare','update','exception'].includes(target.action) || target.session !== batch ||
+        if (!target || !['prepare','update','review','manuscript','exception'].includes(target.action) || target.session !== batch ||
             target.repo !== latestReviewScope?.repo || target.owner !== latestReviewScope?.owner)
             throw new Error('审核批次或问题已变化，请重新核对。');
         workbench.assertReloadSafe();

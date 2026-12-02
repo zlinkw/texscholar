@@ -37,6 +37,8 @@ test('question stage hides exception when question identity needs review', () =>
     row.readiness.reason='正文被拒绝';c.renderQuestionStage();assert.equal(exception.hidden,false);
     row.phase='回复审核中';row.readiness={ready:true};row.blockedResponses=[{id:'a',questions:[{id:'Q1'},{id:'Q2'}],readiness:{blockers:['3']}}];c.renderQuestionStage();
     assert.match(text.textContent,/共享回复等待正文 3.*Q2/);assert.equal(prepare.hidden,false);assert.equal(prepare.textContent,'准备正文返修');
+    row.blockedResponses=[];row.needsReview=true;c.renderQuestionStage();
+    assert.equal(prepare.hidden,false);assert.equal(prepare.textContent,'准备回复返修');assert.match(text.textContent,/回复需重新适配/);
 });
 
 test('page actions pass displayed project to handoff and backup retry', async () => {
@@ -751,6 +753,9 @@ test('workbench opens question stages without candidate identity', async () => {
     assert.equal(prepared,undefined);
     await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
     assert.equal(prepared.q.id,'Q2');assert.equal(prepared.action,'prepare');assert.equal(prepared.c.id,undefined);
+    rows[1].phase='回复审核中';rows[1].needsReview=true;
+    await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
+    assert.equal(prepared.action,'review');
     dispose();await view.showPhases({repo:'/fixture',owner:'state'});await receive({type:'phaseReady',instance:'reopened'});
     assert.equal(messages.findLast(m=>m.type==='phaseContent').selected,keys[1]);
     view.sync(new Map([['a',candidate]]),{repo:'/fixture',owner:'state'});
@@ -1604,4 +1609,28 @@ test('partial translation is visible but cannot anchor a note and can be retried
     assert.equal(notes.length,0);assert(messages.some(m=>m.error && m.message.includes('不完整')));
     await receive({type:'translate',instance:'p',id:'1',version:'v1'});await view.whenTranslationIdle();
     assert.equal(calls,2);assert(messages.some(m=>m.type==='translation' && m.key==='original' && m.text==='完整中文'));
+});
+
+async function sharedAdvanceFixture(mode){
+ let receive,view;const messages=[],values={},keys=['Q1','Q2'].map(x=>JSON.stringify([x,'review.txt',x]));
+ const make=(id,kind)=>({c:{repo:'/isolated-as',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,edit:{file:'main.tex',kind,status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A'}]}});
+ const records=new Map([['2',make('2','manuscript')],['3',make('3','manuscript')],['a',make('a','response')]]);
+ const ws={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
+ const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
+ const readiness={ready:false,blockers:['3'],reason:'等待正文接收或核对关联'};
+ const services={session:()=> 'as-session',read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+  directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,source_match:true,...data.edit,...(c.id==='a'?{readiness}:{})})),
+  questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'review.txt',quote:'Q'+(i+1)},phase:i===0?(records.has('2')?'正文审核中':'回复审核中'):'正文审核中',readiness:{ready:i===0&&!records.has('2')},blockedResponses:[{id:'a',questions:[{id:'Q1'},{id:'Q2'}],readiness}],entries:[{id:i===0?'2':'3',kind:'manuscript',version:'v1',status:records.has(i===0?'2':'3')?'pending':'accepted'},{id:'a',kind:'response',version:'v1',status:'pending',readiness}],snapshot:'[]'})),
+  accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{items.forEach(c=>records.delete(c.id));view.sync(records,items[0]);return {};}};
+ view=createWorkbench(vscode,{subscriptions:[],workspaceState:ws},services);view.setRecords(records);await view.show(records.get('2').c);await receive({type:'ready',instance:'page'});
+ await receive({type:'reviewMode',instance:'page',repo:'/isolated-as',owner:'state',id:'2',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
+ await receive(mode==='single'?{type:'accept',instance:'page',id:'2',version:'v1',option:'A'}:{type:'acceptBatch',instance:'page',id:'2',version:'v1',items:[{id:'2',version:'v1',option:'A'}],session:'as-session',questionKey:keys[0]});
+ return {mode,opened:view.active?.id,phase:messages.findLast(m=>m.type==='responsePhase'),errors:messages.filter(m=>m.error),blockedBodyStillPending:records.has('3')};
+}
+
+test('single and batch advance stop at a shared blocked response', async () => {
+    for (const mode of ['single','batch']) {
+        const result=await sharedAdvanceFixture(mode);
+        assert.notEqual(result.opened,'a');assert(result.phase);assert(result.blockedBodyStillPending);
+    }
 });

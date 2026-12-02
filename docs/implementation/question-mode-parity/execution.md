@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AS1（后续批及总控审核待完成，执行返修0）：现任唯一执行 local/01a2332f-0d6d-7823-8659-241b256c7e84，独占产品、测试、隔离UI/PDF/备份、execution及本批Git租约；总控 local/01a232d7-8003-7a51-a519-c2c6b086a0e2 独占plan/index和最终审核。共享回复有其他正文阻断时，单项与批量自动推进停留问题阶段并引导正文返修；已无正文阻断但待审回复需适配时，阶段页可查看原回复或按原编号准备返修，完整页、目录及助手承接同一动作，接收限制未改变。`AS1-check1` 消费总控原真实cards的阶段消息链和单项/批量红例修后exit 0；`AS1-check3` 工作台及宿主受影响测试exit 0，实际argv/cwd/env和日志保留。`AS1-check1` 首次宿主测试未设置隔离根，10项夹具启动失败exit 1；`AS1-check2/3` 设置专属根后通过，原失败保留。真实UI和组合链留四批后验收；不触真实论文或发行。
+
+曾误判并发写入并暂停；总控只读核对本执行turn原始工具记录，三处变更均来自本执行者，未发现另一执行者，恢复唯一租约。`AS1-check4` 新增阶段返修动作定向检查exit 0。
+
 AS只读检查完成，待用户审核计划，未批准实施。基线0d2db07916e40659f8f19a781397594ae5cf2a63，fetch后HEAD==origin/master、原工作区clean，产品0.9.86；现任总控自行检查，唯一Terra继续冻结空闲。确认6项：接收后自动推进遗漏共享回复完整前置；待审回复需适配时阶段页无可用继续入口；CRLF转换先于fulfillment范围校验导致有效请求拒绝；桌面MCP失配附件误指VSCode重载；激活后首个TeX/新增论文目录未触发自动配置；角色确认创建空背景alias后显式关联原背景被拒。按回复流程、精确适配、资料关联、配置与MCP指引四批合并，完整方案及组合验收在plan顶部AS。无产品源码修改、实现/发行任务派发或新版本操作。
 
 原证据D:/latex-writing-checks/review-pdf-insertion-20261201/AS-audit1：frontend实际消息链及助手附件exit1；backend实际LF成功/CRLF拒绝exit1；backend-flow-attempt2实际共享正文/回复状态场景exit0；frontend-phase-setup消费真实cards及实际阶段draw/setup激活，确认阶段无出口与事件未接exit1；backend-background实际角色确认→空背景→link拒绝exit1。exit1表示检查发现缺口，不是修后通过。各run.json保留argv/cwd/真实exit及完整stdout/stderr；backend-flow首次脚本路径参数组合错exit2保留，第二次路径修正正常，未改签。只读rg不存在文件/无效通配路径失败留聊天原输出，不计产品问题。各实际Python业务child正向证明FakeHostSession、AS隔离根及私有非默认endpoint；前端为消息链/VM和内存配置，未进行真实UI、实网AI、TeX编译、真实备份或MCP服务验收。
