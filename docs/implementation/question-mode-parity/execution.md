@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+AS-I7组合修正（总控已明确纳入本轮，执行返修仍0）：接收后PDF后台构建实际成功且请求世代与会话仍有效时，向同一接收项及同文档关联项报告最新；失败、被取代和旧批次不冒报成功。`AS-I7-check1` 五项消息链及队列回归exit 0，含无活跃候选成功、真实失败提示、请求合并和新批次隔离。`AS-ui12` 用独立CRLF样例及真实隔离MCP、实际鼠标定位/接收、真实bare Git备份精简和已有PDF更新，host/observer/outer均exit 0，Default前中后HWND2885966一致且宿主不在Default；进程成功后实际页面pdfStatus变为最新且旧失败提示消失，两图`C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-8deaecde1d304d468cc2768a161c7f4e.png`及同前缀`.accepted.png`已实看（状态位于折叠菜单底部，截图未露出；状态断言来自真实webview）。`AS-ui11` 功能与host/observer为0，但Default前后HWND不同、outer exit 1，原图实看保留，不作为完整验收。此前ui8/9原结果不改签。
+
+`AS-ui10` 私有Development桌面实际打开背景并选择原项目，真实link返回原虚构背景和revision 1；host/observer/outer均exit 0，三截图`C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-c9a8915a8f3f4f1f93ed12c71967095a.png`及同前缀`.source.png`、`.linked.png`已实看。独立MCP读取新位置及旧背景一致、角色登记状态confirmed，exit 0；该夹具将两TeX文件角色都确认为other，仅证明角色登记后链接，不代表正文/回复角色及助手全流程通过。MCP客户端归属为本地桩，未接实网或默认pipe。
+
+AS组合验收进行中：`AS-ui5` 私有Development桌面实际鼠标先后接收共享回复关联正文3、4，阻断阶段准备正文附件包含4，随后原回复a在未适配时接收按钮禁用，本地确定夹具按原编号返修后作者接收；host/observer/outer均exit 0，Default前中后HWND均2885966，宿主不在Default。三张截图在`C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-19cb55c672e24450a422864877ae5fa6.png`及同前缀`.stale.png`、`.accepted.png`，均已实看。`AS-ui1/3` 观察器过早读取current变量失败，`AS-ui4` 正文协调期间点击按钮失败，均exit 1；`AS-ui2` 二次点击成功生成附件，但默认前台前后不同、outer exit 1，不能作为完整验收通过。未将夹具交接称为实网AI。
+
+`AS-ui8` 独立CRLF样例经真实隔离MCP rework_options保存三方案跨行精确映射，界面实际鼠标定位的高亮文本与保存范围一致；作者接收后真实隔离bare Git备份/精简1、PDF第3进程exit 0，host/observer/outer均exit 0，Default前中后HWND2885966一致且宿主不在Default。截图`C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-51d1bf7edc414291820149ed0a5b798c.png`及同前缀`.accepted.png`均已实看；后者仍显示此前排队PDF请求的旧版失败提示。`AS-ui9` 进一步等候界面显示最新状态60秒超时，observer/outer exit 1，虽第3 PDF进程exit 0且shown_ids为空，不能称页面状态通过；已向总控说明并请求判断现存PDF状态消费者是否纳入本轮。`AS-ui6` 首次MCP夹具未先确认文件角色exit 1；`AS-ui7` 观察器期望LF而实际高亮正确保留CRLF，断言错误exit 1；均原样保留。PDF viewer系统URI仍为私有pipe替身，备份仅本地bare并使用明确GitHub资格桩，不称实网AI或系统URI通过。
+
 AS5（总控审核待完成）：回复指导区分审核草稿与面向审稿人的有依据说明，只有实际完成修改才称完成；intent按当前位置保留当前有效决定与证据，正文和回复各自写目标。接口检查：`AS5-interface/call.py` 实际调用 get_instructions(response) 与 read_context(response)，返回全文保存在 `AS5-interface/response.json`，两入口exit 0；`AS5-interface-test` 对应MCP测试exit 0。首次执行测试时误写测试函数名，unittest加载失败exit 1，保留 `AS5-interface/test.*`，更正后通过；另一次工具调用语法错误未执行命令。写作行为单次人工样例位于 `D:/latex-writing-checks/review-pdf-insertion-20261201/AS5-writing-example.md`，基于实际返回指导及无关虚构事实，由本执行模型写出正文和回复各自intent与草稿；非自动语义评测或真实论文候选，供总控人工评阅。无新增存储字段或自动评分。
 
 AS4（AS5及总控审核待完成）：首个真实TeX、新增或移除工作区目录、配置方案切换接入原串行自动配置；排除生成目录并保留用户设置。MCP失配任务附件区分桌面与VS Code连接，未知版本提示按首次调用核验。`AS4-check1` 八项配置测试exit 0，`AS4-check2` 四种连接状态的隔离任务附件exit 0；使用内存配置及本地连接桩，实际参数和日志在相应目录。误将check2相同runner运行两次，第二次覆盖该目录同名日志与夹具；两次实际exit均为0，不能把覆盖前日志称为保留。真实私有界面仍待组合验收，不操作用户配置或窗口。

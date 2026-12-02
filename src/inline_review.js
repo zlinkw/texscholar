@@ -1311,7 +1311,10 @@ function createInlineReview(vscode, context, execute = run) {
         schedulePDF(saved.document, async isCurrent => {
             if (!config().get('reviewPDF.autoUpdateAfterAccept', true) || pdfSession(c) !== session) return;
             status('接收已保存；PDF 正在后台更新');
-            try {await generatePDF(c, saved.document, true, undefined, false, () => isCurrent() && pdfSession(c) === session, session);}
+            try {
+                await generatePDF(c, saved.document, true, undefined, false, () => isCurrent() && pdfSession(c) === session, session);
+                if (isCurrent() && pdfSession(c) === session) status('PDF 最新');
+            }
             catch (error) {
                 if (!isCurrent() || pdfSession(c) !== session) return;
                 const message = '接收已保存；已有 PDF 为旧版：' + error.message;

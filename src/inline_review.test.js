@@ -740,6 +740,25 @@ test('manual PDF commands coalesce with accepted refresh without holding the dec
     assert(f.backendCalls.findLast(call => call.args.some(a => String(a).endsWith('review_pdf.py'))).args.includes('--refresh-accepted'));
 });
 
+test('accepted PDF refresh reports success even when no active candidate remains', async () => {
+    const f = hostFixture({questionStore:true}); await f.ui.ready;
+    const c = f.ui.records.get('1').c;
+    await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    await f.ui.preview(c);
+    await f.ui.accept({...c,option:'A'}); await f.ui.whenPDFPrepared(); await f.ui.whenPDFIdle();
+    assert.equal(f.ui.records.size,0);
+    assert.equal(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,'PDF 最新');
+});
+
+test('failed accepted PDF refresh retains the failure status', async () => {
+    const f = hostFixture({questionStore:true}); await f.ui.ready;
+    const c = f.ui.records.get('1').c;
+    await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    await f.ui.preview(c); f.pdfHook = async () => {throw new Error('fixture PDF failed');};
+    await f.ui.accept({...c,option:'A'}); await f.ui.whenPDFPrepared(); await f.ui.whenPDFIdle();
+    assert.match(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,/已有 PDF 为旧版.*fixture PDF failed/);
+});
+
 test('PDF associations belong to the current review session', async () => {
     const f = hostFixture({questionStore:true}); await f.ui.ready;
     const first = f.ui.records.get('1').c;
