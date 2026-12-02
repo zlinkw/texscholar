@@ -840,6 +840,16 @@ class Review:
         block['file'] = rel
         for id_ in affected:
             self.state['edits'][id_]['file'] = rel
+        if previous != rel and not updated:
+            for edit in self.state['edits'].values():
+                if edit.get('block_id') != block_id or edit.get('file') != previous or edit['status'] != 'accepted':
+                    continue
+                candidate = {**edit, 'file': rel}
+                try:
+                    self.locate_edit(texts[rel], candidate)
+                except Conflict:
+                    continue
+                edit['file'] = rel
         return updated, {'block_id':block_id, 'file':rel, 'previous_file':previous, 'ids':affected,
                          'restored':bool(updated), 'changed':bool(updated) or previous != rel,
                          'marked':updated.get(rel, '')[row['marker_start']:row['marker_end']] if updated else ''}

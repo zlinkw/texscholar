@@ -15,6 +15,81 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_reassociated_block_only_supersedes_the_replaced_range(self):
+        from review_blocks import index
+        (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
+        (self.root/'section.tex').write_text('Section.\n',encoding='utf-8',newline='')
+        q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review(); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw)); return result
+        apply('begin','round-2',['main.tex','reply.tex','section.tex'])
+        r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
+        block=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        def propose(before,after): return apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block,'before':before,'after':after,'questions':[q]})['id']
+        def accept(id_):
+            r=review(); return apply('decide',[id_],[],{id_:r.state['edits'][id_]['versions'][-1]})
+        first=propose('strong','robust'); accept(first)
+        independent=propose('fast','efficient'); accept(independent)
+        replacement=propose('robust','reliable')
+        main=self.root/'main.tex'; text=main.read_bytes().decode('utf-8'); row=index(text)[block]
+        (self.root/'section.tex').write_bytes((self.root/'section.tex').read_bytes()+text[row['marker_start']:row['marker_end']].encode('utf-8'))
+        main.write_bytes((text[:row['marker_start']]+text[row['marker_end']:]).encode('utf-8'))
+        r=review(); apply('reassociate_block',{'file':'section.tex','block_id':block,'source_revision':r.source_digest(r.read('section.tex'))})
+        accept(replacement); r=review()
+        self.assertEqual(r.state['edits'][first]['superseded_by'],replacement)
+        self.assertNotIn('superseded_by',r.state['edits'][independent])
+        readiness=r.response_readiness([q]); self.assertTrue(readiness['ready']); self.assertEqual(set(readiness['basis']['accepted']),{independent,replacement})
+
+    def test_reassociated_block_preserves_accepted_successor_and_reply_rework(self):
+        self._reassociated_block_preserves_accepted_successor_and_reply_rework(False)
+
+    def test_reassociated_block_preserves_compacted_accepted_fact(self):
+        self._reassociated_block_preserves_accepted_successor_and_reply_rework(True)
+
+    def _reassociated_block_preserves_accepted_successor_and_reply_rework(self, compacted):
+        from review_blocks import index
+        (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
+        (self.root/'section.tex').write_text('Section context.\n',encoding='utf-8')
+        q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review(); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw)); return result
+        apply('begin','round-2',['main.tex','reply.tex','section.tex'])
+        blocks={}
+        for file,before in [('main.tex','The model is strong and fast.'),('reply.tex','Thank you.')]:
+            r=review(); text=r.read(file); start=text.index(before); end=text.index('\n',start)+1
+            blocks[file]=apply('prepare_block',{'file':file,'kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        def propose(file,before,after,kind='manuscript'):
+            return apply('propose',{'file':file,'kind':kind,'block_id':blocks[file],'before':before,'after':after,'questions':[q]})['id']
+        def accept(id_):
+            r=review(); return apply('decide',[id_],[],{id_:r.state['edits'][id_]['versions'][-1]})
+        first=propose('main.tex','The model is strong and fast.','First accepted.'); accept(first)
+        reply=propose('reply.tex','Thank you.','Original reply.','response')
+        second=propose('main.tex','First accepted.','Second accepted.'); accept(second)
+        if compacted:
+            from review_checkpoint import compact_automatic
+            r=review(); version=r.state['edits'][second]['versions'][-1]
+            r.git=lambda *args:b'fixture-commit\n'
+            r.backup_status=lambda:{'saved_done':{'commit':'fixture-commit','review':{'session':r.state['session'],'accepted':{second:version},'sources':{'main.tex':{'blob':'fixture-commit'}}}}}
+            updated,result=compact_automatic(r); self.assertIn(second,result['compacted_ids']); r.persist(updated,digest(r.raw))
+            self.assertFalse(review().state['edits'][second]['versions'])
+        apply('propose',{'after':'Adapted reply.'},reply)
+        third=propose('main.tex','Second accepted.','Third accepted.')
+        main=self.root/'main.tex'; text=main.read_bytes().decode('utf-8'); row=index(text)[blocks['main.tex']]
+        moved=text[row['marker_start']:row['marker_end']]
+        main.write_text(text[:row['marker_start']]+text[row['marker_end']:],encoding='utf-8',newline='')
+        with (self.root/'section.tex').open('a',encoding='utf-8',newline='') as output: output.write(moved)
+        r=review(); self.assertFalse(r.inspect(third)['source_match'])
+        apply('reassociate_block',{'file':'section.tex','block_id':blocks['main.tex'],'source_revision':r.source_digest(r.read('section.tex'))})
+        r=review(); self.assertTrue(r.inspect(third)['source_match']); self.assertEqual(r.state['edits'][second]['file'],'section.tex')
+        accept(third); r=review(); self.assertEqual(r.state['edits'][second]['superseded_by'],third)
+        readiness=r.inspect(reply)['response_readiness']; self.assertEqual(readiness['blockers'],[]); self.assertIn('重新适配',readiness['reason'])
+        apply('propose',{'after':'Reply after relocation.'},reply); self.assertTrue(review().inspect(reply)['response_readiness']['ready'])
+        accept(reply); self.assertEqual(review().state['edits'][reply]['status'],'accepted')
+
     def test_unready_replies_can_be_rejected_without_accepting_or_changing_sources(self):
         (self.root/'review.txt').write_text('Explain this.\n', encoding='utf-8')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
