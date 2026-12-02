@@ -630,6 +630,18 @@ class MCP(unittest.TestCase):
             server.call('write_file_roles', {**base, 'spec':spec})
         self.assertEqual(owner.read_bytes(), before)
 
+    def test_response_and_intent_guidance_reaches_both_mcp_entries(self):
+        server = self.server()
+        instructions = server.call('get_instructions', {'modules':['response']})
+        context = server.call('read_context', {'project':str(self.root), 'state':'reply.tex', 'modules':['response']})
+        for packet in (instructions, context):
+            text = packet['protocol']
+            self.assertIn('依赖待审正文的回复在审核记录中保持草稿状态', text)
+            self.assertIn('只有实际完成的修改才能表述为已完成', text)
+            self.assertIn('页码行号须基于实际编译结果', text)
+            self.assertIn('intent.goal 写该段或该回复要回答的问题', text)
+            self.assertIn('不复制已被后续决定取代的措辞或历轮操作经过', text)
+
     def test_paper_roles_share_identity_without_overwriting_background(self):
         from paper_background import read, write, read_roles, write_roles
         storage = self.server().registrations.parent
