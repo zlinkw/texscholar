@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AW 交付完成。0.9.92 从 `0f2287eea0937067469bd50373511ff45f9a84f0` 正式构建一次，退出码 0。总控独立核对远端附注标签 `c05435883a15ecb280f075314505102f32e1d8dc` 及其源码指向，正式发布的 VSIX、源码 ZIP 和 SHA256SUMS.txt 均与本地 SHA256 匹配。同一 VSIX 安装退出码 0，实际 manifest 和扩展登记为 0.9.92、source=vsix、pinned=true。安装日志保留 DEP0169 警告。完整记录在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AW-delivery-*`。本轮未重载或重启，活动扩展宿主与 MCP 的加载版本未知。
+
 AW 最终复审通过，返修 2；功能冻结于 8871d9b2c9073ad13f9cdce6245c3002ddc7494c。0.9.92 发行预核本地输出和本地／远端标签均不存在，远端 master 同冻结源码，Release 查询真实 HTTP 404、exit 1；日志位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-delivery-preflight。按授权准备唯一版本源码及一次构建，不重载或重启。
 
 AW-R2 返修 2：引用使用位置的阅读上下文排除完整内嵌审核状态，仅截去状态块与上下文交集，保留邻近正常源文；物理行号、起止及原文件命令切片不变。AW-R2-red1 在真实内嵌状态夹具重现 context 泄露，exit 1；AW-R2-check1 两项受影响回归 exit 0。AW-R2-mcp1 对合法内嵌状态及可辨识虚构会话数据执行真实隔离 stdio 的文献键和标签查询，两者上下文不含状态标记或会话数据，包含邻近正常文字，原文件位置和命令切片均正确，服务及外层 exit 0。业务 Python 自证 FakeHost、专属项目与非默认私有端点；命令、请求、响应、原失败及日志在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-R2-*。其余 AW-R1 验证复用；不发行、安装或重启。
