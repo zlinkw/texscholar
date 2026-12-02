@@ -16,7 +16,8 @@ test('activity bar actions route to registered features while keeping the existi
     const actions = result.provider.getChildren().flatMap(group=>result.provider.getChildren(group));
     assert.deepEqual(actions.map(item=>item.command.command), ['localLatex.reviewWorkbench','localLatex.openReviewList',
         'localLatex.manageReviewNotes','localLatex.startPaperTask','localLatex.paperBackground','localLatex.personalPrompts',
-        'localLatex.checkEnvironment','localLatex.checkForUpdates']);
+        'localLatex.checkEnvironment','localLatex.checkForUpdates','localLatex.exportCleanSource',
+        'localLatex.exportReviewSnapshot','localLatex.restoreReviewSnapshot','localLatex.transferPaperPreferences']);
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
     assert(pkg.contributes.viewsContainers.activitybar.some(view=>view.id==='texscholarTools'));
     assert(pkg.contributes.views.texscholarTools.some(view=>view.id==='texscholar.quickActions' && !view.when));

@@ -166,3 +166,16 @@ def read_references(root, requests):
     if any(paths[file].read_bytes() != raw for file, raw in originals.items()):
         raise Conflict('Reference source changed during reading; reread the explicit references')
     return results
+
+
+if __name__ == '__main__':
+    import argparse
+    import json
+    from pathlib import Path
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--project', required=True)
+    parser.add_argument('--key', required=True)
+    parser.add_argument('--files', required=True)
+    args = parser.parse_args()
+    root = Path(args.project).resolve(strict=True)
+    print(json.dumps(read_references(root, [{'kind':'citation','key':args.key,'files':json.loads(args.files)}])[0], ensure_ascii=False))

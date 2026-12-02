@@ -4,6 +4,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+test('unused citation opens the explicitly selected matching bib entry',async()=>{
+    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'citation-locate-')),main=path.join(root,'main.tex'),aux=path.join(root,'main.aux');
+    const first=path.join(root,'one.bib'),second=path.join(root,'two.bib');
+    fs.writeFileSync(main,'\\documentclass{article}\n\\bibliography{one,two}\n','utf8');
+    fs.writeFileSync(first,'@article{unused, title={First}}\n','utf8');
+    const text='% 😀\n@book{unused, title={Second}}\n';fs.writeFileSync(second,text,'utf8');
+    fs.writeFileSync(aux,'\\relax\n\\bibdata{one,two}\n','utf8');
+    for(const file of [main,first,second])fs.utimesSync(file,new Date(1000000),new Date(1000000));
+    fs.utimesSync(aux,new Date(2000000),new Date(2000000));
+    const handlers={},errors=[],calls=[],mainDoc={languageId:'latex',uri:{scheme:'file',fsPath:main},isDirty:false,getText:()=>fs.readFileSync(main,'utf8')};
+    const editor={revealRange:range=>calls.push(range)},doc={uri:{scheme:'file',fsPath:second},isDirty:false,getText:()=>text,positionAt:offset=>({offset})};
+    let pick=0;
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},Selection:class {constructor(start,end){this.start=start;this.end=end;}},Range:class {constructor(start,end){this.start=start;this.end=end;}},TextEditorRevealType:{InCenter:1},
+        window:{activeTextEditor:{document:mainDoc},showErrorMessage:e=>errors.push(e),showInformationMessage:()=>{},showQuickPick:async items=>++pick===1?items[0]:items.find(item=>item.label==='two.bib'),showTextDocument:async()=>editor},
+        workspace:{isTrusted:true,textDocuments:[],getWorkspaceFolder:()=>({uri:{fsPath:root}}),getConfiguration:name=>({get:key=>name==='latex-workshop'?'%DIR%':key==='pythonPath'?process.env.LOCAL_LATEX_PYTHON:'checkcites'}),openTextDocument:async uri=>{assert.equal(uri.fsPath,second);return doc;}},
+        commands:{registerCommand:(id,fn)=>(handlers[id]=fn,{dispose(){}})},languages:{registerFoldingRangeProvider:()=>({dispose(){}})}};
+    const real=require('node:child_process'),subprocess={execFile:(program,args,options,callback)=>program==='checkcites'?callback(null,'Unused references in your TeX document: 1\n=> unused\n',''):real.execFile(program,args,options,callback)};
+    const sandbox={module:{exports:{}},process,__dirname,require:id=>id==='vscode'?vscode:id==='node:child_process'?subprocess:require(id)};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'navigation.js'),'utf8'),sandbox);sandbox.module.exports.activate({subscriptions:[]});
+    await handlers['localLatex.checkUnusedCitations']();
+    assert.deepEqual(errors,[]);assert.equal(editor.selection.start.offset,text.indexOf('@book'));assert.equal(calls.length,1);
+});
 test('native unused-citation check resolves output placeholders, preserves files and refuses stale/child documents', async () => {
     const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'latex-citations-'));
     const file = path.join(root, 'draft.tex'), out = path.join(root, '.latex-build', 'draft');

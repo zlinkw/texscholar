@@ -309,7 +309,9 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                 const packet={schema:1,type:'texscholar-preferences',background:chosen.filter(item=>item.category==='background').map(item=>item.entry),personal:chosen.filter(item=>item.category==='personal').map(item=>item.entry)};
                 if (await vscode.window.showWarningMessage('资料包含论文背景和个人要求，可能有私有信息。仅写入所选本地文件。',{modal:true},'导出')!=='导出') return;
                 await fs.writeFile(output.fsPath,JSON.stringify(packet,null,2)+'\n',{encoding:'utf8',flag:'wx'});
-                vscode.window.showInformationMessage('资料已导出，未上传。'); return;
+                if (await vscode.window.showInformationMessage('资料已导出，未上传。','查看导出文件')==='查看导出文件')
+                    await vscode.commands.executeCommand('revealFileInOS',output);
+                return;
             }
             const input=await vscode.window.showOpenDialog({title:'选择论文资料文件',canSelectMany:false,filters:{JSON:['json']}}); if (!input?.length) return;
             const packet=JSON.parse(await fs.readFile(input[0].fsPath,'utf8'));
@@ -340,7 +342,8 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             if (await vscode.window.showWarningMessage(`请确认这些资料属于当前论文／个人，并核对来源和范围中的旧机器路径。\n项目：${folder.uri.fsPath}\n类别：${type.label}\n保留／新增／替换：\n${summary}`,{modal:true},'确认导入')!=='确认导入') return;
             if (type.id==='background') await invoke('write',{state:current.state,revision:current.revision,entries});
             else await invoke('write-personal',{profile_id:current.personal_prompts.profile_id,revision:current.personal_prompts.revision,entries});
-            vscode.window.showInformationMessage('所选资料已导入；文件角色和审核决定未改变。');
+            if (await vscode.window.showInformationMessage('所选资料已导入；文件角色和审核决定未改变。','查看已导入资料')==='查看已导入资料')
+                await vscode.commands.executeCommand(type.id==='background'?'localLatex.paperBackground':'localLatex.personalPrompts');
         } catch(error) {vscode.window.showErrorMessage('资料迁移未完成：'+error.message);}
     }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.startPaperTask', async (options = {}) => {

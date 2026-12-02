@@ -10,14 +10,14 @@ test('schema 1 preferences migrate selected entries and explicitly replace one t
     const background=[{kind:'method',text:'术语第一行\n术语第二行',evidence:'source',source:'虚构第3节',scope:'paper.tex'},{kind:'data',text:'不导入',evidence:'author',source:''}];
     fs.writeFileSync(input,JSON.stringify({schema:1,type:'texscholar-preferences',background,personal:incoming}),'utf8');
     const watch=()=>({dispose(){},onDidCreate:()=>({dispose(){}}),onDidChange:()=>({dispose(){}}),onDidDelete:()=>({dispose(){}})});
-    const handlers=new Map(),folder={name:'fictional',uri:{scheme:'file',fsPath:project}},messages=[];
+    const handlers=new Map(),folder={name:'fictional',uri:{scheme:'file',fsPath:project}},messages=[],navigated=[];
     let picks=[];
-    const vscode={RelativePattern:class {},ViewColumn:{One:1},
+    const vscode={RelativePattern:class {},ViewColumn:{One:1},Uri:{file:fsPath=>({fsPath})},
         workspace:{isTrusted:true,workspaceFolders:[folder],getConfiguration:()=>({get:key=>key==='pythonPath'?process.env.LOCAL_LATEX_PYTHON:undefined}),
             findFiles:async()=>[],createFileSystemWatcher:watch,onDidChangeWorkspaceFolders:()=>({dispose(){}})},
-        commands:{registerCommand:(id,fn)=>{handlers.set(id,fn);return {dispose(){}};},getCommands:async()=>[]},
+        commands:{registerCommand:(id,fn)=>{handlers.set(id,fn);return {dispose(){}};},getCommands:async()=>[],executeCommand:async(...args)=>navigated.push(args)},
         window:{showQuickPick:async items=>picks.shift()(items),showOpenDialog:async()=>[{fsPath:input}],showSaveDialog:async()=>({fsPath:output}),
-            showWarningMessage:async(message,_options,action)=>{messages.push(message);return action;},showInformationMessage:()=>{},showErrorMessage:message=>{throw Error(message);}}};
+            showWarningMessage:async(message,_options,action)=>{messages.push(message);return action;},showInformationMessage:async message=>message.startsWith('资料已导出')?'查看导出文件':undefined,showErrorMessage:message=>{throw Error(message);}}};
     const state={get:()=>undefined,update:async()=>{}},context={subscriptions:[],globalStorageUri:{fsPath:storage},globalState:state,workspaceState:state};
     await require('./mcp_setup').activate(context,vscode).ready;
     const run=handlers.get('localLatex.transferPaperPreferences');
@@ -32,6 +32,7 @@ test('schema 1 preferences migrate selected entries and explicitly replace one t
     picks=[items=>items.find(x=>x.id==='export'),items=>[items.find(x=>x.id==='personal')],items=>[items[1]]];
     await run();
     const packet=JSON.parse(fs.readFileSync(output,'utf8'));assert.equal(packet.schema,1);assert.deepEqual(packet.background,[]);assert.deepEqual(packet.personal,[incoming[2]]);
+    assert.equal(navigated[0][0],'revealFileInOS');assert.equal(navigated[0][1].fsPath,output);
     const cli=path.join(__dirname,'paper_background.py');
     const actual=JSON.parse(cp.execFileSync(process.env.LOCAL_LATEX_PYTHON,['-B','-X','utf8',cli,'--registrations',registrations,'read-personal'],{cwd:root,encoding:'utf8'}));
     assert.deepEqual(actual.entries,[incoming[1],incoming[2]]);

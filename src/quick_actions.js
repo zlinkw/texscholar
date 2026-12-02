@@ -12,6 +12,12 @@ const GROUPS = [
         ['个人论文提示词','localLatex.personalPrompts'],
         ['检查写作环境','localLatex.checkEnvironment'],
         ['检查插件更新','localLatex.checkForUpdates']
+    ]},
+    {label:'备份与导出', actions:[
+        ['导出投稿源码','localLatex.exportCleanSource'],
+        ['导出私有审核快照','localLatex.exportReviewSnapshot'],
+        ['恢复私有审核快照','localLatex.restoreReviewSnapshot'],
+        ['迁移论文资料','localLatex.transferPaperPreferences']
     ]}
 ];
 

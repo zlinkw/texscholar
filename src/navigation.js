@@ -43,6 +43,41 @@ async function citationSources(file, fls, workspace) {
     }
     return [...found];
 }
+async function bibliographySources(file, aux, sources, workspace) {
+    const root=path.resolve(workspace || path.dirname(file)),found=new Set(sources.filter(source=>/\.bib$/i.test(source)));
+    const inside=p=>{const rel=path.relative(root,p);return rel && rel!=='..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel);};
+    async function add(name,bases) {
+        name=name.trim().replace(/^"|"$/g,'');
+        if(!name || /[\\\\{}#$]/.test(name))return;
+        if(!path.extname(name))name+='.bib';
+        if(!/\.bib$/i.test(name))return;
+        for(const base of bases){const candidate=path.resolve(base,name);if(!inside(candidate))continue;
+            try {if((await fs.stat(candidate)).isFile())found.add(candidate);}catch(error){if(error.code!=='ENOENT')throw error;}}
+    }
+    const auxText=await fs.readFile(aux,'utf8');
+    for(const match of auxText.matchAll(/\\bibdata\{([^{}]+)\}/g))for(const name of match[1].split(','))await add(name,[path.dirname(file),path.dirname(aux),root]);
+    for(const source of sources.filter(item=>/\.tex$/i.test(item))){
+        const text=require('./core').activeTex(await fs.readFile(source,'utf8'));
+        for(const match of text.matchAll(/\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g))
+            for(const name of match[1].split(','))await add(name,[path.dirname(source),path.dirname(file),root]);
+    }
+    return [...found].map(source=>path.relative(root,source).split(path.sep).join('/'));
+}
+async function openCitation(key, files, root) {
+    if (!files.length) return vscode.window.showInformationMessage('未找到编译记录或文档中明确指定的本地 BibTeX 来源；文献列表仍可查看。');
+    const python=vscode.workspace.getConfiguration('localLatex').get('pythonPath','python');
+    const result=JSON.parse(await run(python,['-B','-X','utf8',path.join(__dirname,'reference_context.py'),'--project',root,'--key',key,'--files',JSON.stringify(files)],root));
+    if(!result.matches.length)return vscode.window.showInformationMessage('所列本地文献来源中没有该键：'+key);
+    const options=result.matches.map(item=>({label:item.file,description:item.text.split(/\r?\n/)[0] || key,item}));
+    const chosen=options.length===1 ? options[0] : await vscode.window.showQuickPick(options,{title:'选择包含 '+key+' 的文献条目'});
+    if(!chosen)return;
+    const uri=vscode.Uri.file(path.join(root,chosen.item.file)),document=await vscode.workspace.openTextDocument(uri);
+    if(document.isDirty)throw new Error('文献文件有未保存的编辑，请先保存后重新定位。');
+    const text=document.getText(),offset=Array.from(text).slice(0,chosen.item.match_start).join('').length;
+    if(text.slice(offset,offset+chosen.item.text.length)!==chosen.item.text)throw new Error('文献文件已变化，请重新检查引用。');
+    const position=document.positionAt(offset),editor=await vscode.window.showTextDocument(document);
+    editor.selection=new vscode.Selection(position,position);editor.revealRange(new vscode.Range(position,position),vscode.TextEditorRevealType.InCenter);
+}
 function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkUnusedCitations', async () => {
         const editor = vscode.window.activeTextEditor;
@@ -74,7 +109,18 @@ function activate(context) {
             const raw = await run(vscode.workspace.getConfiguration('localLatex').get('checkcitesPath'), ['-u', aux], dir, [1]);
             if (!/^Unused references in your TeX document:\s*\d+/m.test(raw)) throw new Error(raw.trim() || 'checkcites 未返回有效报告，请检查编译产物和参考文献路径。');
             const unused = raw.split(/\r?\n/).filter(line => line.startsWith('=>')).map(line => line.slice(2).trim());
-            if (unused.length) await vscode.window.showQuickPick(unused, {placeHolder: '编译快照中未引用的文献键（仅查看，不删除）'});
+            if (unused.length) {
+                const key=await vscode.window.showQuickPick(unused, {placeHolder: '选择文献键以定位；取消可仅查看列表，不删除'});
+                if(key) {
+                    const root=workspace || dir, bibs=await bibliographySources(file,aux,sources,workspace);
+                    for(const relative of bibs){const source=path.resolve(root,relative);
+                        if ((vscode.workspace.textDocuments || []).some(doc=>doc.uri.scheme==='file' && doc.isDirty && require('./tools').samePath(doc.uri.fsPath,source)))
+                            throw new Error('文献来源有未保存的编辑，请先保存并重新编译：'+relative);
+                        if ((await fs.stat(source)).mtimeMs>built.mtimeMs)throw new Error('文献来源比 .aux 更新，请先重新编译：'+relative);
+                    }
+                    await openCitation(key,bibs,root);
+                }
+            }
             else vscode.window.showInformationMessage('checkcites 检查结束：未报告未引用文献；以最近编译快照为准，不代表文献真实性已核验。');
         } catch (error) { vscode.window.showErrorMessage(error.message); }
     }));

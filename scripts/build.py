@@ -15,7 +15,7 @@ RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', '
            'paper.code-snippets', 'document_roles.py', 'document_roles.js', 'source_review.py', 'review_facts.py', 'review_checkpoint.py', 'review_archive.py', 'auto_backup.py',
            'review_blocks.py', 'review_excerpts.py', 'texscholar-excerpt.sty', 'review_migration.py', 'review_option_migration.py', 'review_header_migration.py', 'profile_transition_check.py', 'review_host_client.py', 'review_host_bridge.js', 'review_host_registry.js',
            'review_host_lifetime.js', 'review_host_transaction.js', 'review_host_legacy.js', 'review_host_migration.js', 'review_host_edit.js',
-           'review.svg', 'review_math.js', 'review_workbench.js', 'review_workbench_client.js', 'collaboration-guide.md', 'mcp_server.py', 'mcp_config.py', 'mcp_setup.js',
+           'review.svg', 'review_math.js', 'review_workbench.js', 'review_workbench_client.js', 'collaboration-guide.md', 'mcp_server.py', 'mcp_config.py', 'mcp_setup.js', 'preferences_ui.js',
            'mcp_runtime.py', 'mcp_clients.py', 'mcp_version.js', 'updates.js', 'update_check.py', 'ai_context.py', 'reference_context.py', 'paper_background.py')
 
 
@@ -91,7 +91,7 @@ def build(output):
     for name in ('review_archive.py', 'review_host_test_support.py', 'review_host_edit.test.js', 'review_host_registry.test.js',
                  'review_host_transaction.test.js', 'review_host_legacy.test.js', 'native_review_test.py', 'source_review_test.py', 'mcp_test.py', 'review_pdf_test.py', 'review_translate_test.py',
                  'document_roles_test.py', 'review_facts_test.py', 'review_excerpts_test.py', 'review_option_migration_test.py', 'review_header_migration_test.py', 'document_roles.test.js', 'inline_review.test.js', 'candidate_panel.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'extension.test.js',
-                 'core.test.js', 'backup.test.js', 'menu_commands.test.js', 'quick_actions.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'writing.test.js', 'pdf_navigation.test.js'):
+                 'core.test.js', 'backup.test.js', 'export_groups.test.js', 'preferences_ui.test.js', 'preferences_transfer.test.js', 'menu_commands.test.js', 'quick_actions.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'writing.test.js', 'pdf_navigation.test.js'):
         sources['src/' + name] = (ROOT / 'src' / name).read_bytes()
     sources['scripts/build.py'] = Path(__file__).read_bytes()
     sources['scripts/check.py'] = (ROOT / 'scripts/check.py').read_bytes()

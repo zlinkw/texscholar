@@ -22,7 +22,8 @@ class Publish(unittest.TestCase):
         src = Path(__file__).resolve().parent.parent / 'src'
         for consumer, dependency in (('source_review.py', 'review_option_migration.py'),
                                      ('review_host_legacy.js', 'profile_transition_check.py'),
-                                     ('profile_transition_check.py', 'review_header_migration.py')):
+                                     ('profile_transition_check.py', 'review_header_migration.py'),
+                                     ('mcp_setup.js', 'preferences_ui.js')):
             with self.subTest(consumer=consumer):
                 self.assertIn(consumer, RUNTIME)
                 self.assertIn(dependency, RUNTIME)
