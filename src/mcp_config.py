@@ -16,6 +16,8 @@ def replace_owned_value(table, field, value):
         return table.rstrip('\n') + '\n' + line + '\n'
     start = match.end()
     for end in range(start + 1, len(table) + 1):
+        if not re.match(r'[ \t]*(?:#|\n|$)', table[end:]):
+            continue
         try:
             tomllib.loads(field + ' = ' + table[start:end])
         except tomllib.TOMLDecodeError:

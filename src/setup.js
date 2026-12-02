@@ -21,12 +21,15 @@ function merge(current, incoming) {
     }
     return current === undefined ? incoming : current;
 }
-function overlay(current, incoming) {
+function overlay(current, incoming, uniqueNames = false) {
     if (Array.isArray(current) && Array.isArray(incoming)) {
-        const result = [...current];
+        let result = [...current];
         for (const item of incoming) {
             const index = item?.name ? result.findIndex(x => x?.name === item.name) : -1;
-            if (index >= 0) result[index] = item;
+            if (index >= 0) {
+                result[index] = item;
+                if (uniqueNames) result = result.filter((x, i) => i <= index || x?.name !== item.name);
+            }
             else if (!result.some(x => equal(x, item))) result.push(item);
         }
         return result;
@@ -98,7 +101,7 @@ async function apply(vscode, context, rows, force = false) {
         const merged = named ? [...own, ...row.value.filter(item => !own.some(existing => item.name && existing.name === item.name || equal(existing, item)))] : merge(own, row.value);
         // Augment maps/lists without overwriting author-owned scalar choices.
         const owned = saved[id] && equal(own, saved[id].applied);
-        const value = force || owned ? overlay(own, row.value) : merged;
+        const value = force || owned ? overlay(own, row.value, named) : merged;
         if (!force && !owned && namedConflict) result.conflicts.push(row.key);
         if (!force && !owned && own !== undefined && !equal(merged, row.value) && equal(own, merged) && !equal(own, row.value)) {
             if (!result.conflicts.includes(row.key)) result.conflicts.push(row.key);

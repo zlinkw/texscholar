@@ -843,13 +843,13 @@ class Review:
         block['file'] = rel
         for id_ in affected:
             self.state['edits'][id_]['file'] = rel
-        if previous != rel and not updated:
+        if previous != rel:
             for edit in self.state['edits'].values():
                 if edit.get('block_id') != block_id or edit.get('file') != previous or edit['status'] != 'accepted':
                     continue
                 candidate = {**edit, 'file': rel}
                 try:
-                    self.locate_edit(texts[rel], candidate)
+                    self.locate_edit(updated.get(rel, texts[rel]), candidate)
                 except Conflict:
                     continue
                 edit['file'] = rel

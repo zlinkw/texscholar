@@ -69,6 +69,20 @@ test('unowned tool and recipe names remain unique until explicitly replaced', as
     assert.equal(f.values.get(':'+toolsKey).length,1); assert.equal(f.values.get(':'+toolsKey)[0].command,'plugin-latexmk');
     assert.deepEqual(f.values.get(':'+recipesKey)[0].tools,['local-paper-pdf']);
 });
+test('explicit replacement resolves duplicates produced by the previous importer', async () => {
+    const toolsKey='latex-workshop.latex.tools', recipesKey='latex-workshop.latex.recipes';
+    const f=fixture({[':'+toolsKey]:[{name:'local-paper-pdf',command:'author'}, {name:'other-tool',command:'other'}, {name:'local-paper-pdf',command:'plugin'}],
+        [':'+recipesKey]:[{name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['author']}, {name:'other-recipe',tools:['other-tool']}, {name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['local-paper-pdf']}]});
+    const rows=[{key:toolsKey,value:[{name:'local-paper-pdf',command:'plugin'}]},
+        {key:recipesKey,value:[{name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['local-paper-pdf']}]}];
+    assert.equal(f.values.get(':'+toolsKey).filter(x=>x.name==='local-paper-pdf').length,2);
+    assert.equal(f.values.get(':'+recipesKey).filter(x=>x.name==='Local LaTeX: pdfLaTeX + BibTeX').length,2);
+    await apply(f.vscode,f.context,rows,true); await apply(f.vscode,f.context,rows);
+    assert.deepEqual(f.values.get(':'+toolsKey),[{name:'local-paper-pdf',command:'plugin'},{name:'other-tool',command:'other'}]);
+    assert.deepEqual(f.values.get(':'+recipesKey),[{name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['local-paper-pdf']},{name:'other-recipe',tools:['other-tool']}]);
+    assert.deepEqual(overlay([{name:'unrelated',value:1},{name:'unrelated',value:2}],[{name:'unrelated',value:3}]),
+        [{name:'unrelated',value:3},{name:'unrelated',value:2}]);
+});
 test('restore keeps ChkTeX command and arguments paired when either was changed', async () => {
     const executable='latex-workshop.linting.chktex.exec.path', args='latex-workshop.linting.chktex.exec.args';
     for (const changed of [executable,args]) {

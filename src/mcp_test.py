@@ -36,6 +36,22 @@ class MCP(unittest.TestCase):
         with self.assertRaises(ValueError): configure(unmanaged,'new launcher','new-python',True)
         self.assertEqual(target.read_bytes(),before)
 
+    def test_owned_triple_quoted_commands_are_replaced_as_complete_values(self):
+        for index, quote in enumerate(('"""', "'''")):
+            home=self.root/f'triple-{index}'; home.mkdir(); path=home/'config.toml'
+            original=('# TeXScholar managed MCP connection\n[mcp_servers.texscholar]\n'
+                      f'command = {quote}old-python{quote} # keep command note\n'
+                      'args = [\n "-X", # keep argument note\n "utf8",\n "old-launcher",\n]\n'
+                      'enabled = true\n[mcp_servers.texscholar.env]\nKEEP = "value"\n'
+                      '[mcp_servers.other]\ncommand = "other"\n')
+            path.write_text(original,encoding='utf-8',newline='')
+            self.assertTrue(configure(home,'new-launcher','new-python')['changed'])
+            text=path.read_text(encoding='utf-8'); parsed=tomllib.loads(text)
+            self.assertEqual(parsed['mcp_servers']['texscholar']['command'],'new-python')
+            self.assertEqual(parsed['mcp_servers']['texscholar']['env'],{'KEEP':'value'})
+            self.assertEqual(parsed['mcp_servers']['other']['command'],'other')
+            self.assertIn('# keep command note',text); self.assertIn('# keep argument note',text)
+
     def test_reassociated_block_only_supersedes_the_replaced_range(self):
         from review_blocks import index
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
@@ -69,7 +85,13 @@ class MCP(unittest.TestCase):
     def test_reassociated_block_preserves_compacted_accepted_fact(self):
         self._reassociated_block_preserves_accepted_successor_and_reply_rework(True)
 
-    def _reassociated_block_preserves_accepted_successor_and_reply_rework(self, compacted):
+    def test_restore_moved_block_preserves_accepted_successor_and_reply_rework(self):
+        self._reassociated_block_preserves_accepted_successor_and_reply_rework(False, True)
+
+    def test_restore_moved_block_preserves_compacted_accepted_fact(self):
+        self._reassociated_block_preserves_accepted_successor_and_reply_rework(True, True)
+
+    def _reassociated_block_preserves_accepted_successor_and_reply_rework(self, compacted, restore=False):
         from review_blocks import index
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         (self.root/'section.tex').write_text('Section context.\n',encoding='utf-8')
@@ -100,11 +122,14 @@ class MCP(unittest.TestCase):
         apply('propose',{'after':'Adapted reply.'},reply)
         third=propose('main.tex','Second accepted.','Third accepted.')
         main=self.root/'main.tex'; text=main.read_bytes().decode('utf-8'); row=index(text)[blocks['main.tex']]
-        moved=text[row['marker_start']:row['marker_end']]
+        moved=text[row['start']:row['end']] if restore else text[row['marker_start']:row['marker_end']]
         main.write_text(text[:row['marker_start']]+text[row['marker_end']:],encoding='utf-8',newline='')
         with (self.root/'section.tex').open('a',encoding='utf-8',newline='') as output: output.write(moved)
         r=review(); self.assertFalse(r.inspect(third)['source_match'])
-        apply('reassociate_block',{'file':'section.tex','block_id':blocks['main.tex'],'source_revision':r.source_digest(r.read('section.tex'))})
+        target=r.read('section.tex'); request={'file':'section.tex','block_id':blocks['main.tex'],'source_revision':r.source_digest(target)}
+        if restore:
+            start=target.index('Second accepted.'); request.update(restore=True,start=start,end=target.index('\n',start)+1)
+        apply('reassociate_block',request)
         r=review(); self.assertTrue(r.inspect(third)['source_match']); self.assertEqual(r.state['edits'][second]['file'],'section.tex')
         accept(third); r=review(); self.assertEqual(r.state['edits'][second]['superseded_by'],third)
         readiness=r.inspect(reply)['response_readiness']; self.assertEqual(readiness['blockers'],[]); self.assertIn('重新适配',readiness['reason'])

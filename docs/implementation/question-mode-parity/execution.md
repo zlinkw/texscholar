@@ -1,5 +1,31 @@
 # 问题审核能力对照执行记录
 
+现任总控local/01a235d3-eeed-7be3-8285-aa5046b9d1e8；原执行者local/01a2332f-0d6d-7823-8659-241b256c7e84继续独占执行租约，AT-R1返修计数1，AT6已获用户批准并入本次交付。
+
+AT-R1-ui4：按用户要求重开独立私有宿主，实际完成跨文件缺失标记恢复、接收正文3、界面显示原回复需重新适配；隔离bare备份提交e7e7c7df76d0de47d9942410e01333e3055e98f2并精简3。host/observer均exit 0，宿主不在Default，无残留且私有桌面关闭；Default前/中HWND 12060640、后2493284，outer真实exit 1，原因未知，整轮安全验收未通过。截图逐图实看，完整记录在AT-R1-ui4；ui2/ui3的outer失败同样保留。继续AT6不冲突准备，R1未作为成功提交。
+
+新总控只读核ui4完整启动与输入链、专属桌面及结果并实看关键截图：CreateDesktopW与CreateProcessW的私有lpDesktop，专属CDP及私有pipe，无SwitchDesktop、SetForegroundWindow、系统SendInput或clipboard；Default采样无宿主窗口，after PID与私有GUI不同。HWND变化来源仍未知，outer 1原样保留；以实际桌面/输入隔离及退出无残留证据解除该代理指标造成的阻塞，不改变不触用户桌面要求。总控首次PNG尺寸脚本因误假设尺寸exit 1，按原始PNG核14张均2162×1355后exit 0。
+
+AT-R1定向结果：AT-R1-check1九项真实exit 0，覆盖跨文件恢复、accepted_fact、同文件/不同范围及TOML三引号/多行；AT-R1-probe1原红例同流程修后exit 0。AT-R1-node4完整setup组11项exit 0，AT-R1-probe-node1用旧版实际apply生成重复后显式替换exit 0；node1因未设置LOCAL_LATEX_GIT首败exit 1，原日志保留。AT-R1-ui1真实专属profile完成旧重复替换且保留其他配置，host/observer/outer均0；AT-R1-lint1使用ui13专属profile保存的Python及参数实际运行隔离ChkTeX适配器exit 0。所有日志及业务child隔离证明均位于对应AT-R1目录；未操作真实论文或默认pipe。
+
+AT总控首轮集中审核未通过，执行返修1：实际读最终18文件差异、相关定位/配置/决定消费者、原命令及隔离证明；三条未覆盖支持分支独立红例`controller-at-restore-move1`、`controller-at-mcp-value1`、`controller-at-duplicate-config1`均真实exit1，完整argv/cwd/env/日志/result保留，Python自身正向FakeHost/专属根/非默认endpoint。分别确认跨文件恢复后新正文3已接收仍被旧2阻断、合法三引号command被截值导致更新失败、旧版真实apply造成的工具/配方重复在本版明确替换后仍为2份；修法/验收与复用边界见plan AT-R1。总控实看ui21步骤10→11为审核项3→正确子文件审核项4及审核/正式PDF画布，ui12原a返修v3画面；该反向定位符合现有候选路由，不宣称原稿编辑器或系统URI分发。既有UI13仅证成对配置保留，需补实际隔离lint消费。总控未改产品，三docs支持差异随返修完整功能批同步；交回全部执行租约给原Terra，不提前版本/发行安装。
+
+AT执行冻结交包：五批及组合修正已提交推送，当前HEAD与origin/master均为 `6d9ac5e53bc32f126c0001194e83cc154ee6d80a`；仅本execution留dirty供总控集中结案，plan/index未再改。最终审核返修0。停止产品、测试、UI/PDF、备份、Git及execution写入并交回租约；独立宿主均已退出，无本轮在途命令。等待总控最终审查，未版本、构建、发行或安装。
+
+`AT-ui21` 独立样例使用含只读事件日志的隔离源码副本：审核PDF包含带引号子文件候选4并实际渲染；先切到审核项3，再在真实Workshop画布向专属viewer iframe发Ctrl加鼠标，Workshop reverse SyncTeX命中生成子文件，审核页实际从3切到正确子文件候选4，选择事件对应当前PDF与目标；先前ui19/20保持在4，无法仅凭不变页面判定失败。随后页面正向定位经私有pipe桥成功，接收4后 `AT-formal3` 实际latexmk exit 0，原生正式PDF画布实看 Updated section context，与子文件源码一致。host/observer/outer均0，Default前中后HWND均15991058，宿主不在Default，逐图实看。该反向定位落到候选审核项，非宣称打开源码编辑器；私有桥不证明系统URI分发。
+
+`AT-ui22` 独立profile实际普通导入保留同名工具冲突，明确确认替换后应用1项，再普通导入应用0项；设置回读同名工具仅1项。host/observer/outer均0，Default前中后HWND均15991058、宿主不在Default，逐图实看；Workshop为配置声明桩。首次PowerShell以对象解析设置文件因*.pdf与*.PDF键大小写冲突失败，改用AsHashtable回读成功，原工具输出保留。
+
+`AT-ui20` 新隔离宿主补充只读选择事件观测：真实Ctrl单击审核PDF后Workshop定位生成目录子文件，选择事件kind=3、当时active为生成文件，仍未见回到原稿或审核项；待区分夹具焦点与产品路径。host/observer/outer均0，Default前中后HWND均15991058、宿主不在Default；逐图实看，未测系统URI。
+
+`AT-ui19` 新隔离夹具中源映射含子文件候选4及SyncTeX；首次对外层page发Ctrl单击未见Workshop事件。定位CDP目标发现PDF位于独立iframe，向该专属iframe发送真实Ctrl鼠标按下/释放后，Workshop日志明确收到reverse_synctex并定位生成目录内section name.tex，但未观察到转回原源码或审核项，不签反向定位通过；是否夹具焦点或产品接线原因尚待查。host/observer/outer均0，Default前中后HWND均15991058、宿主不在Default；截图逐张实看，未用系统URI分发。
+
+`AT-ui17` 因动作文件直接复制时观察器读取遇 EBUSY，host 0、observer/outer 1；未完成业务。`AT-ui18` 私有宿主实际打开空格子文件候选4，审核PDF真实编译exit 0且原生画布实看候选；界面接收4后 `AT-formal2` 实际latexmk编译exit 0，正式PDF画布实看 Updated section context。PDF上双击未观察到反向定位；只读Workshop实际脚本发现默认触发为Ctrl+单击，因此该尝试不证明产品故障，反向定位仍未实测通过。host/observer 0、outer 1：Default前中HWND 2493284、后15991058（同PID），宿主不在Default；变化原因未知，不能签该轮私有UI通过。所有步骤/截图与失败保留；系统URI经私有桥，未测系统分发。`AT-formal1` 实际编译exit 0，提取PDF的fitz与Node pdfjs尝试分别因缺模块及缺DOMMatrix失败，未装依赖；其内容不据提取结果签通过。
+
+`AT-ui16` 新隔离宿主实际准备并打开alignat候选4，审核页公式渲染；真实审核PDF exit 0、shown_ids为4/3，点击定位经私有URI桥，画布实看原a=b与候选a=b+c。host/observer/outer均0，Default前中后HWND均2885966、宿主不在Default；逐图实看，不称系统URI分发已测。
+
+`AT-ui15` 实际准备alignat候选4并在私有审核页显示公式，审核PDF真实exit 0、shown_ids为4/3，定位经私有URI桥，原生画布实看原公式及候选a=b+c。随后观察器将Playwright专用伪选择器误传给原生querySelector而失败，host 0、observer/outer 1，不能签该轮界面整体验收；首次viewer-capture.json被同一观察脚本再次写入，原截图文件仍保留，实际记录为覆盖而非另存，后续不重复覆盖。未验证系统URI分发。
+
 `AT-ui14` 独立夹具中移除块标记后，私有桌面实际选中完整原段（含作者注释）、切回审核页、选择恢复标记、预览并确认；页面显示块已重新关联，候选仍待审且未自动接收。host/observer/outer均0，Default前中后HWND均2885966、宿主不在Default，截图逐张实看；该轮覆盖同焦点问题的缺失标记修复入口。
 
 `AT-ui13` 新专属profile实际导入配置、编辑器仅给ChkTeX参数追加`-v0`、执行恢复，磁盘回读仍为Python解释器与完整适配器参数（含原`-q`及新`-v0`）成对保留；host/observer/outer均0，Default前中后HWND均2885966，宿主不在Default，逐图实看。Workshop仅配置声明桩；未在此轮调用真实lint。一次回读误查不存在的outer-run.json，实际为run-run.json，原工具错误保留，不作产品失败。
