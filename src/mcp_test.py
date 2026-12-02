@@ -1004,6 +1004,39 @@ class MCP(unittest.TestCase):
             server.call('rework_options', {**args, 'version': saved['version'], 'expected_sha256': digest(self.review().raw)})
         self.assertEqual((self.root / 'main.tex').read_bytes(), accepted)
 
+    def test_crlf_rework_maps_multiline_fulfillment_through_mcp(self):
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
+        path = self.root / 'main.tex'
+        path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
+        def apply(method, *args):
+            r = review(); updated, result = getattr(r, method)(*args); r.persist(updated, digest(r.raw)); return result
+        r = review(); text = r.read('main.tex'); start = text.index('The model is strong and fast.'); end = text.index('\n', start) + 1
+        block = apply('prepare_block', {'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end, 'source_revision':r.source_digest(text)})['block_id']
+        options = [{'label':k, 'after':'中文😀 ' + k + '\nsecond line.', 'reason':k} for k in 'ABC']
+        id_ = apply('propose_options', {'file':'main.tex', 'kind':'manuscript', 'block_id':block, 'before':'The model is strong and fast.', 'options':options})['id']
+        version = review().state['edits'][id_]['versions'][-1]
+        note = apply('feedback', {'id':id_, 'version':version, 'side':'original', 'start':0, 'end':0, 'quote':'', 'text':'补充说明'})['request']
+        revised = [{**o, 'after':o['after'] + '\nfinal.'} for o in options]
+        mappings = []
+        for o in revised:
+            a = o['after'].index(o['label']); b = o['after'].index('line') + 4
+            mappings.append({'request':note['id'], 'request_version':version, 'request_text':note['text'], 'option':o['label'], 'start':a, 'end':b, 'quote':o['after'][a:b], 'explanation':'已说明', 'status':'attempted'})
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
+        args = {**base, 'id':id_, 'version':version, 'expected_sha256':digest(review().raw), 'spec':{'options':revised, 'fulfillment':mappings}}
+        with self.assertRaises(ValueError):
+            server.call('rework_options', {**args, 'spec':{**args['spec'], 'fulfillment':[{**mappings[0], 'start':0}]}})
+        saved = server.call('rework_options', args)
+        result = review().inspect(id_)
+        context = server.call('read_context', {**base, 'ids':[id_]})['context']['items'][id_]
+        for mapping, original in zip(result['fulfillment'], mappings):
+            option = next(o['after'] for o in result['options'] if o['label'] == mapping['option'])
+            self.assertEqual(option[mapping['start']:mapping['end']], original['quote'].replace('\n', '\r\n'))
+            self.assertEqual(mapping['quote'], option[mapping['start']:mapping['end']])
+        self.assertEqual(context['fulfillment'], result['fulfillment'])
+        self.assertEqual(result['edit']['requests'][0]['id'], note['id'])
+        self.assertEqual(review().state['edits'][id_]['versions'][-1], saved['version'])
+
     def test_rework_fulfillment_validates_request_and_exact_option_range(self):
         server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
         options = [{'label':k, 'after':'Candidate ' + k + '.', 'reason':k} for k in 'ABC']

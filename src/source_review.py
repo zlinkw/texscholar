@@ -1541,6 +1541,7 @@ class Review:
         if protected and (a < protected[1] and b > protected[0] or a == b and protected[0] <= a < protected[1]):
             raise Conflict('文件角色登记是项目配置，不是正文候选；请通过文件角色确认入口更新。')
         options = self.validate_options(spec)
+        requested_options = {option['label']: option['after'] for option in options or []}
         if not rework and self.state.get('option_migration_complete') and any(
                 isinstance(value, str) and re.search(r'(?m)^\s*%\s*CODEX-', value)
                 for value in ([spec.get('after', '')] if options is None else [option['after'] for option in options])):
@@ -1727,7 +1728,7 @@ class Review:
                 if any(not isinstance(mapping[k], str) for k in ('request','request_version','request_text','option','quote','explanation','status')):
                     raise FieldConflict('spec.fulfillment', 'Mapping identity and explanation must be text')
                 request = requests.get(mapping['request'])
-                candidate = choices.get(mapping['option'])
+                candidate = requested_options.get(mapping['option'])
                 a_, b_ = mapping['start'], mapping['end']
                 if not request or request['version'] != mapping['request_version'] or request['text'] != mapping['request_text']:
                     raise FieldConflict('spec.fulfillment', 'Request identity or text has changed')
@@ -1735,7 +1736,16 @@ class Review:
                     raise FieldConflict('spec.fulfillment', 'Range must match the complete selected option')
                 if mapping['status'] not in ('attempted','partial','author','evidence') or not isinstance(mapping['explanation'], str) or not mapping['explanation'].strip():
                     raise FieldConflict('spec.fulfillment', 'Mapping needs a valid status and explanation')
-                mappings.append(copy.deepcopy(mapping))
+                saved = copy.deepcopy(mapping)
+                stored = choices[mapping['option']]
+                if stored != candidate:
+                    if self.sidecar and '\r\n' in text and source_eol(candidate) == stored:
+                        saved['start'] = len(source_eol(candidate[:a_]))
+                        saved['end'] = len(source_eol(candidate[:b_]))
+                        saved['quote'] = stored[saved['start']:saved['end']]
+                    else:
+                        raise FieldConflict('spec.fulfillment', 'Range cannot be mapped to the saved option')
+                mappings.append(saved)
             item['fulfillment'] = mappings
         if self.storage == 'files':
             item['batch'] = self.state['session']
