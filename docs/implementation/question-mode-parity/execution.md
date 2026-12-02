@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AV 交付完成。0.9.91 从 `117cc5bc4c1433bfc55b4b7ed425af6f6da85128` 构建一次，退出码 0。总控独立核对远端附注标签 `dacda3630caaf4f727b1556a662e8d794d7e95b4` 指向该源码，正式发布页的 VSIX、源码 ZIP 和 SHA256SUMS.txt 三份附件摘要逐一匹配本地文件。同一 VSIX 常规安装退出码 0，本机 manifest 和扩展登记均为 0.9.91，来源 vsix，已固定版本。安装日志保留 DEP0169 警告，现场命令与结果在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AV-delivery-*`。未重载或重启，当前活动进程加载版本未知。
+
 AV 最终复审通过，返修 1；冻结源码 cc6b7d3f40524b722a4a0c86b61bbb72a8a75b34。发行预核远端 master 同此提交，本地输出及本地／远端 v0.9.91 tag 不存在，Release 查询真实 HTTP 404、exit 1；预核日志在 AV-delivery-preflight。按授权准备 0.9.91，同包发行与安装结果由总控集中核签，不重载或重启。
 
 AV-delivery-checks 版本及 MCP／运行资源（含 preferences_ui.js）与源码测试入口闭包、两项 MCP 和发行工具检查均真实 exit 0；业务 Python child 的 FakeHost、专属根和非默认私有端点证明及命令日志随检查保留。
