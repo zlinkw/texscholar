@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AU总控交付结案：五批22项及AU-R1通过，返修1；0.9.90唯一构建源码6499bd9c92c0dae298964755e8c5b2135699c11f，build.py exit0，未重建。附注tag对象9e06c3e23ac2983c95846112e85476e83c694523，远端target/注释源码和双包SHA正确。总控实时读取正式Release非draft/prerelease、恰三附件，并重算本地SHA256与API digest一致：VSIX c53973a7d0713599912483e27bc100a6ed46f4655d79e22e17b138b707cb9de2；source.zip e37052bb57b7edf400f41c87b25e7a70d3052713e1c639fc5f6f88476702db44；SHA256SUMS.txt 0f77352061b68fc3a0248b98fada5a27af5ce954eab232a20330febeadf44810。原同包code.cmd --install-extension无force、exit0，CLI及总控实际读取manifest/extensions.json确认为0.9.90/source=vsix/pinned=true；DEP0169警告保留。运行闭包、MCP两项、发行工具检查exit0和业务child私有隔离证明已核；首次tag push SSL unexpected EOF、查无tag后普通重试成功如实保留。全部证据在AU-delivery-*及执行聊天，原测试失败/界面限制/翻译联网未知不改签。未包后烟、未reload/restart，活动MCP加载未知；无在途、租约已全部归还。
+
 AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。五批及必要界面验收完成后交总控复审，复审前不发行安装。
 
 AU最终复审通过，返修1。0.9.90发行预核本地输出与本地/远端tag不存在、远端master为9cc61d42f1c61e6aeeaba906326a4159343cb210，Release查询真实404、exit 1；运行资源与源码入口闭包、MCP两项及发行工具测试分别真实exit 0。业务Python使用AU专属隔离根、FakeHost和私有端点。命令、环境及完整日志在D:/latex-writing-checks/review-pdf-insertion-20261201/AU-delivery-preflight和AU-delivery-checks。
