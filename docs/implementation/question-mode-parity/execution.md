@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AU检查结案：总控已核执行者AT8-audit1的实际脚本/argv/exit1与sourceOnly/intent调用链；新增入口文档核对确认完整回复规则未同步、当前项/所选项标签含糊，列表共同返修为已有能力的接线建议。另以controller-au-updates1本地Node桩观察安装后推迟激活、再次手动检查会重复提供同版安装，虚构v0.9.90、零实网/真实安装，offers=2/installCalls=2，观察断言exit0。五项建议及未测边界汇入plan AU，尚未实施；无足够依据删除现有功能。产品仍0.9.89，全部租约归还，无在途。
+
+0.9.89后功能检查：对问题关联、批注/候选、列表批量决定、PDF、备份/导出和配置更新的实际入口及消费者做有界只读检查，不修改产品或自动退役。发现待修候选：正式源码PDF首次构建尚在返回时，对同论文另一审核项执行列表批量拒绝，selectedBatch更新repo级pdfIntents，使sourcePDF结果被丢弃；隔离宿主消息复现AT8-audit1真实exit 1，状态从“正式 PDF 正在更新”转“PDF 尚未核对／待更新”，未打开PDF。为Node夹具，未运行真实TeX/界面，不影响正文或决定；实际argv/cwd/env/stdout/stderr在AT8-audit1，脚本AT8-source-pdf-case.cjs。此前已实现共同批注入口在审核页目录（inline_review.js的batchNote与review_workbench_client.js），不将其误报为不存在；列表选区是否接入该入口为可选体验，非已证缺陷。无明确可安全退役功能；旧入口/数据兼容应保留。未做全仓、真实UI、实网AI、系统URI、真实论文或性能验证。
+
 AT7总控结案：实际复核远端附注tag v0.9.89对象e0aa87c75e5b766edae901f88e3e6de1c99de98d及target 8770250af4b39b84d93037730fe74e333c91a08b、注释源码/双包SHA；正式Release非draft/prerelease，恰三附件，API digest逐项等于本地重新计算SHA256及SHA256SUMS所列包摘要。实际安装manifest/extensions.json为0.9.89/source=vsix/pinned，原安装argv无force、exit0，唯一构建exit0。复用已核AT7功能与R1回归、真实私有界面证据；必要发行检查通过，无新产品更改或包后测试。全部租约归还，集中记录结案；未重载或重启，活动MCP加载仍未知。下条待核签已经完成，原预期404、DEP0169及UI失败记录保留。
 
 AT7发行安装待总控核签：唯一构建源码8770250af4b39b84d93037730fe74e333c91a08b已普通push/fetch同步；scripts/build.py --output D:/GitRepo/texscholar/dist/v0.9.89唯一构建真实exit 0。附注tag v0.9.89对象e0aa87c75e5b766edae901f88e3e6de1c99de98d指向该提交，注释含SOURCE-COMMIT及双包SHA。正式Release https://github.com/zlinkw/texscholar/releases/tag/v0.9.89 非draft/prerelease，恰三个附件API digest与本地一致：VSIX bfa7d3358386e675a5734a79ac2c6ac1724c9c063f2f77e3f115a3acdea9090e，source.zip ec56e7a419e3f408979da6ebb57c066e0b8873c10137858ef6dd4931b2d5935e，SHA256SUMS.txt bfc6a35d38ca38eb15c0f773bb4720fa5fd8487fe510efb647b8a311c0729ca1。同一VSIX通过code.cmd --install-extension无force实际安装exit 0；CLI、manifest及extensions.json核0.9.89/source=vsix/pinned，Node DEP0169警告保留。完整日志及实际命令在AT7-delivery-*；未包后烟、未重载/重启，活动MCP加载未知。
