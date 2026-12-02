@@ -10,6 +10,39 @@ function run(command, args, cwd, acceptedCodes = []) {
             (error, stdout, stderr) => error && !acceptedCodes.includes(error.code) ? reject(new Error(stderr.trim() || stdout.trim() || error.message)) : resolve(stdout));
     });
 }
+async function citationSources(file, fls, workspace) {
+    const root = workspace || path.dirname(file), found = new Set([path.resolve(file)]);
+    const inside = p => {const rel = path.relative(root, p); return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);};
+    let recorder;
+    try {recorder = await fs.readFile(fls, 'utf8');} catch (error) {if (error.code !== 'ENOENT') throw error;}
+    if (recorder !== undefined) {
+        let cwd = path.dirname(file);
+        for (const line of recorder.split(/\r?\n/)) {
+            if (line.startsWith('PWD ')) cwd = line.slice(4);
+            else if (line.startsWith('INPUT ')) {
+                const p = path.resolve(cwd, line.slice(6));
+                if (inside(p) && /\.(?:tex|bib)$/i.test(p)) found.add(p);
+            }
+        }
+    } else {
+        const queue = [path.resolve(file)];
+        while (queue.length) {
+            const current = queue.shift(), text = require('./core').activeTex(await fs.readFile(current, 'utf8'));
+            for (const match of text.matchAll(/\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}%]+))/g)) {
+                let name = (match[1] || match[2]).trim().replace(/^"|"$/g, '');
+                if (/[\\{}#$]/.test(name)) continue;
+                if (!path.extname(name)) name += '.tex';
+                for (const base of [path.dirname(file), path.dirname(current)]) {
+                    const p = path.resolve(base, name);
+                    if (!inside(p) || found.has(p)) continue;
+                    try {if (!(await fs.stat(p)).isFile()) continue;} catch (error) {if (error.code === 'ENOENT') continue; throw error;}
+                    found.add(p); queue.push(p); break;
+                }
+            }
+        }
+    }
+    return [...found];
+}
 function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkUnusedCitations', async () => {
         const editor = vscode.window.activeTextEditor;
@@ -29,6 +62,15 @@ function activate(context) {
             if (editor.document.isDirty) throw new Error('主文档尚未保存，请先保存并编译后再检查。');
             const stat = await fs.stat(file), built = await fs.stat(aux);
             if (stat.mtimeMs > built.mtimeMs) throw new Error('主文档比 .aux 更新，请先重新编译，避免检查旧引用。');
+            const sources = await citationSources(file, path.join(path.dirname(aux), stem + '.fls'), workspace);
+            for (const source of sources) {
+                if ((vscode.workspace.textDocuments || []).some(doc => doc.uri.scheme === 'file' && doc.isDirty &&
+                    (process.platform === 'win32' ? path.resolve(doc.uri.fsPath).toLowerCase() === source.toLowerCase() : path.resolve(doc.uri.fsPath) === source)))
+                    throw new Error('编译依赖有未保存的编辑，请先保存并重新编译：' + source);
+                let info;
+                try {info = await fs.stat(source);} catch (error) {if (error.code === 'ENOENT') continue; throw error;}
+                if (info.mtimeMs > built.mtimeMs) throw new Error('编译依赖比 .aux 更新，请先重新编译：' + source);
+            }
             const raw = await run(vscode.workspace.getConfiguration('localLatex').get('checkcitesPath'), ['-u', aux], dir, [1]);
             if (!/^Unused references in your TeX document:\s*\d+/m.test(raw)) throw new Error(raw.trim() || 'checkcites 未返回有效报告，请检查编译产物和参考文献路径。');
             const unused = raw.split(/\r?\n/).filter(line => line.startsWith('=>')).map(line => line.slice(2).trim());
@@ -78,32 +120,5 @@ function activate(context) {
             return ranges;
         }
     }));
-// Retired by author choice on 2026-11-03. Keep commented until the next confirmed cleanup.
-//     context.subscriptions.push(vscode.commands.registerCommand('localLatex.compareHistory', async () => {
-//         const editor = vscode.window.activeTextEditor;
-//         if (!vscode.workspace.isTrusted || !editor || editor.document.uri.scheme !== 'file' || editor.document.languageId !== 'latex') return;
-//         const cfg = vscode.workspace.getConfiguration('localLatex');
-//         try {
-//             const file = editor.document.uri.fsPath;
-//             const folder = path.dirname(file);
-//             const raw = await run(cfg.get('gitPath'), ['log', '-50', '--format=%H%x09%ad%x09%s', '--date=short'], folder);
-//             const revisions = raw.trim().split(/\r?\n/).filter(Boolean).map(line => {
-//                 const [sha, date, ...subject] = line.split('\t');
-//                 return {label: sha.slice(0, 8) + ' ' + subject.join('\t'), description: date, sha};
-//             });
-//             if (revisions.length < 2) throw new Error('至少需要两个包含主文档的 Git 历史版本。');
-//             const old = await vscode.window.showQuickPick(revisions, {placeHolder: '选择旧版本（历史快照，不包含未提交修改）'});
-//             if (!old) return;
-//             const current = await vscode.window.showQuickPick(revisions.filter(x => x.sha !== old.sha), {placeHolder: '选择新版本'});
-//             if (!current) return;
-//             await vscode.window.withProgress({location: vscode.ProgressLocation.Notification, title: '生成历史差异 PDF'}, async () => {
-//                 const result = JSON.parse(await run(cfg.get('pythonPath'), ['-X', 'utf8', path.join(__dirname, 'history_diff.py'),
-//                     '--document', file, '--old', old.sha, '--new', current.sha, '--git', cfg.get('gitPath'),
-//                     '--latexdiff', cfg.get('latexdiffPath'), '--latexmk', cfg.get('latexmkPath')], folder));
-//                 await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(result.pdf));
-//                 vscode.window.showInformationMessage('差异 PDF 已生成。原手稿和 Git 历史未改动。');
-//             });
-//         } catch (error) { vscode.window.showErrorMessage(error.message); }
-//     }));
 }
 module.exports = {activate};

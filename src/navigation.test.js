@@ -94,3 +94,24 @@ test('visual shortcuts pass the active custom-tab URI and never format another d
     await commands['localLatex.formatFromVisual']();
     assert.equal(calls.at(-1)[0], 'localLatex.formatOnly');
 });
+
+test('citation checks reject changed or unsaved recorded dependencies and allow a current snapshot', async () => {
+    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'citation-'));
+    const main = path.join(root,'main.tex'), child = path.join(root,'section.tex'), aux = path.join(root,'main.aux');
+    fs.writeFileSync(main, '\\documentclass{article}\n\\input{section}\n'); fs.writeFileSync(child,'\\cite{x}\n');
+    fs.writeFileSync(aux,'\\citation{x}\n'); fs.writeFileSync(path.join(root,'main.fls'), `PWD ${root}\nINPUT main.tex\nINPUT section.tex\n`);
+    for (const [file, time] of [[main,1000],[child,3000],[aux,2000]]) fs.utimesSync(file,new Date(time*1000),new Date(time*1000));
+    const calls=[], errors=[], handlers={}, doc={languageId:'latex',uri:{scheme:'file',fsPath:main},isDirty:false,getText:()=>fs.readFileSync(main,'utf8')};
+    const vscode={window:{activeTextEditor:{document:doc},showErrorMessage:e=>errors.push(e),showQuickPick:async()=>{},showInformationMessage:()=>{}},
+        workspace:{isTrusted:true,textDocuments:[],getWorkspaceFolder:()=>({uri:{fsPath:root}}),getConfiguration:name=>({get:()=>name==='latex-workshop'?'%DIR%':'checkcites'})},
+        commands:{registerCommand:(id,fn)=>(handlers[id]=fn,{dispose(){}})},languages:{registerFoldingRangeProvider:()=>({dispose(){}})}};
+    const cp={execFile:(program,args,options,cb)=>{calls.push(args);cb(null,'Unused references in your TeX document: 0\n','');}};
+    const sandbox={module:{exports:{}},process,require:id=>id==='vscode'?vscode:id==='node:child_process'?cp:id==='./tools'?{environment:()=>({})}:require(id)};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'navigation.js'),'utf8'),sandbox); sandbox.module.exports.activate({subscriptions:[]});
+    await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,0); assert.match(errors.pop(),/编译依赖比/);
+    fs.utimesSync(child,new Date(1000*1000),new Date(1000*1000));
+    vscode.workspace.textDocuments=[{uri:{scheme:'file',fsPath:child},isDirty:true}];
+    await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,0); assert.match(errors.pop(),/未保存/);
+    vscode.workspace.textDocuments[0].isDirty=false;
+    await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,1); assert.equal(errors.length,0);
+});

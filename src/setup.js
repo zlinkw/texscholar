@@ -231,6 +231,11 @@ async function activate(context, vscode = require('vscode')) {
         if (!scope) return;
         if (choice.action === 'reset' && await vscode.window.showWarningMessage(`重置${scope.label}设置中的 ${picked.key}？其他作用域不变。`, {modal:true}, '重置') !== '重置') return;
         await cfg.update(picked.key, value, scope.target, false);
+        const refreshed = tools.discover(key => cfg.get(key)).found;
+        tools.configureEnvironment(refreshed);
+        if (picked.key === 'latexmkPath' && context.globalState.get('writingSettings', {})[':latex-workshop.latex.tools']) {
+            await apply(vscode, context, bindings(refreshed).filter(row => row.key === 'latex-workshop.latex.tools'));
+        }
         vscode.window.showInformationMessage(`${picked.label} 已保存到${scope.label}设置。`);
     });
     command('localLatex.installRecommended', async () => {

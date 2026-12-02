@@ -58,6 +58,26 @@ test('owned tool recipes update by name rather than duplicating or erasing other
     assert.equal(values.length, 2); assert.equal(values[1].command, '/second/latexmk');
     assert.equal(overlay({'*.typ': 'keep'}, {'*.pdf': 'workshop'})['*.typ'], 'keep');
 });
+test('selecting latexmk refreshes owned recipe and environment while preserving author changes', async () => {
+    for (const edited of [false,true]) {
+        const chosen='C:/Users/ZLK/AppData/Local/Programs/TinyTeX/bin/windows/latexmk.exe';
+        const f=fixture({':configurationProfile':'full',':latexmkPath':'old-latexmk'}), handlers=new Map(), steps=['latexmkPath','自定义命令或路径','用户'], environments=[];
+        const old={discover:tools.discover,configureEnvironment:tools.configureEnvironment,findExecutable:tools.findExecutable,searchDirectories:tools.searchDirectories};
+        tools.discover=get=>({found:{latexmkPath:get('latexmkPath')},missing:[]}); tools.configureEnvironment=value=>environments.push({...value});
+        tools.findExecutable=values=>values[0]; tools.searchDirectories=()=>[];
+        f.context.subscriptions=[]; f.vscode.window={createOutputChannel:()=>({appendLine(){},dispose(){}}),showQuickPick:async rows=>{const next=steps.shift();return rows.find(x=>x.key===next||x.label===next);},showInputBox:async()=>chosen,showInformationMessage:()=>{},showErrorMessage:m=>{throw Error(m);}};
+        f.vscode.commands={registerCommand:(id,fn)=>(handlers.set(id,fn),{dispose(){}})}; f.vscode.extensions={onDidChange:()=>({dispose(){}})};
+        Object.assign(f.vscode.workspace,{isTrusted:true,workspaceFolders:[{}],findFiles:async()=>['main.tex']});
+        try {
+            await activate(f.context,f.vscode);
+            if (edited) f.values.set(':latex-workshop.latex.tools',[{name:'local-paper-pdf',command:'author-tool'}]);
+            await handlers.get('localLatex.chooseTool')();
+            const command=f.values.get(':latex-workshop.latex.tools').find(x=>x.name==='local-paper-pdf').command;
+            assert.equal(command,edited?'author-tool':chosen); assert.equal(environments.at(-1).latexmkPath,chosen);
+            if (!edited) assert.match(require('node:child_process').execFileSync(command,['-v'],{cwd:process.env.LOCAL_LATEX_TEST_ROOT,windowsHide:true,encoding:'utf8'}),/Latexmk/i);
+        } finally {Object.assign(tools,old);}
+    }
+});
 test('unowned tool and recipe names remain unique until explicitly replaced', async () => {
     const toolsKey='latex-workshop.latex.tools', recipesKey='latex-workshop.latex.recipes';
     const f=fixture({[':'+toolsKey]:[{name:'local-paper-pdf',command:'author-latexmk'}],[':'+recipesKey]:[{name:'Local LaTeX: pdfLaTeX + BibTeX',tools:['author']}]});
