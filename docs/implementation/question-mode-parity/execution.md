@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+AU扩展总控结案：按用户至少15项要求，将首轮5项和新增17项去重为AU1–AU22，完整触发、依据、建议边界和验证限制登记plan顶部。核隔离原始run/失败、关键探针与单项拒绝/列表决定/PDF重开、导出及资料消费者；AU-controller1三项对应实际handler/纯函数而非全局工具调用，Python导出/includeonly证明实际FakeHost与私有endpoint。includeonly只证明源图与排版范围有差异，最终还经过fls过滤，尚不足断言完整审核PDF错误，明确列待验证。确认在用格式化/环境消费者保留，AU22仅建议经批准处理已退役注释流程的不可达Git实现和专属旧覆盖，当前不删代码或测试。首轮五项结案记录仍为历史子阶段，本次22项取代其数量及后续分组。原始失败全部保留；仅三份既有计划文档集中同步，产品/测试/版本/配置不变，无新UI或发行，无在途，租约归还。
+
+AU扩展只读检查：当前基线2d13a972887389d841db648336192c162e127056、0.9.89。隔离Node宿主复现AU-postponed1：暂缓1后从底部列表接收，仍调用decide-batch；以捕获桩阻止真实决定，exit 1。AU-single-reject2：首次审核PDF构建返回前单项拒绝1，保留项2仍收到“PDF 最新”及旧navigation，exit 1；AU-single-reject1为已完成构建后拒绝，实际状态转待更新，exit 0，不将其误报为同一通过。AU-reopen2：项目B打开PDF实际打开A路径，exit 1；AU-reopen1因夹具未打开审核页先报TypeError，原样保留。以上均非真实UI/编译。
+
+AU-includeonly1真实source_graph包含编译排除章节，exit 1；includeonly2中pdflatex exit 0但错误假设fls不探测被排除文件，断言exit 1保留；includeonly3以pypdf实际确认PDF只有chapter1，source_graph仍含chapter2，外层exit 1，pdflatex真实exit 0，未声称完整审核PDF和画布已复现。AU-export1实际export_sources对虚构项目包含未引用private-review.pdf、未包含自定义analysis-helper.lua，exit 0；未上传，无真实论文。各Python业务子进程的FakeHost、专属根、私有endpoint证明及命令/日志在对应目录。AU-controller1按总控要求用Node内存设置与工具桩观察三项，检查子文件较新仍以旧aux调用checkcites、选择新latexmk后受管理配方和environment仍旧、纯注释敏感宏触发缩进拒绝而真实catcode仍拒绝；三项断言各失败，聚合exit 1，不冒称实际checkcites/编译/全局配置操作。所有原命令、cwd、env、stdout/stderr及失败保留。
+
+附加候选依源码证据区分：批注管理缺用途显示/筛选；底部树只接收推荐A而审核页目录已有逐项选方案；投稿导出扫描全部常见扩展且UI不能传已有extra，宜预览精确文件并可显式加自定义依赖；独立本地审核归档/恢复后端存在但无对应产品命令，可选面向作者入口并明确隐私；已处理关联项仅提示查Git，可选只读展示仍保留的决定元数据而不恢复已精简正文；旧PDF重开缺项目归属已实测。上述可选项不是已授权开发；不建议未经迁移依据退役旧入口。全程未更改产品/测试/配置/版本，不提交/发行、不真实UI/实网AI/默认pipe/真实论文、不性能或清理。
+
 AU检查结案：总控已核执行者AT8-audit1的实际脚本/argv/exit1与sourceOnly/intent调用链；新增入口文档核对确认完整回复规则未同步、当前项/所选项标签含糊，列表共同返修为已有能力的接线建议。另以controller-au-updates1本地Node桩观察安装后推迟激活、再次手动检查会重复提供同版安装，虚构v0.9.90、零实网/真实安装，offers=2/installCalls=2，观察断言exit0。五项建议及未测边界汇入plan AU，尚未实施；无足够依据删除现有功能。产品仍0.9.89，全部租约归还，无在途。
 
 0.9.89后功能检查：对问题关联、批注/候选、列表批量决定、PDF、备份/导出和配置更新的实际入口及消费者做有界只读检查，不修改产品或自动退役。发现待修候选：正式源码PDF首次构建尚在返回时，对同论文另一审核项执行列表批量拒绝，selectedBatch更新repo级pdfIntents，使sourcePDF结果被丢弃；隔离宿主消息复现AT8-audit1真实exit 1，状态从“正式 PDF 正在更新”转“PDF 尚未核对／待更新”，未打开PDF。为Node夹具，未运行真实TeX/界面，不影响正文或决定；实际argv/cwd/env/stdout/stderr在AT8-audit1，脚本AT8-source-pdf-case.cjs。此前已实现共同批注入口在审核页目录（inline_review.js的batchNote与review_workbench_client.js），不将其误报为不存在；列表选区是否接入该入口为可选体验，非已证缺陷。无明确可安全退役功能；旧入口/数据兼容应保留。未做全仓、真实UI、实网AI、系统URI、真实论文或性能验证。
