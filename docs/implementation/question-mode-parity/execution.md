@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AV 最终复审通过，返修 1；冻结源码 cc6b7d3f40524b722a4a0c86b61bbb72a8a75b34。发行预核远端 master 同此提交，本地输出及本地／远端 v0.9.91 tag 不存在，Release 查询真实 HTTP 404、exit 1；预核日志在 AV-delivery-preflight。按授权准备 0.9.91，同包发行与安装结果由总控集中核签，不重载或重启。
+
+AV-delivery-checks 版本及 MCP／运行资源（含 preferences_ui.js）与源码测试入口闭包、两项 MCP 和发行工具检查均真实 exit 0；业务 Python child 的 FakeHost、专属根和非默认私有端点证明及命令日志随检查保留。
+
 AV-R1 返修 1：未绑定问题的正文目录携带当前项实际保留版本及代数；历史读取前后核对会话、项目、实际归属和当前版本，仍仅返回只读正文方案及保留事实，已绑定路径继续可用。材料引文不再拼入作者目标；预览保留实际内容，最终交接使用首次 read_context 的 scopes／evidence_scopes 有序索引表示混合材料与所选章节，附件及明确复制路径均复用同一表示。controller-av-unbound1 和 controller-av-material2 原真实 exit 1 保留，在 AV-R1-node1 执行原 probe 均 exit 0；controller-av-material1 的夹具首败亦保留。
 
 AV-R1-node3 受影响非性能组 172 项真实 exit 0，覆盖读取中归属、版本、会话变化，混合材料交错、作者补充、章节仅本级边界、实际首次附件与复制路径且不自动发送。node1 首次组真实 exit 1 为新测试未清除自己的复制结果；node2 真实 exit 1 为章节夹具使用标题文本而非完整 TeX 标题，修正后 node3 通过，日志保留。业务 Python child 各自证明 FakeHost、AV 专属根及非默认私有端点。
