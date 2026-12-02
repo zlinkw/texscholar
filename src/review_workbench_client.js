@@ -19,6 +19,8 @@ const drafts = new Map(), models = new WeakMap(), translatedText = new Map(), re
 const displayedChanges = new WeakMap();
 const questionTranslations = new Map(), questionClosed = new Set(), questionNodes = new Map();
 const questionSources = new Map();
+const questionComparisons = new Map();
+const historyVersions = new Map();
 const paragraphClosed = new Set();
 let questionObserver, questionVisible = new Set(), paragraphObserver;
 let sourceMode = false;
@@ -498,7 +500,7 @@ function questionEntries() {
         const linked = new Set(questionRows.flatMap(row => row.entries.map(entry => entry.id)));
         return directoryItems.filter(item => !linked.has(item.id)).map(item => ({...item,openRequests:item.requests}));
     }
-    return (questionRows.find(row => row.key === selectedQuestion)?.entries || []).filter(entry => entry.card).map(entry =>
+    return (questionRows.find(row => row.key === selectedQuestion)?.entries || []).filter(entry => entry.card || entry.versions?.length>1 || entry.archived).map(entry =>
         ({...entry,openRequests:entry.requests.filter(note => note.held || ['open','addressed-pending-review'].includes(note.status)).length}));
 }
 function questionEntryDraft(entry) {
@@ -557,7 +559,7 @@ function observeQuestionTranslations() {
         }
         if (requests.length) send('questionTranslateBatch',{requests},false);
     });
-    for (const [key,value] of questionNodes) {value.node.parentElement.dataset.translationKey=key;questionObserver.observe(value.node.parentElement);}
+    for (const [key,value] of questionNodes) {if (value.node.parentElement.hidden) continue;value.node.parentElement.dataset.translationKey=key;questionObserver.observe(value.node.parentElement);}
 }
 function observeParagraphTranslations() {
     paragraphObserver?.disconnect();
@@ -588,11 +590,25 @@ function renderQuestionMode() {
     questionObserver?.disconnect(); questionNodes.clear(); questionSources.clear();
     const choice = $('questionModeChoice'), previous = selectedQuestion;
     choice.replaceChildren();
-    const visible = questionRows;
+    const phaseFilter=$('questionPhaseFilter'), oldPhase=phaseFilter.value;
+    phaseFilter.replaceChildren();
+    for (const value of ['', ...new Set(questionRows.map(row=>row.phase || '关联待核对'))]) {
+        const option=document.createElement('option'); option.value=value; option.textContent=value || '全部阶段'; phaseFilter.appendChild(option);
+    }
+    phaseFilter.value=[...phaseFilter.options].some(option=>option.value===oldPhase) ? oldPhase : '';
+    const query=$('questionQuery').value.trim().toLocaleLowerCase(), check=$('questionCheckFilter').value;
+    const visible=questionRows.filter(row=>[row.question.id,row.question.file,row.question.quote].some(value=>value.toLocaleLowerCase().includes(query)) &&
+        (!phaseFilter.value || (row.phase || '关联待核对')===phaseFilter.value) &&
+        (!check || (row.checked ? 'checked' : row.recheck ? 'recheck' : 'unchecked')===check));
+    $('questionFilterStatus').textContent='匹配 '+visible.length+' / '+questionRows.length+' 个问题；筛选不会改变当前审核项。';
+    if (previous && previous!=='__unbound__' && !visible.some(row=>row.key===previous)) {
+        const row=questionRows.find(item=>item.key===previous);
+        if (row) {const option=document.createElement('option'); option.value=row.key; option.textContent=row.question.id+' · '+row.question.file+'（当前问题，不在筛选结果中）';choice.appendChild(option);}
+    }
     for (const row of visible) {
         const option=document.createElement('option'); option.value=row.key;
-        const duplicates = visible.filter(other => other.question.id === row.question.id && other.question.file === row.question.file);
-        option.textContent=row.question.id + ' · ' + row.question.file + (duplicates.length > 1 ? ' · ' + (duplicates.indexOf(row) + 1) : '');
+        const duplicates = questionRows.filter(other => other.question.id === row.question.id && other.question.file === row.question.file);
+        option.textContent=row.question.id + ' · ' + row.question.file + (duplicates.length > 1 ? ' · ' + row.question.quote : '');
         option.title=row.question.quote;
         choice.appendChild(option);
     }
@@ -622,6 +638,8 @@ function renderQuestionMode() {
             title.textContent=entry.id + ' · ' + entry.file + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.freshness === 'needs-recheck' ? ' · 依赖已变化，需复核' + (entry.deps?.length ? ' · 关联 ' + entry.deps.join('、') : '') : '') + (entry.readiness ? ' · ' + (entry.readiness.ready ? '回复可审核' : entry.readiness.reason + ' ' + (entry.readiness.blockers || []).join(',')) : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
             if (entry.version) title.title='完整版本：'+entry.version;
             card.appendChild(title);
+            if (entry.archived) {const note=document.createElement('p');note.textContent='该已完结项的候选已精简；保留的依赖身份不含可查看的历史正文。';card.appendChild(note);}
+            else if (entry.generation > (entry.versions?.length || 0)) {const note=document.createElement('small');note.textContent='部分旧版已精简；只能查看仍保留的版本。';card.appendChild(note);}
             if (entry.card) {
                 const check=document.createElement('input'), select=document.createElement('select'); check.type='checkbox'; check.setAttribute('aria-label','选择 '+entry.id);
                 check.dataset.unavailable=String(!!(entry.conflict || entry.source_match===false || entry.card.postponed));
@@ -634,6 +652,18 @@ function renderQuestionMode() {
                 const reference=document.createElement('div'), referenceTitle=document.createElement('strong'), referenceText=document.createElement('pre'), referenceWarning=document.createElement('small');
                 reference.className='questionReference'; referenceTitle.textContent='原文'; referenceText.className='review-text'; reference.append(referenceTitle,referenceText,referenceWarning);
                 const comparison=document.createElement('div'); comparison.className='questionOptions';
+                const translations=[];
+                const compareLabel=document.createElement('label'), compareChoice=document.createElement('select');
+                compareLabel.textContent='正文对照（与接收选择独立） ';
+                compareChoice.setAttribute('aria-label',entry.id+' 正文对照');
+                const originalChoice=document.createElement('option'); originalChoice.value=''; originalChoice.textContent='原文与各方案'; compareChoice.appendChild(originalChoice);
+                for (let i=0;i<entry.card.options.length;i++) for (let j=i+1;j<entry.card.options.length;j++) {
+                    const pair=document.createElement('option'); pair.value=entry.card.options[i].label+':'+entry.card.options[j].label;
+                    pair.textContent=entry.card.options[i].label+' 与 '+entry.card.options[j].label; compareChoice.appendChild(pair);
+                }
+                const compareKey=JSON.stringify([currentSession,entry.id,entry.version]);
+                compareChoice.value=questionComparisons.get(compareKey) || '';
+                compareLabel.appendChild(compareChoice);
                 const optionNodes=entry.card.options.map(option=>{
                     const node=document.createElement('div'), heading=document.createElement('strong'), text=document.createElement('pre');
                     node.className='questionOption'; node.tabIndex=0; node.setAttribute('role','group'); node.dataset.batchOption=option.label;
@@ -682,23 +712,43 @@ function renderQuestionMode() {
                         if (!activeDraft) bindQuestionSource(text,entry,'candidate',option.label,clipped);
                         node.querySelector('strong').textContent='方案 '+option.label+(option.label==='A' ? ' · 推荐' : '')+(isCurrent && value!==option.after ? '（未保存草稿）' : '');
                     });
+                    const [leftLabel,rightLabel]=compareChoice.value.split(':');
+                    if (leftLabel && rightLabel) {
+                        const left=optionNodes.find(node=>node.option.label===leftLabel), right=optionNodes.find(node=>node.option.label===rightLabel);
+                        const leftValue=isCurrent ? displayed(options.find(item=>item.label===leftLabel) || left.option) : left.option.after;
+                        const rightValue=isCurrent ? displayed(options.find(item=>item.label===rightLabel) || right.option) : right.option.after;
+                        const pairChanges=math.wordChanges(leftValue,rightValue);
+                        const leftText=full ? leftValue : changedLines(leftValue,pairChanges,'old') || leftValue;
+                        const rightText=full ? rightValue : changedLines(rightValue,pairChanges,'new') || rightValue;
+                        const visible=full ? pairChanges : math.wordChanges(leftText,rightText);
+                        reference.hidden=true;
+                        optionNodes.forEach(node=>{node.node.hidden=node!==left && node!==right;});
+                        left.node.querySelector('strong').textContent+=' · 基准';
+                        right.node.querySelector('strong').textContent+=' · 比较';
+                        models.set(left.text,math.render(left.text,leftText,visible,'original',sourceMode ? 'source' : 'preview',globalThis.katex));
+                        models.set(right.text,math.render(right.text,rightText,visible,'candidate',sourceMode ? 'source' : 'preview',globalThis.katex));
+                        if (!activeDraft) {bindQuestionSource(left.text,entry,'candidate',leftLabel,leftText,compareChoice.value);bindQuestionSource(right.text,entry,'candidate',rightLabel,rightText,compareChoice.value);}
+                    } else {reference.hidden=false;optionNodes.forEach(node=>{node.node.hidden=false;});}
                     return changes;
                 };
+                compareChoice.addEventListener('change',()=>{questionComparisons.set(compareKey,compareChoice.value);updateExcerpt();translations.forEach(node=>{node.hidden=!!compareChoice.value;});observeQuestionTranslations();});
                 select.addEventListener('change',()=>{if(check.checked && batchSelection.get(entry.id)?.version===entry.version) {batchSelection.set(entry.id,{id:entry.id,version:entry.version,option:select.value});saveBatchSelection();selectedCount();}updateExcerpt();});
-                card.append(check,select);
+                card.append(check,select,compareLabel);
                 const changes=updateExcerpt();
                 if (!activeDraft) {
                     const full=$('questionViewStyle').value==='full';
-                    questionTranslationControl(reference,entry,'original',undefined,full ? entry.card.original : changedLines(entry.card.original,changes.flat(),'old'));
-                    optionNodes.forEach(({option,node},index)=>questionTranslationControl(node,entry,'candidate',option.label,full ? option.after : changedLines(option.after,changes[index],'new')));
+                    translations.push(questionTranslationControl(reference,entry,'original',undefined,full ? entry.card.original : changedLines(entry.card.original,changes.flat(),'old')));
+                    optionNodes.forEach(({option,node},index)=>translations.push(questionTranslationControl(node,entry,'candidate',option.label,full ? option.after : changedLines(option.after,changes[index],'new'))));
+                    translations.forEach(node=>{node.hidden=!!compareChoice.value;});
                 }
                 const excerpts=document.createElement('div');
                 renderExcerptViews(excerpts,entry.card.excerpt_views,entry.card.excerpt_conflict);
                 card.append(reference,excerpts,comparison);
             }
+            if (entry.versions?.length>1) renderHistory(card,entry);
             const open=document.createElement('button');open.className='secondary';open.dataset.action='questionCard';open.dataset.intent='open';open.dataset.questionKey=selectedQuestion;open.dataset.target=entry.id;open.dataset.targetVersion=entry.version;open.textContent='打开本项（段落审核）';
-            if (!entry.card) {open.dataset.action='switch';open.textContent='打开本项';}
-            card.appendChild(open);column.appendChild(card);
+            if (entry.card) card.appendChild(open);
+            column.appendChild(card);
         }
         root.appendChild(column);
     }
@@ -722,11 +772,48 @@ function renderQuestionMode() {
             +(reviewMode!=='question' || selected.questionKey!==selectedQuestion ? '；原问题已切换，请返回原问题后保存或重新选择。' : '');
     }
 }
-function bindQuestionSource(node,entry,side,option,source) {
+function renderHistory(card,entry) {
+    const history=document.createElement('details'), summary=document.createElement('summary');
+    const versionSelect=document.createElement('select'), oldOption=document.createElement('select'), newOption=document.createElement('select');
+    const result=document.createElement('div'), message=document.createElement('p');
+    summary.textContent='保留版本只读对照'; history.appendChild(summary);
+    for (const version of entry.versions.slice(0,-1)) {const o=document.createElement('option');o.value=version;o.textContent=version.slice(0,8);o.title=version;versionSelect.appendChild(o);}
+    const key=version=>JSON.stringify([currentSession,selectedQuestion,entry.id,entry.version,version]);
+    const draw=()=>{
+        result.replaceChildren();
+        const previous=historyVersions.get(key(versionSelect.value));
+        const latest=entry.card || historyVersions.get(key(entry.version));
+        message.textContent=previous?.error || latest?.error || (previous && latest ? '只读比较；历史版本不能接收或覆盖。' : '正在读取保留版本；已精简的内容不可恢复。');
+        if (!previous || !latest || previous.error || latest.error) return;
+        const fill=(select,values,prefix)=>{const selected=select.value;select.replaceChildren();for(const option of values){const o=document.createElement('option');o.value=option.label;o.textContent=prefix+option.label;select.appendChild(o);}if([...select.options].some(o=>o.value===selected))select.value=selected;};
+        fill(oldOption,previous.options,'历史 ');fill(newOption,latest.options,'当前 ');
+        const left=previous.options.find(o=>o.label===oldOption.value), currentOption=latest.options.find(o=>o.label===newOption.value);
+        if (!left || !currentOption) return;
+        const right=entry.id===current?.id && entry.version===current.version ? displayed(options.find(o=>o.label===currentOption.label) || currentOption) : currentOption.after;
+        const original=document.createElement('details'), originalTitle=document.createElement('summary'), originalText=document.createElement('pre');
+        originalTitle.textContent='历史版本原文';originalText.textContent=previous.original;original.append(originalTitle,originalText);result.appendChild(original);
+        const changes=math.wordChanges(left.after,right);
+        for (const [label,value,side] of [['历史 '+versionSelect.value.slice(0,8)+' · '+left.label,left.after,'original'],['当前 '+entry.version.slice(0,8)+' · '+currentOption.label,right,'candidate']]) {
+            const section=document.createElement('section'), heading=document.createElement('strong'), text=document.createElement('pre');
+            heading.textContent=label;text.className='review-text';section.append(heading,text);result.appendChild(section);
+            models.set(text,math.render(text,value,changes,side,sourceMode ? 'source' : 'preview',globalThis.katex));
+        }
+    };
+    const request=()=>{
+        for(const version of [versionSelect.value,...(entry.card?[]:[entry.version])]) if(!historyVersions.has(key(version)))
+            send('historyVersion',{session:currentSession,questionKey:selectedQuestion,target:entry.id,targetVersion:entry.version,historyVersion:version},false);
+        draw();
+    };
+    history.dataset.historyTarget=entry.id;history.addEventListener('historyUpdated',draw);
+    history.addEventListener('toggle',()=>{if(history.open)request();});versionSelect.addEventListener('change',request);
+    oldOption.addEventListener('change',draw);newOption.addEventListener('change',draw);
+    history.append('历史版本 ',versionSelect,' 历史方案 ',oldOption,' 当前方案 ',newOption,message,result);card.appendChild(history);
+}
+function bindQuestionSource(node,entry,side,option,source,comparison) {
     const viewStyle=$('questionViewStyle').value;
-    const key=JSON.stringify([currentSession,selectedQuestion,entry.id,entry.version,side,option || '',viewStyle,source]);
+    const key=JSON.stringify([currentSession,selectedQuestion,entry.id,entry.version,side,option || '',viewStyle,source,...(comparison ? [comparison] : [])]);
     node.dataset.questionSource=key;
-    questionSources.set(key,{node,session:currentSession,questionKey:selectedQuestion,target:entry.id,targetVersion:entry.version,side,option,viewStyle,source});
+    questionSources.set(key,{node,session:currentSession,questionKey:selectedQuestion,target:entry.id,targetVersion:entry.version,side,option,viewStyle,source,comparison});
 }
 function markDirectoryCursor() {
     for (const node of $('directoryResults').querySelectorAll('button')) {
@@ -1100,7 +1187,7 @@ function selectionChanged(event) {
             if (!value) return;
             next={...next,side:value.side,option:value.option,questionSourceKey:key,questionTarget:value.target,
                 questionTargetVersion:value.targetVersion,questionKey:value.questionKey,questionSource:value.source,
-                questionViewStyle:value.viewStyle,session:value.session};
+                questionViewStyle:value.viewStyle,questionComparison:value.comparison,session:value.session};
         } else if (node.dataset.questionTranslation !== undefined) {
             const key=node.dataset.questionTranslation, value=questionNodes.get(key), entry=questionTranslations.get(key);
             if (!value || !entry || entry.error || entry.warning || entry.noTranslation) return;
@@ -1209,6 +1296,7 @@ document.addEventListener('visibilitychange', () => {
 });
 $('compare').addEventListener('change', () => send('preview', {option: preview, compare: $('compare').checked}));
 $('questionModeChoice').addEventListener('change', () => {selectedQuestion=$('questionModeChoice').value; renderQuestionMode(); send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);});
+for (const id of ['questionQuery','questionPhaseFilter','questionCheckFilter']) $(id).addEventListener(id==='questionQuery'?'input':'change',renderQuestionMode);
 $('questionViewStyle').addEventListener('change', () => {renderQuestionMode();send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);});
 $('questionType').addEventListener('change', renderQuestionMode);
 $('notesScope').addEventListener('change', renderFeedbackManager);
@@ -1358,6 +1446,14 @@ window.addEventListener('message', ({data: message}) => {
     }
     if (message.type === 'cardActionGrant') {executeCardAction(message.action); return;}
     if (message.type === 'relatedReturn') {showRelatedReturn(message.id); return;}
+    if (message.type === 'historyVersion') {
+        if (message.session!==currentSession) return;
+        const key=JSON.stringify([currentSession,message.questionKey,message.target,message.targetVersion,message.historyVersion]);
+        historyVersions.set(key,message);
+        if (message.questionKey===selectedQuestion) for (const node of $('questionModeCards').querySelectorAll('[data-history-target]'))
+            if (node.dataset.historyTarget===message.target) node.dispatchEvent(new Event('historyUpdated'));
+        return;
+    }
     if (message.type === 'questionRows') {
         const before=selectedQuestion, composer=$('noteComposer'), rect=composer.getBoundingClientRect();
         const preserveComposer=reviewMode==='question' && !composer.hidden && rect.bottom>0 && rect.top<innerHeight;

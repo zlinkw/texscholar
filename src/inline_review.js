@@ -51,7 +51,7 @@ function questionRows(state, checked = {}, locations = new Map()) {
         const locationKey = JSON.stringify([id, prior?.left, prior?.right]);
         if (!locations.has(locationKey)) locations.set(locationKey, reviewLocation(state, edit, source, prior));
         const location = locations.get(locationKey);
-        grouped.get(key).entries.push({id, kind:edit.kind, file:edit.file, status:edit.status, version:edit.versions.at(-1),
+        grouped.get(key).entries.push({id, kind:edit.kind, file:edit.file, status:edit.status, version:edit.versions.at(-1), versions:edit.versions, archived:!!edit.checkpoint && !edit.versions.length, generation:edit.generation,
             conflict:source ? source.source_match === false : undefined, freshness:edit.freshness, deps:edit.deps, readiness:edit.response_readiness, location,
             requests:unresolvedFeedback(edit).map(row => row.note), questions:edit.questions || []});
     }
@@ -1136,6 +1136,7 @@ function createInlineReview(vscode, context, execute = run) {
             return feedbackRows(latestReviewState);
         },
         questions: (c, checked) => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? questionRows(latestReviewState, checked, questionLocations) : [],
+        inspectVersion: (c, id, version) => backend(c, ['inspect', '--id', id, '--version', version]),
         responseAction,
         openQuestionEntry: async (c, id, version) => openRelatedItem({...c,id,version}),
         trace: value => diagnostics?.appendLine(JSON.stringify(value)),

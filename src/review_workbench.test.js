@@ -2,6 +2,20 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {createWorkbench, html, filterItems, staleBatchSelections} = require('./review_workbench');
 
+test('question history reads only retained versions of the linked item', async () => {
+    let receive; const messages=[],calls=[],c={repo:'/fixture',owner:'state',id:'1',version:'v2'};
+    const data={original:'new original',edit:{file:'main.tex',kind:'manuscript',versions:['v1','v2'],requests:[],questions:[]},options:[{label:'A',after:'new'}]};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const state={get:(_,fallback)=>fallback,update:async()=>{}};
+    const services={read:async()=>data,session:()=> 'session',style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],
+        questions:()=>[{key:'q',question:{id:'Q',file:'review.txt',quote:'question'},snapshot:'[]',entries:[{id:'1',version:'v2',versions:['v1','v2']}]}],
+        inspectVersion:async(scope,id,version)=>{calls.push([scope,id,version]);return {original:'old original',options:[{label:'A',after:'old',reason:'not displayed'}]};}};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:state},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    const request={type:'historyVersion',instance:'page',repo:c.repo,owner:c.owner,session:'session',questionKey:'q',target:'1',targetVersion:'v2',historyVersion:'v1'};
+    await receive(request);assert.equal(calls.length,1);assert.deepEqual(messages.findLast(m=>m.type==='historyVersion').options,[{label:'A',after:'old'}]);
+    await receive({...request,historyVersion:'other'});await receive({...request,target:'2'});await receive({...request,session:'other'});assert.equal(calls.length,1);
+});
+
 test('finish rejects a queued action from the previously displayed project', async () => {
     let receive; const calls=[];
     const a={repo:'/fixture-a',owner:'state',id:'1',version:'v1'}, b={...a,repo:'/fixture-b',version:'v2'};
@@ -274,6 +288,16 @@ test('question translation requests use the displayed card identity and do not t
     const mathKey=JSON.stringify(['session',questionKey,'1','v1','candidate','B','full','$$x=1$$']);
     await receive({type:'questionTranslate',instance:'page',...c,session:'session',questionKey,target:'1',targetVersion:'v1',side:'candidate',option:'B',viewStyle:'full',source:'$$x=1$$',view:viewKey,displayKey:mathKey,retry:true});
     assert(messages.some(message=>message.type==='questionTranslation' && message.option==='B' && message.noTranslation==='纯行间公式无需翻译。'));
+    const comparisonKey=JSON.stringify(['session',questionKey,'2','v2','candidate','A','full','Changed 2','B:A']);
+    await receive({type:'note',instance:'page',...c,side:'candidate',questionSourceKey:comparisonKey,questionComparison:'B:A',questionTarget:'2',questionTargetVersion:'v2',questionKey,option:'A',questionSource:'Changed 2',questionViewStyle:'full',session:'session',value:'Changed 2',start:0,end:7,text:'比较时批注'});
+    assert.equal(notes.at(-1)[1].quote,'Changed');assert.equal(notes.at(-1)[1].option,'A');
+    const math=require('./review_math');two.options=[{label:'A',after:'first\nunchanged\nold 😀 value\ntail\nlast'},{label:'B',after:'first\nunchanged\nnew 😀 value\ntail\nlast'}];
+    const excerpt=math.questionExcerptRange(two.options[1].after,math.wordChanges(two.options[0].after,two.options[1].after),'new');
+    const excerptKey=JSON.stringify(['session',questionKey,'2','v2','candidate','B','snippets',excerpt.text,'A:B']);
+    await receive({type:'questionTranslationView',instance:'page',...c,session:'session',view:JSON.stringify(['session',questionKey,'snippets','question']),visible:[]});
+    const at=excerpt.text.indexOf('new');
+    await receive({type:'note',instance:'page',...c,side:'candidate',questionSourceKey:excerptKey,questionComparison:'A:B',questionTarget:'2',questionTargetVersion:'v2',questionKey,option:'B',questionSource:excerpt.text,questionViewStyle:'snippets',session:'session',value:excerpt.text,start:at,end:at+3,text:'比较片段批注'});
+    assert.equal(notes.at(-1)[1].quote,'new');assert.equal(notes.at(-1)[1].start,excerpt.start+Array.from(excerpt.text.slice(0,at)).length);
 });
 
 test('question translation discards late results and retries a visible provider failure only on request', async () => {
