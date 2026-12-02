@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AT7发行准备：总控复审通过，返修1。0.9.89本地输出目录及本地/远端tag不存在，远端master为c05cbab3c8427f37db9a39443a9d65343e300ec9；正式Release预核404，实际exit 1按预期保留。隔离运行资源/版本/MCP入口闭包、MCP两项和发行工具测试均真实exit 0；业务Python子进程自身确认FakeHost、AT7专属根和非默认private endpoint。实际argv/cwd/环境/日志与退出在D:/latex-writing-checks/review-pdf-insertion-20261201/AT7-delivery-preflight和AT7-delivery-checks。活动宿主/MCP加载状态未核，不重载或重启。
+
 AT7-R1：总控首轮复审返修计数1。controller-at7-first-pdf2以宿主消息夹具真实复现首次PDF尚无navigation时拒绝另一项，旧结果错误标“PDF 最新”，exit 1；first-pdf1夹具缺inputs，exit 0不作为通过。修复原inlinePreview入口沿既有pdfIntents及generation/session校验首个构建和异步完成；已关联PDF的既有处理保留。AT7-R1-node1按总控原失败用例实跑exit 0；node2三项exit 0，覆盖拒绝/删除首次旧快照不登记、不标最新，后续新构建正常及已有导航回归；node3受影响非性能完整组146项exit 0。实际argv/cwd/环境/stdout/stderr/退出位于D:/latex-writing-checks/review-pdf-insertion-20261201/AT7-R1-node*。本轮为Node宿主桩，未真实编译，复用原ui2/ui3，不另开宿主；未更改性能覆盖或超时。
 
 AT7执行：总控local/01a235d3-eeed-7be3-8285-aa5046b9d1e8，执行者local/01a2332f-0d6d-7823-8659-241b256c7e84；用户已批准整批，审核返修0。列表支持原生多选、数量、工具栏及右键接收推荐项/拒绝/删除；批量操作固定项目、批次及版本，删除保留源文件、已接收事实、固定块和编号，仍被未选项引用时阻止。已有关联问题按固定块保留；无可保存关联的旧记录明确阻止。拒绝/删除使关联审核PDF标记待更新，并阻止旧构建将状态恢复为最新，不自动编译。
