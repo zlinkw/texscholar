@@ -60,6 +60,11 @@ MATERIAL_ORDER = {'type':'array', 'items':schema({'kind':{'type':'string','enum'
 BACKGROUND_ENTRY = schema({'kind':{'type':'string','enum':['background','method','data','constraints','other']}, 'text':STRING,
     'evidence':{'type':'string','enum':['author','source','unconfirmed']}, 'source':STRING, 'scope':STRING}, ['kind','text','evidence','source'])
 PERSONAL_ENTRY = schema({'category':{'type':'string','enum':['writing','response','review','other']}, 'text':STRING, 'enabled':{'type':'boolean'}}, ['category','text','enabled'])
+ROLE_ENTRY = schema({'file':STRING, 'roles':{'type':'array','items':{'type':'string','enum':['manuscript','chapter','response','review','template','other']}}, 'root':{'type':['string','null']}}, ['file','roles','root'])
+ROLE_STRUCTURE = schema({'file':STRING, **{key:STRINGS for key in ('documentclass','includes','tex_root','unresolved')}}, ['file','documentclass','includes','tex_root','unresolved'])
+ROLE_SPEC = schema({'owner':STRING, 'previous_owner':{'type':['string','null']}, 'previous_files':{'type':'array','items':ROLE_ENTRY},
+                    'owner_sha256':STRING, 'structure':{'type':'array','items':ROLE_STRUCTURE}, 'files':{'type':'array','items':ROLE_ENTRY},
+                    'revision':{'type':'integer','minimum':0}}, ['owner','previous_owner','previous_files','owner_sha256','structure','files','revision'])
 READ = {**BASE, **RULES, 'ids': STRINGS, 'files': STRINGS, 'scopes': SCOPES, 'known_feedback': FEEDBACK_RECEIPTS, 'references': REFERENCES, 'evidence_scopes':EVIDENCE_SCOPES,
         'include_feedback': {'type':'boolean', 'description':'Set false when using read_feedback with explicitly selected note identities.'}, 'material_order':MATERIAL_ORDER}
 FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change_index':{'type':'integer'},
@@ -89,9 +94,9 @@ TOOLS = [
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
     ('read_file_roles', 'Read exact registered project file roles and structure before author-confirmed changes.', schema(BASE, ['project']), True),
-    ('write_file_roles', 'Save only the complete author-confirmed file map, using the exact prior scan, owner file digest and revision; never infer author approval.', schema({**BASE, 'spec':{'type':'object'}}, ['project','spec']), False),
-    ('read_personal_prompts', 'Read this VS Code profile’s personal cross-paper preferences; inherit general SKILL rules rather than copying them.', schema(BASE, ['project']), True),
-    ('write_personal_prompts', 'Update this profile only when the author explicitly requests a cross-paper preference; pass exact profile_id and revision, preserve other entries.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['project','profile_id','revision','entries']), False),
+    ('write_file_roles', 'Save only the complete author-confirmed file map. Copy previous_owner, previous_files, structure and revision from read_file_roles; choose owner and files only as confirmed by the author, and use file_sha256[owner] as owner_sha256.', schema({**BASE, 'spec':ROLE_SPEC}, ['project','spec']), False),
+    ('read_personal_prompts', 'Read this VS Code profile’s personal cross-paper preferences; project is optional. Inherit general SKILL rules rather than copying them.', schema(BASE), True),
+    ('write_personal_prompts', 'Update this profile only when the author explicitly requests a cross-paper preference; project is optional. Pass exact profile_id and revision, preserve other entries.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
      schema({**WRITE, 'round': STRING, 'files': {'type': 'array', 'items': STRING}, 'submission': STRING}, ['project', 'state', 'expected_sha256', 'round', 'files']), False),
     ('prepare_block', 'For an authorized writing task with an unambiguous location, preview and check safe block boundaries, then apply using the returned block_id and unchanged source/state revisions without asking for confirmation per block. Ask for the specific location if ambiguous. Marking a block does not accept a candidate.',
@@ -614,6 +619,15 @@ class Server:
                                                            'parent_pid': os.getppid(), 'automatic_retry': False})
         if name == 'submit_options':
             return self.submit(args)
+        if name in ('read_personal_prompts', 'write_personal_prompts'):
+            from paper_background import read_personal, write_personal
+            if 'project' in args:
+                self.project(args['project'])
+            if name == 'read_personal_prompts':
+                return {**read_personal(self.registrations.parent), 'plugin_version':VERSION}
+            if 'profile_id' not in args:
+                raise Conflict('请先读取并提供当前个人资料身份。')
+            return {**write_personal(self.registrations.parent, args.get('profile_id'), args.get('revision'), args.get('entries')), 'plugin_version':VERSION}
         root, git = self.project(args['project'])
         if name == 'find_reference_usages':
             from reference_context import read_usages
@@ -642,13 +656,6 @@ class Server:
             if not isinstance(args.get('spec'), dict):
                 raise Conflict('请先读取完整角色登记并提供作者确认的内容。')
             return save_roles(root, args['spec'], self.registrations.parent)
-        if name in ('read_personal_prompts', 'write_personal_prompts'):
-            from paper_background import read_personal, write_personal
-            if name == 'read_personal_prompts':
-                return {**read_personal(self.registrations.parent), 'plugin_version':VERSION}
-            if 'profile_id' not in args:
-                raise Conflict('请先读取并提供当前个人资料身份。')
-            return {**write_personal(self.registrations.parent, args.get('profile_id'), args.get('revision'), args.get('entries')), 'plugin_version':VERSION}
         if name in ('read_paper_background', 'write_paper_background'):
             state = args.get('state')
             if not isinstance(state, str) or not state:

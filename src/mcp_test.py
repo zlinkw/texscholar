@@ -1001,10 +1001,10 @@ class MCP(unittest.TestCase):
     def test_personal_prompts_are_shared_across_papers_and_revision_protected(self):
         server = self.server()
         base = {'project':str(self.root), 'state':'reply.tex'}
-        empty = server.call('read_personal_prompts', base)
+        empty = server.call('read_personal_prompts', {})
         self.assertEqual(empty['entries'], [])
         first = {'category':'response','text':'先给可用文本','enabled':True}
-        saved = server.call('write_personal_prompts', {**base,'profile_id':None,'revision':0,'entries':[first]})
+        saved = server.call('write_personal_prompts', {'profile_id':None,'revision':0,'entries':[first]})
         second = {'category':'writing','text':'解释简明','enabled':True}
         with self.assertRaisesRegex(ValueError, '个人提示词已变化'):
             server.call('write_personal_prompts', {**base,'profile_id':None,'revision':0,'entries':[second]})
@@ -1017,6 +1017,8 @@ class MCP(unittest.TestCase):
         other.mkdir()
         (other/'workspace.json').write_text(json.dumps({'roots':[str(self.root)]}),encoding='utf-8')
         self.assertEqual(Server(other).call('read_personal_prompts',base)['entries'], [])
+        with self.assertRaises((ValueError,OSError)):
+            server.call('read_personal_prompts', {'project':str(self.root/'not-registered')})
 
     def test_paper_background_is_scoped_and_rejects_old_revision(self):
         server = self.server()

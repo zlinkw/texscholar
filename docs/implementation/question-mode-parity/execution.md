@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+AW 现任执行者 local/01a23804-e344-78a2-a654-eab48b7e85df，接替 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4；模型 gpt-6.1-terra/high 已实核，旧执行者停写并释放租约。五批冻结后交总控复审，复审前不发行安装。
+
+AW-B5 实施：个人提示词 MCP 可在无项目时读取和按档案身份、revision 更新；传入项目仍核登记。文件角色写入公开完整结构及作者确认和基准字段，沿用原角色保存与冲突检查。AW-B5-check1 受影响 Node 两组、Python 个人提示词、文件角色和 stdio 目录三项均 exit 0。
+
+AW-B5-ui1 在无项目私有桌面真实保存虚构个人提示词，实看截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-46e0698bc77842529abe0277e3e63114.png；host/observer exit 0，Default HWND 前中后相同，私有桌面关闭。AW-B5-mcp1 使用同一隔离 profile 的真实 stdio initialize、tools/list、tools/call，无项目读回 UI 保存原文并按返回身份与 revision 写入，再带注册项目读回；原样调用 AW-B4-ui2 实际附件 read_context 并核引用结果，按作者明确选择的虚构 main.tex 读写角色并确认源码不变。服务及外层均 exit 0，业务进程自身 FakeHost、两个精确虚构项目和非默认私有端点证明及请求响应在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B5-mcp1；UI 证明与日志在 AW-B5-ui1。未访问真实论文、默认管道或实网 AI。
+
+AW-B4 功能批 ec0e9f73a86f23b24679111e97661a2ac3638454 普通 push、fetch 均 exit 0，HEAD 与 origin/master 一致。
+
 AW-B4 实施：任务向导按作者选中文字、引用类型和显式来源交接定义；新增指定 TeX 文件中的文献键／标签使用位置查询，识别常用多键命令并排除注释和逐字环境。审核方案显示其事实证据入口，打开前核原文件、版本和精确选区；登记问题块的普通行可显示原始问题，共享回复保留多个真实关联。AW-B4-check2 受影响非性能 Node 组和两项 Python 回归 exit 0；check1 同组亦 exit 0。此前执行中的测试语法错误和 UI 夹具问题原样保留。
 
 AW-B4-ui2 从真实界面选择两个文献键和两个 Bib 文件并预览，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-83dc9df8ea7c4156a1bfdcc839eaa16b.png；AW-B4-mcp1 原样执行实际附件中的首次请求，返回 one 的两个不同来源和 two 的唯一来源，再经真实 stdio 核多键引用、标签及注释／逐字排除。AW-B4-ui4 从真实方案 B 打开 CSV 精确选中 42，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-9c16ed590a6e479aa900134680e2111a.png；真实回复普通行显示共享 Q3/Q1，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/aw-b4-ui4-hover3.png。第二段普通行由受影响测试覆盖，未将临时编辑截图冒称第二段成功。来源变化后的拒绝由同组测试覆盖。ui2、ui4 host／observer／outer 均 0，输入桌面未切换且私有桌面关闭；自动翻译 false 和标题／单段／批量启动阻断已核。ui1 选择器误点项目树未形成交接；ui3 首次夹具证据偏移因 CRLF 错误 exit 1，修正后准备成功，随后 observer 因切换页面未重新附着 exit 1；均保留。业务 Python 子进程的 FakeHost／AW 专属根／私有端点证明、命令和结果在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B4-*。
