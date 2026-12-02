@@ -15,6 +15,58 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_selected_review_records_delete_atomically_without_reusing_ids(self):
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
+        def prepare_and_propose(original, candidate):
+            r=review(); text=r.read('main.tex'); start=text.index(original); end=text.index('\n',start)+1
+            updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,
+                                            'source_revision':r.source_digest(text)}); r.persist(updated,digest(r.raw))
+            r=review(); updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                                                'before':original,'after':candidate}); r.persist(updated,digest(r.raw))
+            return item['id']
+        first=prepare_and_propose('The model is strong and fast.','The model is reliable.')
+        second=prepare_and_propose('Unchanged context after.','Updated context after.')
+        r=review(); session=r.state['session']; versions={i:r.state['edits'][i]['versions'][-1] for i in (first,second)}
+        original=(self.root/'main.tex').read_bytes()
+        r.state['edits'][second]['deps']=[first]; r.persist({},digest(r.raw))
+        r=review(); before=r.raw
+        with self.assertRaisesRegex(Conflict,'引用'): r.delete_items([{'id':first,'version':versions[first]}],session)
+        self.assertEqual(review().raw,before)
+        with self.assertRaises(Conflict): review().delete_items([{'id':first,'version':'stale'}],session)
+        with self.assertRaises(Conflict): review().delete_items([{'id':first,'version':versions[first]}],'stale-batch')
+        r=review(); argv=[sys.executable,'-B','-X','utf8',str(Path(__file__).with_name('source_review.py')),
+            '--project',str(self.root),'--state','.codex-review/state.json','--git','missing-git',
+            '--apply','--expect',digest(r.raw),'review-batch','--return-cards']
+        proc=subprocess.run(argv,input=json.dumps({'action':'delete','session':session,'items':[
+            {'id':first,'version':versions[first]}, {'id':second,'version':versions[second]}]}),
+            text=True,encoding='utf-8',capture_output=True,cwd=self.root)
+        self.assertEqual(proc.returncode,0,proc.stderr); result=json.loads(proc.stdout)
+        self.assertEqual(result['deleted'],[first,second])
+        self.assertEqual((self.root/'main.tex').read_bytes(),original)
+        r=review(); self.assertNotIn(first,r.state['edits']); self.assertNotIn(second,r.state['edits'])
+        self.assertGreater(r.state['next'][0],int(second))
+
+    def test_deleting_last_item_retains_question_on_its_existing_block(self):
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        (self.root/'review.txt').write_text('Fictional question.\n',encoding='utf-8')
+        q={'id':'Q1','file':'review.txt','quote':'Fictional question.'}
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        r=review(); text=r.read('main.tex'); a=text.index('The model'); b=text.index('\n',a)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':a,'end':b,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw)); r=review()
+        updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+            'before':'The model is strong and fast.','after':'The model is reliable.','questions':[q]})
+        r.persist(updated,digest(r.raw)); r=review(); version=r.state['edits'][item['id']]['versions'][-1]
+        r.state['blocks'][block['block_id']]['response_dependencies']=[item['id']]; r.persist({},digest(r.raw))
+        r=review(); before=r.raw
+        with self.assertRaisesRegex(Conflict,'依赖'): r.delete_items([{'id':item['id'],'version':version}],r.state['session'])
+        self.assertEqual(review().raw,before)
+        r=review(); r.state['blocks'][block['block_id']].pop('response_dependencies'); r.persist({},digest(r.raw))
+        r=review(); updated,_=r.delete_items([{'id':item['id'],'version':version}],r.state['session']); r.persist(updated,digest(r.raw))
+        r=review(); self.assertEqual(r.state['blocks'][block['block_id']]['questions'],[q])
+        self.assertTrue(any(stage['question']==q for stage in r.cards()['question_stages']))
+
     def test_prepare_complete_response_requires_confirmed_role_and_question(self):
         (self.root/'review.txt').write_text('Explain the fictional result.\n',encoding='utf-8')
         question={'id':'R4-Q3','file':'review.txt','quote':'Explain the fictional result.'}

@@ -1922,6 +1922,52 @@ class Review:
         finally:
             self._read_cache = previous_cache
 
+    def delete_items(self, items, session):
+        """Remove exact pending review records without changing source or objects."""
+        self.assert_ready()
+        if not session or session != self.state['session']:
+            raise Conflict('审核批次已变化；未删除任何项。')
+        ids = [item['id'] for item in items]
+        if not ids or len(set(ids)) != len(ids):
+            raise Conflict('请指定不重复的审核项。')
+        selected = set(ids)
+        for item in items:
+            edit = self.state['edits'].get(item['id'])
+            if not edit or edit['status'] not in PENDING or not edit.get('versions') or edit['versions'][-1] != item['version']:
+                raise Conflict('审核项已变化：' + item['id'] + '；未删除任何项。')
+        for id_, edit in self.state['edits'].items():
+            if id_ in selected:
+                continue
+            references = set(edit.get('deps', [])) | set((edit.get('response_basis') or {}).get('accepted', {}))
+            if edit.get('superseded_by'):
+                references.add(edit['superseded_by'])
+            if selected & references:
+                raise Conflict('审核项仍被 ' + id_ + ' 引用；未删除任何项。')
+        for block in self.state.get('blocks', {}).values():
+            if selected & set(block.get('response_dependencies', [])):
+                raise Conflict('审核项仍被固定块的问题依赖引用；未删除任何项。')
+        # Keep questions that would otherwise disappear with the last item on
+        # its already registered source block; legacy state has no such slot.
+        surviving_questions = [q for id_, edit in self.state['edits'].items() if id_ not in selected for q in edit.get('questions', [])]
+        surviving_questions += [q for block in self.state.get('blocks', {}).values() for q in block.get('questions', [])]
+        registrations = []
+        for id_ in ids:
+            edit = self.state['edits'][id_]
+            for question in edit.get('questions', []):
+                if question in surviving_questions:
+                    continue
+                block = self.state.get('blocks', {}).get(edit.get('block_id'))
+                if not block:
+                    raise Conflict('问题关联没有可保留的固定块；未删除任何项。')
+                registrations.append((block, question))
+                surviving_questions.append(question)
+        for block, question in registrations:
+            block.setdefault('questions', []).append(question)
+        for id_ in ids:
+            edit = self.state['edits'].pop(id_)
+            self.state.get('option_migration_manifest', {}).pop(edit.get('migration_item_id', id_), None)
+        return {}, {'deleted': ids}
+
     def _decide(self, accept, reject, expected_versions=None, option=None):
         self.assert_ready()
         ids = accept + reject
@@ -2867,6 +2913,8 @@ def main():
     p.add_argument('--return-cards', action='store_true', help='Return a fresh post-commit card packet; optional immutable versions in JSON stdin')
     p = sub.add_parser('decide-batch', help='UTF-8 JSON {items:[{id,version,option}]} in explicit insertion order')
     p.add_argument('--return-cards', action='store_true', help='Return a fresh post-commit card packet')
+    p = sub.add_parser('review-batch', help='Reject or delete exact selected review items')
+    p.add_argument('--return-cards', action='store_true')
     p = sub.add_parser('relocate', help='Repair only the exact location; preserve candidate versions and annotations')
     p.add_argument('--id', required=True)
     p.add_argument('--version', required=True)
@@ -3036,6 +3084,20 @@ def dispatch(r, args):
                     raise Conflict('无法获得作者确认：' + str(error)) from error
         elif args.command == 'relocate':
             updated, result = r.relocate(args.id, args.version, json.loads(sys.stdin.read()))
+        elif args.command == 'review-batch':
+            spec = json.loads(sys.stdin.read())
+            items = spec.get('items')
+            if (not isinstance(items, list) or not items or any(not isinstance(i, dict) or
+                    not all(isinstance(i.get(k), str) and i[k] for k in ('id', 'version')) for i in items)):
+                raise Conflict('Provide nonempty items with exact id/version')
+            if not spec.get('session') or spec['session'] != r.state['session']:
+                raise Conflict('审核批次已变化；未更改任何项。')
+            if spec.get('action') == 'reject':
+                updated, result = r.decide([], [i['id'] for i in items], {i['id']:i['version'] for i in items})
+            elif spec.get('action') == 'delete':
+                updated, result = r.delete_items(items, spec['session'])
+            else:
+                raise Conflict('Unknown review batch action')
         elif args.command == 'decide-batch':
             spec = json.loads(sys.stdin.read())
             items = spec['items']
@@ -3059,7 +3121,7 @@ def dispatch(r, args):
             if args.command in ('feedback', 'rework-options', 'edit-option', 'manual-rebase'):
                 result['card'] = r.inspect(result['id'], source=True)
                 result['owner_text'] = (r.state_bytes() if r.sidecar else r.encode(r.embedded())).decode('utf-8-sig')
-            if args.command in ('decide', 'decide-batch') and args.return_cards:
+            if args.command in ('decide', 'decide-batch', 'review-batch') and args.return_cards:
                 try:
                     current = Review(r.repo, r.state_rel, r.git_exe)
                     result['cards_packet'] = current.cards(spec.get('reuse', {}))

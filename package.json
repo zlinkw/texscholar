@@ -177,6 +177,24 @@
         "icon": "$(close)"
       },
       {
+        "command": "localLatex.reviewListAccept",
+        "title": "接收所选推荐项",
+        "category": "LaTeX 审核",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "localLatex.reviewListReject",
+        "title": "拒绝所选审核项",
+        "category": "LaTeX 审核",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "localLatex.reviewListDelete",
+        "title": "删除所选审核项",
+        "category": "LaTeX 审核",
+        "icon": "$(trash)"
+      },
+      {
         "command": "localLatex.inlineAnnotate",
         "title": "添加返修批注（默认整项原文，可选中文字）",
         "category": "LaTeX 审核",
@@ -409,6 +427,16 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {"command":"localLatex.reviewListAccept", "when":"view == texscholar.reviewList", "group":"navigation@10"},
+        {"command":"localLatex.reviewListReject", "when":"view == texscholar.reviewList", "group":"navigation@20"},
+        {"command":"localLatex.reviewListDelete", "when":"view == texscholar.reviewList", "group":"navigation@30"}
+      ],
+      "view/item/context": [
+        {"command":"localLatex.reviewListAccept", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@10"},
+        {"command":"localLatex.reviewListReject", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@20"},
+        {"command":"localLatex.reviewListDelete", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@30"}
+      ],
       "explorer/context": [
         {
           "command": "localLatex.openFloatingPDF",

@@ -110,6 +110,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
                 known_feedback: [{id: '1', version: 'v1', fingerprint: 'first-receipt'}, {id: 'other', version: 'v9', fingerprint: 'other-receipt'}]});
         }
         if (args.includes('decide-batch')) return JSON.stringify(await batchHook(args,input));
+        if (args.includes('review-batch')) return JSON.stringify(await batchHook(args,input));
         if (args.includes('decide')) {edit.status = args.includes('--accept') ? 'accepted' : 'rejected';
             if (edit.status === 'accepted') value = value.replace(data.original, data.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
             return '{}';}
@@ -132,6 +133,53 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
+
+test('review list batch commands use only exact selected review rows', async () => {
+    const f=hostFixture({autoPDF:false}); await f.ui.ready;
+    const tree=f.ui.reviewList, row=f.rows()[0].children[0], group=f.rows()[0];
+    tree.selection=[row];
+    f.batchHook=async ()=>{throw Error('decision boundary');};
+    await f.handlers.get('localLatex.reviewListReject')();
+    let call=f.backendCalls.findLast(c=>c.args.includes('review-batch'));
+    assert.equal(call.input.action,'reject'); assert.deepEqual(call.input.items,[{id:'1',version:'v1'}]);
+    assert.equal(call.input.session,'batch');
+    const count=f.backendCalls.length;
+    tree.selection=[row,group]; await f.handlers.get('localLatex.reviewListDelete')();
+    assert(!f.backendCalls.slice(count).some(c=>c.args.includes('review-batch')));
+    tree.selection=[row]; await f.handlers.get('localLatex.reviewListDelete')();
+    assert(!f.backendCalls.slice(count).some(c=>c.args.includes('review-batch')), 'cancel does not write');
+    f.vscode.window.showWarningMessage=async ()=> '删除审核项';
+    await f.handlers.get('localLatex.reviewListDelete')();
+    call=f.backendCalls.findLast(c=>c.args.includes('review-batch'));
+    assert.equal(call.input.action,'delete'); assert.deepEqual(call.input.items,[{id:'1',version:'v1'}]);
+    f.edit.versions.push('v2'); const start=f.backendCalls.length;
+    await f.handlers.get('localLatex.reviewListReject')();
+    assert(!f.backendCalls.slice(start).some(c=>c.args.includes('review-batch')));
+});
+
+test('multi-selection survives page reveal and passes all exact targets in one batch', async () => {
+    const f=hostFixture({autoPDF:false}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data); f.allCards['2'].version='v2'; f.allCards['2'].edit.versions=['v2'];
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const [one,two]=f.rows()[0].children, tree=f.ui.reviewList;
+    tree.selection=[one,two]; f.batchHook=async ()=>{throw Error('decision boundary');};
+    await f.ui.open(one.command.arguments[0]);
+    assert.deepEqual(tree.selection,[one,two]);
+    await f.handlers.get('localLatex.reviewListAccept')();
+    const call=f.backendCalls.findLast(c=>c.args.includes('decide-batch'));
+    assert.deepEqual(call.input.items,[{id:'1',version:'v1',option:'A'},{id:'2',version:'v2',option:'A'}]);
+    await f.handlers.get('localLatex.reviewListReject')(two,[one,two]);
+    assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v1'},{id:'2',version:'v2'}]);
+});
+
+test('question view deduplicates one review item selected under two questions', async () => {
+    const f=hostFixture({questionStore:true,initialMode:'question',autoPDF:false});
+    f.edit.questions=[{id:'Q1',file:'review.txt',quote:'First question'}, {id:'Q2',file:'review.txt',quote:'Second question'}];
+    await f.ui.ready; const rows=f.rows().flatMap(group=>group.children||[]).filter(row=>row.reviewTarget);
+    assert.equal(rows.length,2); f.ui.reviewList.selection=rows; f.batchHook=async()=>{throw Error('decision boundary');};
+    await f.handlers.get('localLatex.reviewListReject')();
+    assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v1'}]);
+});
 
 test('repair actions retain the explicitly selected editor across webview focus and reject stale targets', async () => {
     const f=hostFixture(); await f.ui.ready;
@@ -806,6 +854,22 @@ test('accepted PDF refresh reports success even when no active candidate remains
     await f.ui.accept({...c,option:'A'}); await f.ui.whenPDFPrepared(); await f.ui.whenPDFIdle();
     assert.equal(f.ui.records.size,0);
     assert.equal(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,'PDF 最新');
+});
+
+test('batch rejection marks an associated PDF stale and an older build cannot restore latest status', async () => {
+    const f=hostFixture({questionStore:true}); await f.ui.ready;
+    const c=f.ui.records.get('1').c;
+    await f.ui.open(c); await f.receive({type:'ready',instance:'page'}); await f.ui.preview(c);
+    let started, release;
+    const running=new Promise(resolve=>{started=resolve;}), gate=new Promise(resolve=>{release=resolve;});
+    f.pdfHook=async()=>{started(); await gate;};
+    const old=f.ui.preview(c); await running;
+    f.ui.reviewList.selection=[f.rows()[0].children[0]];
+    f.batchHook=async()=>{f.edit.status='rejected'; return {};};
+    await f.handlers.get('localLatex.reviewListReject')();
+    assert.match(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,/PDF 待更新/);
+    release(); await old; await f.ui.whenPDFIdle();
+    assert(!f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message.includes('PDF 最新'));
 });
 
 test('failed accepted PDF refresh retains the failure status', async () => {
