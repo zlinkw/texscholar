@@ -415,6 +415,37 @@ class ReviewPDF(unittest.TestCase):
     apply = NativeReview.apply
     proposal = NativeReview.proposal
 
+    def test_includeonly_reports_only_compiled_candidates_and_rejects_excluded_target(self):
+        from unittest.mock import patch
+        main = self.root / 'main.tex'
+        main.write_text('\\documentclass{article}\n\\includeonly{chapter1}\n\\begin{document}\n'
+                        '\\include{chapter1}\n\\include{chapter2}\n\\end{document}\n', encoding='utf-8')
+        ids = []
+        for number in (1, 2):
+            (self.root / f'chapter{number}.tex').write_text(f'Chapter {number} original sentence.\n', encoding='utf-8')
+        self.apply('begin', 'includeonly', ['main.tex', 'reply.tex', 'chapter1.tex', 'chapter2.tex'])
+        for number in (1, 2):
+            ids.append(self.apply('propose', {'file': f'chapter{number}.tex', 'kind': 'manuscript',
+                'before': f'Chapter {number} original sentence.', 'after': f'Chapter {number} revised sentence.'})['id'])
+        args = (self.root, 'reply.tex', main)
+        tools = ('missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        with patch('review_pdf.prune_build_cache', return_value=[]):
+            result = preview(*args, ids[0], self.review().inspect(ids[0])['version'], *tools)
+            nav = json.loads(Path(result['navigation']).read_text(encoding='utf-8'))
+            self.assertEqual(result['shown_ids'], [ids[0]])
+            self.assertEqual(set(nav['targets']), {ids[0]})
+            text = ' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+            self.assertIn('Chapter 1 revised', text)
+            self.assertNotIn('Chapter 2 revised', text)
+            comparison = Path(result['output']) / 'comparison.json'
+            old = json.loads(comparison.read_text(encoding='utf-8'))
+            del old['included_files']
+            comparison.write_text(json.dumps(old), encoding='utf-8')
+            rebuilt = preview(*args, ids[0], self.review().inspect(ids[0])['version'], *tools)
+            self.assertFalse(rebuilt['reused_pdf'])
+            with self.assertRaisesRegex(ValueError, '没有包含'):
+                preview(*args, ids[1], self.review().inspect(ids[1])['version'], *tools)
+
     def test_literal_nested_includes_compile_with_all_candidates(self):
         from unittest.mock import patch
         main=self.root/'main.tex';(self.root/'sections/sub').mkdir(parents=True)

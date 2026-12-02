@@ -1,5 +1,17 @@
 # 问题审核能力对照执行记录
 
+AU现任执行者为 local/01a23687-8c0d-7153-a2f5-5a4e1df136e4，接替 local/01a2332f-0d6d-7823-8659-241b256c7e84；模型 gpt-6.1-terra/high 已实核，旧执行者已停写并释放全部租约。AU-B1 正在实施，五批及必要界面验收完成后交总控复审，复审前不发行安装。
+
+AU-B1进行中：AU-B1-pdf1真实编译证明includeonly排除章节仍误列shown，exit 1；pdf2夹具根配置错误exit 93；pdf3修正夹具exit 0。pdf4补测发现摘录未计入SyncTeX及缓存复用漏校验选中章节，真实exit 1；修后pdf5五项真实exit 0，覆盖排除章节、缓存选中项、带引号与多层包含、回复和摘录。node8受影响非性能组152项exit 0，含暂缓、源变化、项目重开及正式/审核PDF时序。证据均在D:/latex-writing-checks/review-pdf-insertion-20261201/对应目录，原失败不覆盖。
+
+AU-B1-ui1实际隔离界面中暂缓1、列表接收被拒、恢复后接收1、生成PDF后拒绝2；host/observer/outer均0，Default前中后HWND一致。AU-B1-ui2真实两章节includeonly编译与画布实看候选1，shown及targets仅1，host/observer 0；outer 1因Default HWND前854636、中后15991058变化，来源未知，输入桌面始终Default、宿主未在Default、退出无残留；保留失败，不改签。跨项目重开和单项拒绝后的界面PDF状态仍待实测，B1尚未完成或提交。
+
+AU-B1-ui3多项目启动时，项目级关闭翻译设置未作为工作区全局设置生效，虚构候选页面显示Bing自动翻译，实际启动review_translate.py；该实现会访问微软翻译端点，是否实际发出或成功未知。发现后立即关闭隔离宿主，host/observer/outer 0、私有桌面已关闭无残留；只涉及虚构夹具，无真实论文。后续多项目验收必须同时在专属profile关闭自动翻译并在夹具拦截翻译子进程，原证据保留。
+
+AU-B1-ui3相关翻译子进程经精确命令行只读检查已无残留，既有日志不能确定请求结果。ui4启动后因收到新增安全裁定而正常关闭，未用于完成验收。ui5/6在切编辑器后观察脚本未及时重新附着，observer/outer各1，保留记录。ui7按实测配置autoTranslate=false且测试侧对标题、单段、批量翻译启动统一拒绝并正向核验；真实界面从A切B，B无PDF时只提供标为其他论文的A供明确选择，B生成后重开选择列表将B标为当前论文并置首，实际选择B。ui7 host/observer 0，outer 1因Default HWND退出时变化、原因未知；输入桌面始终Default、宿主未在Default、私有桌面关闭无残留。
+
+AU-B1-ui8同样正向核验翻译关闭及测试侧阻断，实际生成审核PDF、拒绝当前项并展开菜单；截图ui-bd8575193b6a46dc95cf77b4db0f9268实看状态显示“审核 PDF 待...”而文字因菜单宽度截断，不能宣称完整文案已目视核实。host/observer 0，outer 1：Default HWND前中9113104、后12060640，来源未知，输入桌面始终Default，宿主不在Default、私有桌面关闭无残留。审查时发现旧缓存无included_files时不应误拒合法目标，已改为重新生成；pdf6五项真实编译exit 0，含模拟旧缓存重建及排除章节检查。各项原始运行和截图保留。
+
 AU扩展总控结案：按用户至少15项要求，将首轮5项和新增17项去重为AU1–AU22，完整触发、依据、建议边界和验证限制登记plan顶部。核隔离原始run/失败、关键探针与单项拒绝/列表决定/PDF重开、导出及资料消费者；AU-controller1三项对应实际handler/纯函数而非全局工具调用，Python导出/includeonly证明实际FakeHost与私有endpoint。includeonly只证明源图与排版范围有差异，最终还经过fls过滤，尚不足断言完整审核PDF错误，明确列待验证。确认在用格式化/环境消费者保留，AU22仅建议经批准处理已退役注释流程的不可达Git实现和专属旧覆盖，当前不删代码或测试。首轮五项结案记录仍为历史子阶段，本次22项取代其数量及后续分组。原始失败全部保留；仅三份既有计划文档集中同步，产品/测试/版本/配置不变，无新UI或发行，无在途，租约归还。
 
 AU扩展只读检查：当前基线2d13a972887389d841db648336192c162e127056、0.9.89。隔离Node宿主复现AU-postponed1：暂缓1后从底部列表接收，仍调用decide-batch；以捕获桩阻止真实决定，exit 1。AU-single-reject2：首次审核PDF构建返回前单项拒绝1，保留项2仍收到“PDF 最新”及旧navigation，exit 1；AU-single-reject1为已完成构建后拒绝，实际状态转待更新，exit 0，不将其误报为同一通过。AU-reopen2：项目B打开PDF实际打开A路径，exit 1；AU-reopen1因夹具未打开审核页先报TypeError，原样保留。以上均非真实UI/编译。

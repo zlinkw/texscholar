@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import json
 import difflib
+import gzip
 import os
 import re
 import subprocess
@@ -1002,7 +1003,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if [stat.st_mtime_ns, stat.st_size] != stamp:
             dependencies_unchanged = False
             break
-    if previous_result and previous_result.get('inputs') == inputs and dependencies_unchanged:
+    if (previous_result and previous_result.get('inputs') == inputs and dependencies_unchanged
+            and (source_only or 'included_files' in previous_result)):
+        if not source_only and data['edit']['file'] not in previous_result.get('included_files', []):
+            raise ValueError('所选主文档没有包含该修改所在文件；请选择实际所属的手稿或回复信主文档。')
         navigation = parent / 'current' / (document.stem + ('-source.json' if source_only else '-review.json'))
         visible = navigation.with_suffix('.pdf')
         nav = json.loads(navigation.read_text(encoding='utf-8'))
@@ -1263,13 +1267,22 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             p = Path(row[6:])
             p = p if p.is_absolute() else derived.parent / p
             p = p.resolve()
-            if p.is_relative_to(source_dir):
-                included.add(p.relative_to(source_dir))
-            elif p.is_relative_to(snapshot) and p.relative_to(snapshot) in excerpt_files:
+            if p.is_relative_to(snapshot) and p.relative_to(snapshot) in excerpt_files:
                 included.add(p.relative_to(snapshot))
-            elif not p.is_relative_to(out) and p.is_file():
+            if not p.is_relative_to(out) and p.is_file():
                 stat = p.stat()
                 dependencies[str(p)] = [stat.st_mtime_ns, stat.st_size]
+    # The recorder includes file-existence probes, including chapters excluded
+    # by \includeonly. SyncTeX lists the sources actually entered by TeX.
+    with gzip.open(pdf_dir / 'review.synctex.gz', 'rt', encoding='utf-8') as stream:
+        for row in stream:
+            if not row.startswith('Input:'):
+                continue
+            _, _, name = row.rstrip('\r\n').split(':', 2)
+            p = Path(name)
+            p = (p if p.is_absolute() else derived.parent / p).resolve()
+            if p.is_relative_to(source_dir):
+                included.add(p.relative_to(source_dir))
     if Path(data['edit']['file']) not in included:
         raise ValueError('所选主文档没有包含该修改所在文件；请选择实际所属的手稿或回复信主文档。')
     shown = [id__ for id__ in dict.fromkeys(shown) if Path(review.state['edits'][id__]['file']) in included]
@@ -1364,7 +1377,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         raise OSError('审核 PDF 发布失败，已保留上一份 PDF 及已有定位信息：' + str(error)) from error
     result = {'pdf': str(pdf), 'navigation': str(navigation), 'output': str(out), 'id': id_, 'version': version, 'kind': kind, 'shown_ids': shown,
               'reused_fragments': reused_fragments, 'reused_auxiliary': previous is not None, 'diff_command': [latexdiff, *DIFF_OPTIONS],
-              'inputs': inputs, 'dependencies': dependencies, 'reused_pdf': False}
+              'inputs': inputs, 'dependencies': dependencies, 'included_files': [p.as_posix() for p in included], 'reused_pdf': False}
     (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     try:
         result['removed_cache'] = prune_build_cache(review, parent, document)

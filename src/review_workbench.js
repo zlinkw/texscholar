@@ -1011,7 +1011,7 @@ function createWorkbench(vscode, context, services) {
             try {
                 if (!valid({...active, id: message.id, version: message.version})) throw new Error('当前项已更新，请核对新版。');
                 const c = {...active};
-                if (message.type === 'reopen') await services.reopen();
+                if (message.type === 'reopen') await services.reopen(c);
                 else if (message.type === 'locate') await services.locate(c, services.selection(c));
                 else if (message.type === 'source') await services.source(c);
                 else if (message.type === 'sourcePDF') services.preview(c, services.selection(c), false, true, true);
@@ -1204,6 +1204,7 @@ function createWorkbench(vscode, context, services) {
                 if (!active || active.repo !== c.repo || active.owner !== c.owner || active.id !== c.id || panel !== operationPanel) return;
                 const target = {...active};
                 await setPostponed(target, isPostponing);
+                services.queueChanged?.();
                 if (!valid(target) || panel !== operationPanel || services.session(target) !== session) return;
                 post({type:'directory', directory:directory()});
                 if (isPostponing && request !== showRequest) return;
@@ -1457,6 +1458,13 @@ function createWorkbench(vscode, context, services) {
         },
         assertBatchSafe() {
             if (handling || dirty || noteDirty) throw new Error('审核页有未完成操作或未保存草稿，请先处理；未更改所选项。');
+        },
+        isPostponed(c) {
+            return !!context.workspaceState && !!services.session?.(c) && postponed(c).includes(c.id);
+        },
+        assertAcceptable(items) {
+            const item = items.find(c => context.workspaceState && services.session?.(c) && postponed(c).includes(c.id));
+            if (item) throw new Error('审核项 ' + item.id + ' 已暂缓，请先恢复到活跃队列；未接收任何项。');
         },
         async annotate(c, selected) {
             await show(c);

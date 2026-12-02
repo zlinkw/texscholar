@@ -172,6 +172,22 @@ test('multi-selection survives page reveal and passes all exact targets in one b
     assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v1'},{id:'2',version:'v2'}]);
 });
 
+test('list batch cannot accept postponed items until the author restores them', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c=f.ui.records.get('1').c; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    await f.receive({type:'postpone',instance:'page',id:c.id,version:c.version});
+    const row=f.rows()[0].children.find(value=>value.reviewTarget?.id==='1');
+    assert.match(row.description,/已暂缓/);
+    f.ui.reviewList.selection=[row]; f.batchHook=async()=>{throw Error('decision boundary');};
+    await f.handlers.get('localLatex.reviewListAccept')();
+    assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));
+    await f.ui.open(c); await f.receive({type:'restorePostponed',instance:'page',id:c.id,version:c.version});
+    f.ui.reviewList.selection=[f.rows()[0].children.find(value=>value.reviewTarget?.id==='1')];
+    await f.handlers.get('localLatex.reviewListAccept')();
+    assert(f.backendCalls.some(call=>call.args.includes('decide-batch')));
+});
+
 test('question view deduplicates one review item selected under two questions', async () => {
     const f=hostFixture({questionStore:true,initialMode:'question',autoPDF:false});
     f.edit.questions=[{id:'Q1',file:'review.txt',quote:'First question'}, {id:'Q2',file:'review.txt',quote:'Second question'}];
@@ -253,6 +269,36 @@ test('workbench follows selected project without mixing matching item ids', asyn
     f.vscode.window.activeTextEditor=undefined;f.vscode.workspace.workspaceFolders=[folderB,{uri:uri(path.join(other,'another'))}];
     let picked=0;f.vscode.window.showWorkspaceFolderPick=async()=>{picked++;return undefined;};
     await f.ui.open();assert.equal(picked,1);assert.equal(f.ui.records.size,0);
+});
+
+test('reopening PDF after a project switch cannot open the other project PDF', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
+    fs.copyFileSync(f.file,path.join(other,'paper.tex')); fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
+    const uri=fsPath=>({scheme:'file',fsPath}), a={uri:uri(f.root)}, b={uri:uri(other)};
+    f.vscode.workspace.workspaceFolders=[a,b]; f.vscode.RelativePattern=class{constructor(base){this.base=base;}};
+    f.vscode.workspace.findFiles=async p=>[uri(path.join(p.base,'paper.tex')),uri(path.join(p.base,'reply.tex'))];
+    f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.startsWith(other)?b:a;
+    const documentB={...f.document,uri:uri(path.join(other,'paper.tex'))};
+    f.vscode.workspace.openTextDocument=async u=>u.fsPath.startsWith(other)?documentB:f.document;
+    await f.ui.open(); await f.receive({type:'ready',instance:'page'}); await f.ui.preview(f.ui.records.get('1').c);
+    f.vscode.window.activeTextEditor={...f.editor,document:documentB}; await f.handlers.get('localLatex.openReviewList')();
+    const start=f.calls.length; assert.equal(f.ui.workbench.active.repo,other);
+    f.vscode.window.showQuickPick=async choices=>{assert.equal(choices[0].description,'其他论文'); return undefined;};
+    await f.handlers.get('localLatex.inlineReopenPreview')();
+    assert(!f.calls.slice(start).some(call=>call[0]==='vscode.openWith' && call[1].fsPath.startsWith(f.root)));
+    f.vscode.window.showQuickPick=async choices=>choices[0];
+    await f.handlers.get('localLatex.inlineReopenPreview')();
+    assert(f.calls.slice(start).some(call=>call[0]==='vscode.openWith' && call[1].fsPath.startsWith(f.root)));
+});
+
+test('reopening a PDF uses the current project when it has a saved PDF', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    await f.ui.open(); await f.receive({type:'ready',instance:'page'});
+    await f.ui.preview(f.ui.records.get('1').c);
+    const start=f.calls.length;
+    await f.handlers.get('localLatex.inlineReopenPreview')();
+    assert(f.calls.slice(start).some(call=>call[0]==='vscode.openWith' && call[1].fsPath.startsWith(f.root)));
 });
 
 test('page handoff uses its own project when another editor is active', async () => {
@@ -870,6 +916,43 @@ test('batch rejection marks an associated PDF stale and an older build cannot re
     assert.match(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,/PDF 待更新/);
     release(); await old; await f.ui.whenPDFIdle();
     assert(!f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message.includes('PDF 最新'));
+});
+
+test('single rejection invalidates an in-flight review PDF for other items', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c1=f.ui.records.get('1').c, c2=f.ui.records.get('2').c;
+    await f.ui.open(c2); await f.receive({type:'ready',instance:'page'});
+    let started,release; const running=new Promise(r=>started=r), gate=new Promise(r=>release=r);
+    f.pdfHook=async()=>{started(); await gate; return {shown_ids:['1','2'],inputs:{items:{'1':{version:'v1',option:'A'},'2':{version:'v1',option:'A'}}}};};
+    const build=f.ui.preview(c2); await running; await f.ui.reject(c1); release(); await build; await f.ui.whenPDFIdle();
+    assert(!f.packets.some(p=>p.type==='pdfStatus' && p.message==='PDF 最新'));
+    assert.deepEqual(f.context.workspaceState.get('reviewPDFMeta',{}),{});
+});
+
+test('rejecting another candidate does not cancel a formal source PDF', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c=f.ui.records.get('1').c; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    let started,release; const running=new Promise(r=>started=r), gate=new Promise(r=>release=r);
+    f.pdfHook=async()=>{started(); await gate;};
+    await f.receive({type:'sourcePDF',id:c.id,version:c.version,option:'A'}); await running;
+    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];
+    f.batchHook=async()=>{f.allCards['2'].edit.status='rejected';return {};};
+    await f.handlers.get('localLatex.reviewListReject')(); release(); await f.ui.whenPDFIdle();
+    assert.equal(f.packets.filter(p=>p.type==='pdfStatus').at(-1).message,'正式 PDF 最新；不含未接收候选');
+    assert(f.calls.some(call=>call[0]==='vscode.openWith'));
+});
+
+test('accepting a candidate invalidates an in-flight formal source PDF', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    const c=f.ui.records.get('1').c; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    let started,release; const running=new Promise(r=>started=r), gate=new Promise(r=>release=r);
+    f.pdfHook=async()=>{started(); await gate;};
+    await f.receive({type:'sourcePDF',id:c.id,version:c.version,option:'A'}); await running;
+    await f.ui.accept({...c,option:'A'}); release(); await f.ui.whenPDFIdle();
+    assert(!f.packets.some(p=>p.type==='pdfStatus' && p.message==='正式 PDF 最新；不含未接收候选'));
+    assert(!f.calls.some(call=>call[0]==='vscode.openWith'));
 });
 
 for (const action of ['reject', 'delete']) test(`first PDF snapshot is invalidated by batch ${action} and a later build succeeds`, async () => {
