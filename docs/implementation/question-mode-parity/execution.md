@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AT7-R1：总控首轮复审返修计数1。controller-at7-first-pdf2以宿主消息夹具真实复现首次PDF尚无navigation时拒绝另一项，旧结果错误标“PDF 最新”，exit 1；first-pdf1夹具缺inputs，exit 0不作为通过。修复原inlinePreview入口沿既有pdfIntents及generation/session校验首个构建和异步完成；已关联PDF的既有处理保留。AT7-R1-node1按总控原失败用例实跑exit 0；node2三项exit 0，覆盖拒绝/删除首次旧快照不登记、不标最新，后续新构建正常及已有导航回归；node3受影响非性能完整组146项exit 0。实际argv/cwd/环境/stdout/stderr/退出位于D:/latex-writing-checks/review-pdf-insertion-20261201/AT7-R1-node*。本轮为Node宿主桩，未真实编译，复用原ui2/ui3，不另开宿主；未更改性能覆盖或超时。
+
 AT7执行：总控local/01a235d3-eeed-7be3-8285-aa5046b9d1e8，执行者local/01a2332f-0d6d-7823-8659-241b256c7e84；用户已批准整批，审核返修0。列表支持原生多选、数量、工具栏及右键接收推荐项/拒绝/删除；批量操作固定项目、批次及版本，删除保留源文件、已接收事实、固定块和编号，仍被未选项引用时阻止。已有关联问题按固定块保留；无可保存关联的旧记录明确阻止。拒绝/删除使关联审核PDF标记待更新，并阻止旧构建将状态恢复为最新，不自动编译。
 
 AT7-check1/2/3分别为隔离Python定向检查，真实exit 0；check3三项涵盖批量删除、原文/编号及依赖保护、问题关联保留和待适配回复拒绝。每个业务Python子进程在专属根内证明FakeHost及私有非默认端点。AT7-node1–6保存完整argv/cwd/环境/stdout/stderr/退出：node1参数空格导致运行13项而非预期筛选，均通过；node2单项、node3 142项、node4 143项、node5 PDF旧构建定向、node6受影响非性能组144项均exit 0。明确排除未授权的personal-use性能用例，未改变既有测试配置。所有目录位于D:/latex-writing-checks/review-pdf-insertion-20261201/。

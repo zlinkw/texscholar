@@ -1414,13 +1414,13 @@ function createInlineReview(vscode, context, execute = run) {
         }).catch(() => {}); // The active build above reports failure once, including coalesced waiters.
     }
     async function preview(arg) {
-        const c = contextFor(arg), data = await current(c);
+        const c = contextFor(arg), intent = pdfIntents.get(c.repo), data = await current(c);
         const session = pdfSession(c);
         const document = await resolvePDFDocument(c);
-        if (!document) return;
+        if (!document || pdfIntents.get(c.repo) !== intent) return;
         return schedulePDF(document, isCurrent => {
-            if (pdfSession(c) !== session) return;
-            return generatePDF(c, document, false, undefined, false, () => isCurrent() && pdfSession(c) === session, session);
+            if (pdfSession(c) !== session || pdfIntents.get(c.repo) !== intent) return;
+            return generatePDF(c, document, false, undefined, false, () => isCurrent() && pdfIntents.get(c.repo) === intent && pdfSession(c) === session, session);
         });
     }
     async function generatePDF(c, document, automatic, requestFile, sourceOnly = false, isCurrent = () => true, session = pdfSession(c)) {

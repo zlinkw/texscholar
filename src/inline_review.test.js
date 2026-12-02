@@ -115,10 +115,10 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             if (edit.status === 'accepted') value = value.replace(data.original, data.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
             return '{}';}
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
-            if (pdfHook) await pdfHook(args);
+            const fixtureResult = pdfHook && await pdfHook(args);
             const navigation = path.join(root, 'review.json'), pdf = path.join(root, 'review.pdf');
             fs.writeFileSync(navigation, JSON.stringify({document: file}), 'utf8'); fs.writeFileSync(pdf, 'viewer fixture', 'utf8');
-            return JSON.stringify({pdf, navigation, shown_ids: ['1']});
+            return JSON.stringify({pdf, navigation, shown_ids: ['1'], ...fixtureResult});
         }
         throw new Error('Unexpected backend operation: ' + args.join(' '));
     };
@@ -127,7 +127,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (initialMode) context.globalState.update('reviewMode',initialMode);
     if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
-    return {root, file, original, editor, document, vscode, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, ui,
+    return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, ui,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
@@ -870,6 +870,29 @@ test('batch rejection marks an associated PDF stale and an older build cannot re
     assert.match(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,/PDF 待更新/);
     release(); await old; await f.ui.whenPDFIdle();
     assert(!f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message.includes('PDF 最新'));
+});
+
+for (const action of ['reject', 'delete']) test(`first PDF snapshot is invalidated by batch ${action} and a later build succeeds`, async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c=f.ui.records.get('1').c;
+    await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    let started, release;
+    const running=new Promise(resolve=>{started=resolve;}), gate=new Promise(resolve=>{release=resolve;});
+    f.pdfHook=async()=>{started(); await gate; return {shown_ids:['1','2'],inputs:{items:{'1':{version:'v1',option:'A'},'2':{version:'v1',option:'A'}}}};};
+    const old=f.ui.preview(c); await running;
+    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];
+    f.vscode.window.showWarningMessage=async()=>'删除审核项';
+    f.batchHook=async()=>{if(action==='delete') delete f.allCards['2']; else f.allCards['2'].edit.status='rejected'; return {};};
+    await f.handlers.get(action==='delete' ? 'localLatex.reviewListDelete' : 'localLatex.reviewListReject')();
+    release(); await old; await f.ui.whenPDFIdle();
+    assert(!f.packets.some(packet=>packet.type==='pdfStatus' && packet.message==='PDF 最新'));
+    assert.deepEqual(f.context.workspaceState.get('reviewPDFMeta', {}), {});
+    f.pdfHook=async()=>({shown_ids:['1'],inputs:{items:{'1':{version:'v1',option:'A'}}}});
+    await f.ui.preview(c); await f.ui.whenPDFIdle();
+    assert.equal(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,'PDF 最新');
+    assert.equal(Object.keys(f.context.workspaceState.get('reviewPDFMeta', {})).length,1);
 });
 
 test('failed accepted PDF refresh retains the failure status', async () => {
