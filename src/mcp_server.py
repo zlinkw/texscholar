@@ -56,11 +56,12 @@ FULFILLMENT = schema({'request': STRING, 'request_version': STRING, 'request_tex
     'explanation': STRING, 'status': {'type':'string', 'enum':['attempted','partial','author','evidence']}},
     ['request','request_version','request_text','option','start','end','quote','explanation','status'])
 EVIDENCE_SCOPES = {'type':'array', 'items':schema({'file':STRING, 'start':{'type':'integer'}, 'end':{'type':'integer'}, 'quote':STRING}, ['file','start','end'])}
+MATERIAL_ORDER = {'type':'array', 'items':schema({'kind':{'type':'string','enum':['scopes','evidence_scopes']}, 'index':{'type':'integer','minimum':1}}, ['kind','index'])}
 BACKGROUND_ENTRY = schema({'kind':{'type':'string','enum':['background','method','data','constraints','other']}, 'text':STRING,
     'evidence':{'type':'string','enum':['author','source','unconfirmed']}, 'source':STRING, 'scope':STRING}, ['kind','text','evidence','source'])
 PERSONAL_ENTRY = schema({'category':{'type':'string','enum':['writing','response','review','other']}, 'text':STRING, 'enabled':{'type':'boolean'}}, ['category','text','enabled'])
 READ = {**BASE, **RULES, 'ids': STRINGS, 'files': STRINGS, 'scopes': SCOPES, 'known_feedback': FEEDBACK_RECEIPTS, 'references': REFERENCES, 'evidence_scopes':EVIDENCE_SCOPES,
-        'include_feedback': {'type':'boolean', 'description':'Set false when using read_feedback with explicitly selected note identities.'}}
+        'include_feedback': {'type':'boolean', 'description':'Set false when using read_feedback with explicitly selected note identities.'}, 'material_order':MATERIAL_ORDER}
 FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change_index':{'type':'integer'},
     'kind':{'type':'string','enum':['number','citation','math','term']}, 'change_old':{'type':'array','items':{'type':'array'}},
     'change_new':{'type':'array','items':{'type':'array'}}, 'file':STRING, 'start':{'type':'integer'},
@@ -79,6 +80,7 @@ SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'respo
 TOOLS = [
     ('get_instructions', 'Read requested rule modules; pass known_rules from an earlier receipt to omit unchanged modules. Core is always required. Specific SKILL changes require author approval.', schema(RULES), True),
     ('read_context', 'FIRST: specify ids for revisions, scopes for exact source/cursor/section, or files for full files. No ids means no implicit pending items unless files are specified. Read author requirements and instructions through their dedicated tools. Pass known_feedback only when the full prose and notes are already in context.', schema(READ, ['project']), True),
+    ('list_sections', 'List exact reusable section selectors for one explicitly chosen local TeX file, including duplicate headings and context.', schema({**BASE,'file':STRING}, ['project','file']), True),
     ('read_feedback', 'Read feedback generations grouped by ID/version. Optional ids scope or exact notes identities retain their original option and selection.', schema({**BASE, 'ids': STRINGS, 'notes': FEEDBACK_SELECTION}, ['project', 'state']), True),
     ('list_review_questions', 'List registered reviewer questions and their actual review stages, including questions linked only to fixed blocks.', schema(BASE, ['project','state']), True),
     ('read_review_question', 'Read one exact registered question, linked manuscript and response facts, pending IDs and shared response relationships.', schema({**BASE,'question':QUESTION}, ['project','state','question']), True),
@@ -295,6 +297,20 @@ def question_directory(review):
     return {'session':review.state['session'], 'sha256':digest(review.raw), 'questions':rows}
 
 
+def ordered_materials(args, context, references):
+    if 'material_order' not in args:
+        return {}
+    order = args['material_order']
+    groups = {'scopes':context.get('selections', []), 'evidence_scopes':references.get('evidence_scopes', [])}
+    expected = {(kind, index + 1) for kind, items in groups.items() for index in range(len(items))}
+    if not isinstance(order, list) or any(not isinstance(item, dict) or set(item) != {'kind','index'} or item['kind'] not in groups or type(item['index']) is not int for item in order):
+        raise Conflict('Material order must contain exact scope and evidence indexes')
+    keys = [(item['kind'], item['index']) for item in order]
+    if len(keys) != len(expected) or set(keys) != expected:
+        raise Conflict('Material order must include each selected scope and evidence exactly once')
+    return {'ordered_materials':[{'kind':kind, 'index':index, **groups[kind][index-1]} for kind,index in keys]}
+
+
 def initial_source_context(root, roles, args):
     """Reading a selected new-paper passage never requires initializing review state."""
     if args.get('ids'):
@@ -308,7 +324,7 @@ def initial_source_context(root, roles, args):
     for spec in args.get('scopes', []):
         selected, surrounding = source_scope(read(spec['file']), spec)
         spans.setdefault(spec['file'], []).append(surrounding)
-        selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1]})
+        selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1], 'text':read(spec['file'])[selected[0]:selected[1]]})
     for file in args.get('files', []):
         relative_file(root, file)  # Full-file reads remain limited to LaTeX sources.
         spans[file] = [(0, len(read(file)))]
@@ -355,7 +371,7 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         return texts[file]
     for spec in scopes or []:
         selected, surrounding = source_scope(read(spec['file']), spec)
-        selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1]})
+        selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1], 'text':read(spec['file'])[selected[0]:selected[1]]})
         spans.setdefault(spec['file'], []).append(surrounding)
     targets = selected_ids(review, ids if ids is not None else [] if scopes is not None and files is None else None, files)
     edits = review.state['edits']
@@ -598,6 +614,17 @@ class Server:
         if name == 'submit_options':
             return self.submit(args)
         root, git = self.project(args['project'])
+        if name == 'list_sections':
+            from ai_context import section_catalog
+            from reference_context import source_path
+            path = source_path(root, args.get('file'), {'.tex'})
+            raw = path.read_bytes()
+            sections = section_catalog(body(raw.decode('utf-8-sig')))
+            sections = [{**item, 'selector': {'file': args['file'], **{key: item[key] for key in ('section', 'left', 'right')},
+                                               'include_subsections': True}} for item in sections]
+            if path.read_bytes() != raw:
+                raise Conflict('Section source changed during reading; select it again')
+            return {'file':args['file'], 'sections':sections, 'plugin_version':VERSION}
         if name == 'read_file_roles':
             result = scan_roles(root, self.registrations.parent)
             result['file_sha256'] = {fact['file']:digest(relative_file(root, fact['file']).read_bytes()) for fact in result['structure']}
@@ -700,10 +727,11 @@ class Server:
             elif not owners:
                 context = initial_source_context(root, roles, args)
                 context.update(Review(root, '.codex-review/state.json', git, initialize=True).backup_packet())
+                references = self.references(root, args)
                 return {'initialized': False, 'plugin_version': VERSION, 'files': sources, 'writing_guidance': WRITING_GUIDANCE,
                         **(rule_packet(args) if 'modules' in args or 'known_rules' in args else {}),
                         'context': context,
-                        **self.references(root, args),
+                        **references, **ordered_materials(args, context, references),
                         'state': '.codex-review/state.json', 'sha256': digest(b''),
                         'next': 'Read actual author files. During authorized paper work use begin_review with this absent-state receipt. Do not initialize merely for tool installation.'}
             elif len(owners) != 1:
@@ -722,7 +750,7 @@ class Server:
             rules = args if review.state else {**args, 'modules': [*args.get('modules', []), 'writing']}
             references = self.references(root, args)
             verify_read(review)
-            packet = {'owner': state, 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references,
+            packet = {'owner': state, 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references, **ordered_materials(args, result, references),
                       **(rule_packet(rules) if 'modules' in args or 'known_rules' in args else {})}
             return packet
         if name == 'read_feedback':

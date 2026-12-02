@@ -206,6 +206,26 @@ test('response task instructs the actual accepted manuscript and update path', a
     assert.match(packet,/问题未指定或关联不明时先核对/);assert.match(packet,/"ids":\["a"\]/);
 });
 
+test('task chooses only selected materials and retains unselected items', async () => {
+    const writing=require('./writing'), {chooseTask}=require('./mcp_setup'), handlers=new Map(), folder={uri:{scheme:'file',fsPath:'/paper'}};
+    let editor;
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},RelativePattern:class{},extensions:{onDidChange:()=>({dispose(){}})},
+        workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder:()=>folder,onDidChangeConfiguration:()=>({dispose(){}}),findFiles:async pattern=>typeof pattern==='string'?[]:['main.tex'],createFileSystemWatcher:()=>({dispose(){},onDidCreate:()=>({dispose(){}})}),onDidChangeWorkspaceFolders:()=>({dispose(){}})},
+        window:{get activeTextEditor(){return editor;},onDidChangeWindowState:()=>({dispose(){}}),showInformationMessage:async()=> '确认加入',showErrorMessage:m=>{throw Error(m);}},
+        commands:{registerCommand:(id,fn)=>{handlers.set(id,fn);return {dispose(){}};},getCommands:async()=>[],executeCommand:async()=>{}}};
+    await writing.activate({subscriptions:[],globalState:{get:(_,fallback)=>fallback}},vscode).ready;
+    for(const file of ['one.bib','two.sty','three.cls','four.csv','five.md']) {
+        editor={document:{uri:{scheme:'file',fsPath:'/paper/'+file},getText:()=>file,offsetAt:x=>x},selection:{start:0,end:file.length,isEmpty:false},selections:[{start:0,end:file.length,isEmpty:false}]};
+        await handlers.get('localLatex.addTaskMaterial')();
+    }
+    const picks=['discuss','materials'];vscode.window.showQuickPick=async (items,config)=>{if(config?.canPickMany)return [items[1],items[3]];if(items[0].edit===false)return items[0];const id=picks.shift();return items.find(item=>item.id===id);};
+    const task=await chooseTask({globalState:{get:()=>undefined}},vscode,async()=>({status:'unconfirmed',files:[]}));
+    assert.deepEqual(task.readRequest.evidence_scopes.map(item=>item.file),['two.sty','four.csv']);
+    assert.deepEqual(task.readRequest.material_order,[{kind:'evidence_scopes',index:1},{kind:'evidence_scopes',index:2}]);
+    writing.consumeMaterials(task.materialEntries);assert.deepEqual(writing.projectMaterials('/paper').map(item=>item.value.file),['one.bib','three.cls','five.md']);
+    writing.consumeMaterials(writing.projectMaterials('/paper'));
+});
+
 test('task choices retain exact selection, project identity and distinct instructions', async () => {
     const {chooseTask, taskRequest} = require('./mcp_setup');
     const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};
@@ -411,7 +431,7 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         assert(quick.includes('read_file_roles')); roleStatus = 'confirmed';
         const messages = vscode.window.showInformationMessage;
         steps = ['discuss','later','无需补充，继续','加入当前聊天'];
-        vscode.window.showQuickPick = async options => {const item=steps.shift(); return options.find(option => option.id === item || option.label === item);};
+        vscode.window.showQuickPick = async (options,config) => {if(config?.canPickMany) return options;const item=steps.shift(); return options.find(option => option.id === item || option.label === item);};
         vscode.window.showInformationMessage = async (text, options) => text === '核对本论文文件角色' ? '使用现有角色' : options?.modal ? '确认加入' : messages(text);
         await start();
         const prepared = await fs.readFile(calls.filter(c => c[0] === 'chatgpt.addFileToThread').at(-1)[1].fsPath,'utf8');
@@ -420,7 +440,7 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         assert(!calls.some(c => /send|submit/i.test(c[0])));
         const writing=require('./writing'), oldMaterials=writing.projectMaterials, oldRequest=writing.materialRequest, oldConsume=writing.consumeMaterials;
         const materialItems=[{kind:'evidence',value:{file:'data.csv',start:0,end:8,quote:'Sample42'}},{kind:'scope',value:{file:'paper.tex',quote:'Original paper',left:'',right:' stays unchanged.'}},{kind:'evidence',value:{file:'data.json',start:0,end:3,quote:'123'}}];
-        writing.projectMaterials=()=>materialItems;writing.materialRequest=()=>({project:paper,ids:[],scopes:[materialItems[1].value],evidence_scopes:[materialItems[0].value,materialItems[2].value]});writing.consumeMaterials=()=>{};
+        writing.projectMaterials=()=>materialItems;writing.materialRequest=()=>({project:paper,ids:[],scopes:[materialItems[1].value],evidence_scopes:[materialItems[0].value,materialItems[2].value],material_order:[{kind:'evidence_scopes',index:1},{kind:'scopes',index:1},{kind:'evidence_scopes',index:2}]});writing.consumeMaterials=()=>{};
         try {
             calls.length=0;steps=['discuss','materials','补充本次要求','加入当前聊天'];goal='只分析变化';await start();
             const attached=await fs.readFile(calls.find(c=>c[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');

@@ -31,16 +31,17 @@ function selectedMaterial(editor, folder, selection) {
         const request=selectedScope(editor,folder,selection);
         return {project:request.project,kind:'scope',value:request.scopes[0]};
     }
-    if (!['.csv','.json','.log'].includes(ext)) throw new Error('请选择 LaTeX、TXT、Markdown、CSV、JSON 或日志文件。');
+    if (!['.csv','.json','.log','.bib','.sty','.cls'].includes(ext)) throw new Error('请选择 LaTeX、TXT、Markdown、CSV、JSON、日志、BibTeX、sty 或 cls 文件。');
     if (editor.document.isDirty) throw new Error('请先保存当前证据文件。');
     const text=editor.document.getText(), start=editor.document.offsetAt(selection.start), end=editor.document.offsetAt(selection.end);
     assertCharacterBoundaries(text,start,end);
     const value={file:relative.split(path.sep).join('/'),start:Array.from(text.slice(0,start)).length,end:Array.from(text.slice(0,end)).length,quote:text.slice(start,end)};
     return {project:folder.uri.fsPath,kind:'evidence',value};
 }
-function materialRequest(project) {
-    const entries=materials.filter(item=>item.project===project), scopes=entries.filter(item=>item.kind==='scope').map(item=>item.value), evidence_scopes=entries.filter(item=>item.kind==='evidence').map(item=>item.value);
-    return {project,ids:[],...(scopes.length ? {scopes} : {}),...(evidence_scopes.length ? {evidence_scopes} : {})};
+function materialRequest(project, entries=projectMaterials(project)) {
+    const scopes=[],evidence_scopes=[],material_order=[];
+    for (const item of entries) {const list=item.kind==='evidence'?evidence_scopes:scopes;list.push(item.value);material_order.push({kind:item.kind==='evidence'?'evidence_scopes':'scopes',index:list.length});}
+    return {project,ids:[],...(scopes.length ? {scopes} : {}),...(evidence_scopes.length ? {evidence_scopes} : {}),material_order};
 }
 function projectMaterials(project) {return materials.filter(item=>item.project===project);}
 function consumeMaterials(entries) {for (const entry of entries) {const index=materials.indexOf(entry);if(index>=0) materials.splice(index,1);}}

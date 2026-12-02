@@ -2338,6 +2338,21 @@ class MCP(unittest.TestCase):
         self.assertEqual(empty['items'], [])
         self.assertNotIn('feedback_skill_protocol', empty)
 
+    def test_ordered_materials_and_reusable_duplicate_section_selectors(self):
+        path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8')+'\n\\section{Repeat}\nFirst.\n\\section{Repeat}\nSecond.\n\\subsection{Child}\nChild text.\n',encoding='utf-8')
+        (self.root/'one.csv').write_text('First evidence',encoding='utf-8')
+        (self.root/'two.bib').write_text('@article{key, title={Test}}',encoding='utf-8')
+        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        choices=server.call('list_sections',{**base,'file':'main.tex'})['sections']
+        matches=[item for item in choices if item['section']==r'\section{Repeat}'];self.assertEqual(len(matches),2)
+        scope={**matches[1]['selector'], 'include_subsections':False}
+        request={**base,'ids':[],'scopes':[scope], 'evidence_scopes':[{'file':'one.csv','start':0,'end':5,'quote':'First'},{'file':'two.bib','start':0,'end':8,'quote':'@article'}],
+                 'material_order':[{'kind':'evidence_scopes','index':1},{'kind':'scopes','index':1},{'kind':'evidence_scopes','index':2}]}
+        result=server.call('read_context',request);ordered=result['ordered_materials']
+        self.assertEqual([item['file'] for item in ordered],['one.csv','main.tex','two.bib'])
+        self.assertEqual(ordered[0]['quote'],'First');self.assertIn('Second.',ordered[1]['text']);self.assertNotIn('Child text.',ordered[1]['text'])
+        with self.assertRaises(Conflict):server.call('read_context',{**request,'material_order':request['material_order'][:2]})
+
     def test_question_directory_and_retained_candidate_are_read_only(self):
         question = {'id':'Q1', 'file':'reply.tex', 'quote':'Thank you.'}
         options = [{'label':label, 'after':'Changed '+label+'.', 'reason':label} for label in 'ABC']

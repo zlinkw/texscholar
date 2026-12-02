@@ -96,8 +96,13 @@ async function chooseTask(context, vscode, readRoles) {
     const scope = response ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
     if (!scope && !response) return;
     let readRequest = response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine;
+    const selectMaterials = async () => {
+        const picked = await vscode.window.showQuickPick(materialEntries.map((item,index)=>({label:`${index+1}. ${item.value.file}`,description:item.value.quote,item,picked:true})),
+            {canPickMany:true,title:'选择本次使用的材料',placeHolder:'未选择的材料保留在清单中'});
+        return picked?.length ? materialEntries.filter(item=>picked.some(choice=>choice.item===item)) : undefined;
+    };
     if (scope?.id === 'selection') readRequest = require('./writing').selectedScope(editor, folder);
-    else if (scope?.id === 'materials') {chosenMaterials=materialEntries;readRequest=require('./writing').materialRequest(folder.uri.fsPath);}
+    else if (scope?.id === 'materials') {chosenMaterials=await selectMaterials();if (!chosenMaterials) return;readRequest=require('./writing').materialRequest(folder.uri.fsPath,chosenMaterials);}
     else if (scope?.id === 'section') {
         const files=await vscode.workspace.findFiles(new vscode.RelativePattern(folder,'**/*.tex'),EXCLUDE);
         const picked=await vscode.window.showQuickPick(files.map(uri=>({label:path.relative(folder.uri.fsPath,uri.fsPath).split(path.sep).join('/'),uri})),{title:'选择章节所在文件'});
@@ -117,9 +122,9 @@ async function chooseTask(context, vscode, readRoles) {
             const combine=await vscode.window.showQuickPick([{label:'仅使用所选章节',combine:false},{label:'将章节与本次任务材料清单一起使用',combine:true}],{title:'选择任务材料'});
             if (!combine) return;
             if (combine.combine) {
-                chosenMaterials=materialEntries;
-                const request=require('./writing').materialRequest(folder.uri.fsPath);
-                readRequest={...request,scopes:[...(request.scopes || []),chosenSection]};
+                chosenMaterials=await selectMaterials();if (!chosenMaterials) return;
+                const request=require('./writing').materialRequest(folder.uri.fsPath,chosenMaterials);
+                readRequest={...request,scopes:[...(request.scopes || []),chosenSection],material_order:[...request.material_order,{kind:'scopes',index:(request.scopes || []).length+1}]};
             }
         }
     }
@@ -152,9 +157,7 @@ async function chooseTask(context, vscode, readRoles) {
     const materialOrder=chosenMaterials?.map((item,index)=>`${index+1}. ${item.value.file} · ${item.kind==='evidence'?'只读证据':'正文／意见'} · ${item.value.quote}`).join('\n');
     const sectionDescription=chosenSection && ['文件：'+chosenSection.file,'章节：'+chosenSection.section+'（第 '+chosenSectionLine+' 行）',chosenSection.include_subsections?'包含下级章节':'不含下级章节'].join('\n');
     const goal = [task.goal, response?.goal, extra.trim()].filter(Boolean).join('\n');
-    let scopesIndex=0, evidenceIndex=0;
-    const materialReferences=chosenMaterials?.map(item=>item.kind==='evidence' ? {kind:'evidence_scopes',index:++evidenceIndex} : {kind:'scopes',index:++scopesIndex});
-    if (materialReferences && chosenSection) materialReferences.push({kind:'scopes',index:++scopesIndex});
+    const materialReferences=readRequest?.material_order;
     if (!goal) return;
     const commands = await vscode.commands.getCommands(true);
     let keepCurrentChat = true;

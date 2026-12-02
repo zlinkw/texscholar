@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AW-B3 实施：指定 TeX 文件的章节目录返回可直接用于 read_context 的选择器；按清单选择本次材料，未选项保留；BibTeX、sty、cls 可选范围作为只读证据。材料顺序以结构化索引传入并按原顺序返回原文，既有 scopes／evidence_scopes 调用仍可用。AW-B3-check4 受影响 Node 16 项和 Python 3 项 exit 0；check1–3 的真实失败分别为测试桩选择、测试项目发现及配置桩错误，已修正并保留。
+
+AW-B3-ui1 实看五选二和剩余三条重新选择，截图 ui-acde2f76eace4ee98295698194c848a4.png、ui-96fec3b90c46469bb33a2773e5b2434f.png；实际附件输入 AW-B3-mcp3 的真实 stdio，逐字核 BibTeX、sty、cls 和证据／正文／证据顺序，章节目录中重复标题的第二项选择器原样回传并只读取本级。ui1 host／observer 0，outer 因结束时 Default 前景 HWND 变化 exit 1，原因未知；输入桌面未切换、宿主不在 Default、桌面关闭且无剩余窗口。AW-B3-ui7 实看同一混合顺序的复制预览，点击复制后由测试侧剪贴板替身记录，AW-B3-mcp5 以实际复制请求读取同序原文；host／observer／outer 均 0。ui5 单证据复制及 AW-B3-mcp4 亦 exit 0。两界面均实核自动翻译 false 和三类翻译启动阻断，未使用用户剪贴板。ui2 缺测试依赖未激活、ui3 测试代理触发受限 API、ui4 复制按钮等待过久、ui6 章节菜单选择器写错，真实失败保留；mcp1／2 分别是测试断言误取字段及将上下文误作精确选区，业务子进程均 exit 0，外层 exit 1，修正后 mcp3 通过。证据、截图、命令、实际退出与各业务 Python 自身 FakeHost／AW 专属根／非默认端点证明位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B3-*。
+
+AW-B2 功能批 7a4430d32a6a315cd1dd75ad4a1e4605b128555d 已普通 push、fetch，HEAD 与 origin/master 一致。
+
 AW-B2 实施：MCP 增加按需问题目录、精确单题上下文及保留版本只读读取，使用审核工作台同源的实际阶段和固定块依赖；单题返回待处理编号、关联正文及共享回复关系，旧版本显示真实手改方案，已精简时仅提示不可读和已有 checkpoint。界面生成的回复交接附上该精确单题读取请求。AW-B2-check2 的受影响 Node 157 项、Python 3 项均 exit 0；check3 针对最后一处历史元数据修正 exit 0。
 
 AW-B2-mcp2 真实隔离 stdio initialize／tools/list／tools/call 核同号不同文件、已接收 B 方案和待处理编号、共享回复、仅固定块问题、手改旧版本及精简 checkpoint；使用虚构论文，接受操作只在夹具。AW-B2-ui1 实际界面选择仅固定块关联的 Q5 并点击准备回复，截图 C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-b5f2c685aba347da8f687e8b02d7d682.png 已实看；AW-B2-mcp4 将实际附件中的首次请求和单题请求原样送入隔离 stdio，读回相同问题和阶段。UI host／observer／outer 均 0，自动翻译 false 与三类翻译启动阻断已核，私有桌面关闭无剩余窗口。原始请求、响应、命令、环境、真实退出及各业务 Python 自身 FakeHost／AW 专属根／非默认端点证明保留在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-B2-*。
