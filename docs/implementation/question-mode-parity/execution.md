@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AW-R2 返修 2：引用使用位置的阅读上下文排除完整内嵌审核状态，仅截去状态块与上下文交集，保留邻近正常源文；物理行号、起止及原文件命令切片不变。AW-R2-red1 在真实内嵌状态夹具重现 context 泄露，exit 1；AW-R2-check1 两项受影响回归 exit 0。AW-R2-mcp1 对合法内嵌状态及可辨识虚构会话数据执行真实隔离 stdio 的文献键和标签查询，两者上下文不含状态标记或会话数据，包含邻近正常文字，原文件位置和命令切片均正确，服务及外层 exit 0。业务 Python 自证 FakeHost、专属项目与非默认私有端点；命令、请求、响应、原失败及日志在 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-R2-*。其余 AW-R1 验证复用；不发行、安装或重启。
+
 AW-R1 首轮复审返修 1：问题范围显式标明问题身份，复用原文定位并排除生成的 CODEX-QUESTION 链接，普通选区和作者普通注释仍按原方式读取；不请求批注时不返回履行映射及关联，兼容已知反馈回执。核心协议按旧附件与旧服务区分动作；引用使用返回原文件行号及 Unicode 偏移，识别逗号后的 TeX 行尾注释；文件角色契约明确 owner→previous_owner、files→previous_files。
 
 AW-R1-red1 三项定向用例真实 exit 1，分别重现回执双删、带注释多键漏查及问题引用重复；AW-R1-check1 四项通过、一项因 Windows 夹具换行比较错误真实 exit 1，修正后 check2 五项 exit 0，check3 补核作者普通注释及普通选区 exit 0。AW-R1-regression1 受影响非性能 Node 179 项和 Python 9 项均 exit 0；既有未受影响的五批验证复用，不将历史失败改签。

@@ -181,8 +181,10 @@ def read_usages(root, kind, key, files):
         if BEGIN in text or END in text:
             before, state, after = split_state(text)
             parsed = before + re.sub(r'[^\r\n]', ' ', state) + after
+            state_start, state_end = len(before), len(before) + len(state)
         else:
             parsed = text
+            state_start = state_end = 0
         for token, start, end in commands(parsed):
             if token not in supported[kind]: continue
             at = skip_space(parsed, end)
@@ -203,8 +205,9 @@ def read_usages(root, kind, key, files):
                     clean.append(arg[pos]); pos += 1
             if key not in [part.strip() for part in ''.join(clean).split(',')]: continue
             a, b = paragraph_context(text, start, stop)
+            context = text[a:min(b, state_start)] + text[max(a, state_end):b] if a < state_end and b > state_start else text[a:b]
             result.append({'file':file, 'line':text.count('\n', 0, start)+1, 'start':start, 'end':stop,
-                           'command':text[start:stop], 'context':text[a:b]})
+                           'command':text[start:stop], 'context':context})
     if any(path.read_bytes() != raw for path, raw in originals.values()):
         raise Conflict('Usage source changed during reading; reread the explicit files')
     return {'kind':kind, 'key':key, 'matches':result, 'scope':'Literal supported commands only; no TeX expansion.'}

@@ -2357,13 +2357,16 @@ class MCP(unittest.TestCase):
         self.assertEqual(len(labels['matches']),1);self.assertEqual(labels['matches'][0]['command'],r'\cref{fig:a,fig:b}')
 
     def test_usage_offsets_include_embedded_state_and_commented_multikey(self):
-        source = (self.root/'reply.tex').read_text(encoding='utf-8') + '\n\\cite{one,% comment\n two}\n\\cref{fig:a,% comment\n fig:b}\n'
+        source = (self.root/'reply.tex').read_text(encoding='utf-8') + '\nNormal nearby text.\n\\cite{one,% comment\n two}\n\\cref{fig:a,% comment\n fig:b}\nNormal trailing text.\n'
         (self.root/'usage-state.tex').write_text(source, encoding='utf-8')
         source = (self.root/'usage-state.tex').read_bytes().decode('utf-8')
         for kind,key in [('citation','two'),('label','fig:b')]:
             hit=self.server().call('find_reference_usages',{'project':str(self.root),'kind':kind,'key':key,'files':['usage-state.tex']})['matches'][0]
             self.assertEqual(source[hit['start']:hit['end']],hit['command'])
             self.assertEqual(hit['line'],source.count('\n',0,hit['start'])+1)
+            self.assertNotIn('CODEX-REVIEW-',hit['context'])
+            self.assertIn('Normal nearby text.',hit['context'])
+            self.assertIn('Normal trailing text.',hit['context'])
 
     def test_question_scope_distinguishes_generated_link_from_original_comment(self):
         question={'id':'Q1','file':'reply.tex','quote':'Thank you.'}
