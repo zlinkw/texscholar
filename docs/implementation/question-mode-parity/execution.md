@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AT7总控结案：实际复核远端附注tag v0.9.89对象e0aa87c75e5b766edae901f88e3e6de1c99de98d及target 8770250af4b39b84d93037730fe74e333c91a08b、注释源码/双包SHA；正式Release非draft/prerelease，恰三附件，API digest逐项等于本地重新计算SHA256及SHA256SUMS所列包摘要。实际安装manifest/extensions.json为0.9.89/source=vsix/pinned，原安装argv无force、exit0，唯一构建exit0。复用已核AT7功能与R1回归、真实私有界面证据；必要发行检查通过，无新产品更改或包后测试。全部租约归还，集中记录结案；未重载或重启，活动MCP加载仍未知。下条待核签已经完成，原预期404、DEP0169及UI失败记录保留。
+
+AT7发行安装待总控核签：唯一构建源码8770250af4b39b84d93037730fe74e333c91a08b已普通push/fetch同步；scripts/build.py --output D:/GitRepo/texscholar/dist/v0.9.89唯一构建真实exit 0。附注tag v0.9.89对象e0aa87c75e5b766edae901f88e3e6de1c99de98d指向该提交，注释含SOURCE-COMMIT及双包SHA。正式Release https://github.com/zlinkw/texscholar/releases/tag/v0.9.89 非draft/prerelease，恰三个附件API digest与本地一致：VSIX bfa7d3358386e675a5734a79ac2c6ac1724c9c063f2f77e3f115a3acdea9090e，source.zip ec56e7a419e3f408979da6ebb57c066e0b8873c10137858ef6dd4931b2d5935e，SHA256SUMS.txt bfc6a35d38ca38eb15c0f773bb4720fa5fd8487fe510efb647b8a311c0729ca1。同一VSIX通过code.cmd --install-extension无force实际安装exit 0；CLI、manifest及extensions.json核0.9.89/source=vsix/pinned，Node DEP0169警告保留。完整日志及实际命令在AT7-delivery-*；未包后烟、未重载/重启，活动MCP加载未知。
+
 AT7发行准备：总控复审通过，返修1。0.9.89本地输出目录及本地/远端tag不存在，远端master为c05cbab3c8427f37db9a39443a9d65343e300ec9；正式Release预核404，实际exit 1按预期保留。隔离运行资源/版本/MCP入口闭包、MCP两项和发行工具测试均真实exit 0；业务Python子进程自身确认FakeHost、AT7专属根和非默认private endpoint。实际argv/cwd/环境/日志与退出在D:/latex-writing-checks/review-pdf-insertion-20261201/AT7-delivery-preflight和AT7-delivery-checks。活动宿主/MCP加载状态未核，不重载或重启。
 
 AT7-R1：总控首轮复审返修计数1。controller-at7-first-pdf2以宿主消息夹具真实复现首次PDF尚无navigation时拒绝另一项，旧结果错误标“PDF 最新”，exit 1；first-pdf1夹具缺inputs，exit 0不作为通过。修复原inlinePreview入口沿既有pdfIntents及generation/session校验首个构建和异步完成；已关联PDF的既有处理保留。AT7-R1-node1按总控原失败用例实跑exit 0；node2三项exit 0，覆盖拒绝/删除首次旧快照不登记、不标最新，后续新构建正常及已有导航回归；node3受影响非性能完整组146项exit 0。实际argv/cwd/环境/stdout/stderr/退出位于D:/latex-writing-checks/review-pdf-insertion-20261201/AT7-R1-node*。本轮为Node宿主桩，未真实编译，复用原ui2/ui3，不另开宿主；未更改性能覆盖或超时。
