@@ -213,13 +213,13 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('源文件或选区已变化，请重新选择后再修复。');
         return target.editor;
     }
-    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, writeEpoch=0, renderedOwnerHash, refreshChain = Promise.resolve();
+    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, writeEpoch=0, openRequest=0, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
     const completedDecisions = new Map();let decisionSequence=0;
     const decisionKey=(c,session)=>JSON.stringify([c.repo,c.owner,session,c.id,c.version]);
-    const rememberDecisions=(items,session)=>{for(const item of items) completedDecisions.set(decisionKey(item,session),++decisionSequence);};
+    const rememberDecisions=(items,session)=>{for(const item of items) completedDecisions.set(decisionKey(item,session),++decisionSequence);workbench.decisionsCompleted(items,session);};
     const synchronizedVersions = new Map();
     const synchronizationConflicts = new Map();
     const shownPanels = new Set(), openedPDFs = new Set(), pdfMetadata = new Map();
@@ -425,7 +425,7 @@ function createInlineReview(vscode, context, execute = run) {
             item.contextValue = 'reviewItem'; item.reviewTarget = {...c, session:batch};
             const state = data.edit.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : data.response_readiness ? (data.response_readiness.ready ? '可审核' : data.response_readiness.reason) : notes.length || data.edit.status === 'rework' ? '返修' : '待审';
             item.description = (workbench.isPostponed(c) ? '已暂缓 · ' : '') + (record.displayConflict ? '原文位置待核对' : state) + (notes.length ? ` · ${notes.length} 条批注` : '');
-            item.tooltip = `${c.id} · ${file} · 候选 v${data.edit.generation ?? data.edit.versions.length}`;
+            item.tooltip = `${c.id} · ${file} · 候选 v${data.edit.generation ?? data.edit.versions.length}` + (notes.some(note=>!note.held) ? '\n接收本项时仅暂留的批注保留，其余当前及上一轮批注将精简。' : '');
             item.command = questionMode ? {command:'localLatex.reviewQuestionDirectory',title:'定位问题卡片',arguments:[{...c,session:batch,questionKey:entry.key}]} : {command: 'localLatex.reviewWorkbench', title: '打开论文审核页', arguments: [c]};
             item.parent = files.get(entry.key);
             item.children = notes.map((note, index) => {
@@ -956,13 +956,18 @@ function createInlineReview(vscode, context, execute = run) {
         const option = c.option || (data.explicit_options && data.options.length === 1 ? data.options[0].label : undefined);
         const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
         rememberDecisions([c],session);
-        await invalidateReviewPDF([c], session, true);
-        vscode.window.showInformationMessage(`${c.id} 已接收并保存；Git 备份已在后台排队，未决批注保留。`);
+        vscode.window.showInformationMessage(`${c.id} 已接收并保存；Git 备份已在后台排队，暂留批注保留。`);
         scheduleBackup(c);
-        if (result.cards_error) vscode.window.showErrorMessage('接收已保存，但刷新卡片失败：' + result.cards_error);
-        await refresh(c, false, false, result.cards_packet);
-        if (ticket) await workbench.advanceAfter(ticket, 'accept');
-        if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation, session);
+        try {
+            await invalidateReviewPDF([c], session, true);
+            if (result.cards_error) throw new Error(result.cards_error);
+            await refresh(c, false, false, result.cards_packet);
+            if (ticket) await workbench.advanceAfter(ticket, 'accept');
+            if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation, session);
+        } catch (error) {
+            const message='接收已保存，但刷新或进入下一项失败；请重新读取状态，勿重复接收：' + error.message;
+            vscode.window.showErrorMessage(message);return {refresh_error:message};
+        }
     }
     async function reject(arg) {
         const c = decisionContext(arg), data = await currentFromRecords(c, false);
@@ -971,11 +976,16 @@ function createInlineReview(vscode, context, execute = run) {
         cleanBuffers(c, data.edit.file);
         const result = await backend(c, ['decide', '--reject', c.id, '--version', c.version, '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
         rememberDecisions([c],session);
-        await invalidateReviewPDF([c], session);
-        if (result.cards_error) vscode.window.showErrorMessage('拒绝已保存，但刷新卡片失败：' + result.cards_error);
-        await refresh(c, false, false, result.cards_packet);
-        if (ticket) await workbench.advanceAfter(ticket, 'reject');
-        vscode.window.showInformationMessage(`${c.id} 候选已拒绝，原文保留；不代表科学问题已解决，未提交 Git 或推送。`);
+        try {
+            await invalidateReviewPDF([c], session);
+            if (result.cards_error) throw new Error(result.cards_error);
+            await refresh(c, false, false, result.cards_packet);
+            if (ticket) await workbench.advanceAfter(ticket, 'reject');
+            vscode.window.showInformationMessage(`${c.id} 候选已拒绝，原文保留；不代表科学问题已解决，未提交 Git 或推送。`);
+        } catch (error) {
+            const message='拒绝已保存，但刷新或进入下一项失败；请重新读取状态，勿重复拒绝：' + error.message;
+            vscode.window.showErrorMessage(message);return {refresh_error:message};
+        }
     }
     function scheduleBackup(c, trigger = '接收') {
         if (!c?.repo || !c.owner) return;
@@ -1019,8 +1029,14 @@ function createInlineReview(vscode, context, execute = run) {
             vscode.window.showErrorMessage('接收已保存，但刷新审核页失败；请重新读取状态，勿重复接收：' + error.message);
             return {...result, refresh_error:error.message};
         }
-        const navigation = items.map(i => pdfNavigation(i, session)).find(Boolean);
-        if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation, session);
+        if (config().get('reviewPDF.autoUpdateAfterAccept', true)) {
+            const navigations=new Map();
+            for (const item of items.filter(item=>result.accepted.includes(item.id))) {
+                const navigation=pdfNavigation(item,session);
+                if (navigation && !navigations.has(navigation)) navigations.set(navigation,item);
+            }
+            for (const [navigation,item] of navigations) scheduleAcceptedPDF(item,navigation,session);
+        }
         return result;
     }
     function selectedReviewItems(clicked, supplied) {
@@ -1039,6 +1055,7 @@ function createInlineReview(vscode, context, execute = run) {
         return [...unique.values()];
     }
     async function selectedBatch(action, clicked, supplied) {
+        const request=action==='prepare' ? ++openRequest : undefined;
         const items = selectedReviewItems(clicked, supplied), c = decisionContext(items[0]), session = items[0].session;
         const checkScope = () => {
             if (!session || batch !== session || !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner ||
@@ -1057,6 +1074,8 @@ function createInlineReview(vscode, context, execute = run) {
         }
         checkScope(); workbench.assertBatchSafe();
         if (action === 'prepare') {
+            if (request!==openRequest) return;
+            workbench.setRecords(new Map(orderedRecords().map(r=>[r.c.id,r])));
             await workbench.showSelection(items, session);
             return;
         }
@@ -1253,7 +1272,7 @@ function createInlineReview(vscode, context, execute = run) {
         openQuestionEntry: async (c, id, version) => openRelatedItem({...c,id,version}),
         trace: value => diagnostics?.appendLine(JSON.stringify(value)),
         directory: () => Object.entries(latestReviewState?.edits || {}).map(([id, edit]) => ({id, file: edit.file, kind: edit.kind, status: edit.status,
-            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, freshness:edit.freshness, deps:edit.deps, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length})),
+            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, freshness:edit.freshness, deps:edit.deps, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length, unheld_requests:unresolvedFeedback(edit).filter(row=>!row.note.held).length})),
         pdfStatus: c => {
             const entry = workbenchPDFStatus.get(choiceKey(c));
             return entry && entry.version === c.version && entry.option === selectedOption(c) ? entry.text : 'PDF 尚未核对／待更新';
@@ -1433,12 +1452,14 @@ function createInlineReview(vscode, context, execute = run) {
         if (activeScope && sameFile(root, activeScope.repo)) workbench.backupStatus?.(value);
     }));
     async function openWorkbench(arg) {
+        const request=++openRequest;
         const session=batch, key=arg?.repo && arg.version ? decisionKey(arg,session) : undefined;
         const openedAt=key ? completedDecisions.get(key) || 0 : 0;
-        const superseded=()=>!!key && session===batch && (completedDecisions.get(key)||0)>openedAt;
+        const superseded=()=>request!==openRequest || !!key && session===batch && (completedDecisions.get(key)||0)>openedAt;
         const requested=arg?.repo && vscode.workspace.workspaceFolders?.find(folder=>sameFile(folder.uri.fsPath,arg.repo));
         if (arg?.repo && !requested) throw new Error('论文项目已关闭，请重新选择。');
         if (await enableReview(true,requested) === false) return;
+        if (request!==openRequest) return;
         const shown=workbench.active, current=records.get(shown?.id);
         const c = arg?.repo && arg.version ? arg : (current && sameFile(current.c.repo,shown.repo) && current.c.owner===shown.owner ? current.c : orderedRecords()[0]?.c);
         if (!c) {

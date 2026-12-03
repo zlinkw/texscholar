@@ -39,7 +39,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [];
-    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
+    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -115,7 +115,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         }
         if (args.includes('decide-batch')) return JSON.stringify(await batchHook(args,input));
         if (args.includes('review-batch')) return JSON.stringify(await batchHook(args,input));
-        if (args.includes('decide')) {const action=args.includes('--accept')?'--accept':'--reject', target=allCards[args[args.indexOf(action)+1]] || data;
+        if (args.includes('decide')) {if (decideHook) await decideHook(); const action=args.includes('--accept')?'--accept':'--reject', target=allCards[args[args.indexOf(action)+1]] || data;
             target.edit.status = action === '--accept' ? 'accepted' : 'rejected';
             if (target.edit.status === 'accepted') value = value.replace(target.original, target.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
             return '{}';}
@@ -133,7 +133,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
     return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, ui,
-        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
+        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
@@ -160,6 +160,51 @@ test('review list batch commands use only exact selected review rows', async () 
     f.edit.versions.push('v2'); const start=f.backendCalls.length;
     await f.handlers.get('localLatex.reviewListReject')();
     assert(!f.backendCalls.slice(start).some(c=>c.args.includes('review-batch')));
+});
+
+test('single acceptance reports a saved decision when the subsequent refresh fails', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    f.cardsHook=async()=>{if(f.edit.status==='accepted')throw Error('fixture refresh failed');};
+    await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});
+    assert.equal(f.edit.status,'accepted');assert.match(f.value,/Better sentence/);
+    assert.match(f.packets.findLast(p=>p.type==='unavailable').message,/接收已保存.*勿重复接收.*fixture refresh failed/);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('single acceptance preserves the real precommit error without reporting a saved decision', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    f.decideHook=async()=>{throw Error('fixture write failed');};
+    await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});
+    assert.equal(f.edit.status,'pending');assert.equal(f.value,f.original);
+    assert.match(JSON.stringify(f.packets),/fixture write failed/);assert.doesNotMatch(JSON.stringify(f.packets),/接收已保存/);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated with ${onlySecond?'only the second item':'both documents'}`,async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget),items=rows.map(row=>row.reviewTarget);
+    const nav1=path.join(f.root,'nav-one.json'),nav2=path.join(f.root,'nav-two.json');
+    fs.writeFileSync(nav1,JSON.stringify({document:'one.tex'}));fs.writeFileSync(nav2,JSON.stringify({document:'two.tex'}));
+    const meta={[JSON.stringify([f.root,'.codex-review/state.json','batch','2'])]:nav2};
+    if(!onlySecond)meta[JSON.stringify([f.root,'.codex-review/state.json','batch','1'])]=nav1;
+    await f.context.workspaceState.update('reviewPDFMeta',meta);
+    f.batchHook=async()=>{for(const item of items)f.allCards[item.id].edit.status='accepted';return {accepted:['1','2']};};
+    f.ui.reviewList.selection=rows;await f.handlers.get('localLatex.reviewListAccept')();
+    await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
+    const calls=f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py')));
+    assert.deepEqual(calls.map(call=>[call.args[call.args.indexOf('--document')+1],call.args[call.args.indexOf('--id')+1],call.args[call.args.indexOf('--version')+1]]).sort(),onlySecond?[['two.tex','2','v2']]:[['one.tex','1','v1'],['two.tex','2','v2']]);
+    for(const item of f.context.subscriptions)item.dispose();
 });
 
 test('multi-selection survives page reveal and passes all exact targets in one batch', async () => {
@@ -203,6 +248,20 @@ test('list selection opens the existing batch directory with exact unique items'
     const packet=f.packets.findLast(p=>p.type==='selectedDirectory');
     assert.deepEqual(packet.items.map(i=>i.id),['1','2']);
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch') || call.args.includes('feedback-batch')));
+});
+
+test('list selection supersedes an older unfinished item open', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget),c=rows[0].command.arguments[0];
+    let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);let once=true;
+    f.inspectHook=async()=>{if(once){once=false;started();await gate;}return f.data;};
+    const opening=f.handlers.get('localLatex.reviewWorkbench')(c);await running;
+    f.ui.reviewList.selection=rows;const preparing=f.handlers.get('localLatex.reviewListPrepare')();
+    await preparing;release();await opening;await f.receive({type:'ready',instance:'page'});
+    assert.deepEqual(f.packets.findLast(p=>p.type==='selectedDirectory')?.items.map(item=>item.id),['1','2'],JSON.stringify({notices:f.notices,packets:f.packets}));
+    assert(!f.notices.some(message=>message.includes('所选项已变化')));
+    for(const item of f.context.subscriptions)item.dispose();
 });
 
 test('question view deduplicates one review item selected under two questions', async () => {

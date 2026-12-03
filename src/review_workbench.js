@@ -23,8 +23,11 @@ function filterItems(items, filter) {
         .sort((a, b) => Number(b.id.toLocaleLowerCase() === query) - Number(a.id.toLocaleLowerCase() === query));
 }
 
+function batchEligible(item) {
+    return !item.postponed && !item.conflict && item.source_match !== false && item.readiness?.ready !== false;
+}
 function staleBatchSelections(selection, directory) {
-    return [...selection.values()].filter(selected => !directory.some(item => item.id === selected.id && item.version === selected.version && !item.postponed && item.source_match !== false && item.readiness?.ready !== false && (item.options || ['A','B','C']).includes(selected.option)));
+    return [...selection.values()].filter(selected => !directory.some(item => item.id === selected.id && item.version === selected.version && batchEligible(item) && (item.options || ['A','B','C']).includes(selected.option)));
 }
 
 function nextQuestionItem(rows, eligible, key, directory, filter) {
@@ -146,7 +149,7 @@ dialog{background:var(--vscode-editor-background);color:var(--vscode-editor-fore
 <section id="options"></section><div id="composerDock"></div><p id="fewer"></p>
 <div id="notesDock"></div><section id="notesPanel"><h4 id="notesTitle">返修批注</h4><button data-action="newNote" title="新增返修批注（Alt+N）" class="secondary">新增返修批注</button><button data-action="reject" data-write class="secondary">拒绝本项全部候选</button><div id="noteComposer" hidden><p id="noteMode">新增返修批注</p><div id="noteScopeControls"><label>范围 <select id="scopeChoice"><option value="group">本项全部方案（默认）</option><option value="original">完整原文</option></select></label><button data-action="whole" class="secondary">取消选区／整项批注</button></div><p id="scope">未划词时可以直接填写整项要求。</p><button id="useSelection" data-action="useSelection" class="secondary" hidden>改用新选区</button><label>意见用途 <select id="notePurpose">${purposes}</select></label><textarea id="note" placeholder="填写返修要求"></textarea><button title="保存当前批注（Ctrl/Cmd+Enter）" id="saveNote" data-action="note" data-write>保存返修批注</button><button data-action="noteHandoff" data-write title="先保存，再把这条批注加入 Codex 输入区；不自动发送">保存并加入 Codex</button><button data-action="cancelNote" class="secondary">取消</button></div><div id="notes"></div></section></div><small id="operationStatus" role="status" aria-live="polite"></small><p id="status" role="status" aria-live="polite"></p><button id="retryHandoff" data-action="retryHandoff" data-write hidden>重试本项交接</button></main></div>
 <dialog id="notesDialog"><div class="dialogHeading"><h3>批注管理</h3><button data-action="closeNotes" class="secondary">关闭</button></div><label>范围 <select id="notesScope"><option value="all">全部批注</option><option value="current">当前项</option><option value="selected">所选审核项</option><option value="question">当前问题关联项</option></select></label><label>用途 <select id="notesPurpose"><option value="">全部用途</option>${purposes}</select></label><label>状态 <select id="notesState"><option value="">全部状态</option><option value="open">待处理</option><option value="addressed-pending-review">待作者核对</option><option value="resolved">已处理</option><option value="closed-by-author-acceptance">接收后关闭</option><option value="closed-by-author-rejection">拒绝后关闭</option></select></label><label>暂留 <select id="notesHeld"><option value="">全部</option><option value="held">已暂留</option><option value="active">未暂留</option></select></label><button data-action="selectNotes" class="secondary">全选当前范围</button><button data-action="clearNotes" class="secondary">清除当前范围</button><span id="notesCount"></span><div id="notesRows"></div><button data-action="sendSelectedNotes">所选批注 → Codex</button><button data-action="holdNotes" data-write>暂留</button><button data-action="releaseNotes" data-write>取消暂留</button><button data-action="deleteNotes" data-write>删除所选批注</button><p id="notesStatus" role="status"></p></dialog>
-${assets.script ? `<script nonce="${nonce}" src="${assets.script}"></script>` : ''}<script nonce="${nonce}">${diff}</script><script nonce="${nonce}">${math}</script><script nonce="${nonce}">${filterItems.toString()}\n${staleBatchSelections.toString()}\n${client}</script></body></html>`;
+${assets.script ? `<script nonce="${nonce}" src="${assets.script}"></script>` : ''}<script nonce="${nonce}">${diff}</script><script nonce="${nonce}">${math}</script><script nonce="${nonce}">${filterItems.toString()}\n${batchEligible.toString()}\n${staleBatchSelections.toString()}\n${client}</script></body></html>`;
 }
 
 function phaseHtml(nonce) {
@@ -495,8 +498,10 @@ function createWorkbench(vscode, context, services) {
     }
     async function decideAndAdvance(c, action, option) {
         const ticket = captureAdvance(c);
-        await services[action]({...c, option, workbench: true});
-        return advanceAfter(ticket, action);
+        const result=await services[action]({...c, option, workbench: true});
+        if (result?.refresh_error) return post({type:'unavailable',transaction:true,message:result.refresh_error});
+        try {return await advanceAfter(ticket, action);}
+        catch(error) {return post({type:'unavailable',transaction:true,message:(action==='accept'?'接收':'拒绝')+'已保存，但无法进入下一项；请重新读取状态，勿重复操作：'+error.message});}
     }
     async function handoffSavedNote(c, row, session) {
         try {
@@ -1375,7 +1380,8 @@ function createWorkbench(vscode, context, services) {
                 const items = message.items;
                 const session = services.session(c);
                 if (!session || message.session !== session) throw new Error('审核批次已变化，请重新选择；未接收任何项。');
-                if (!Array.isArray(items) || !items.length || items.some(i => !lastRecords.has(i.id) || lastRecords.get(i.id).c.version !== i.version)) throw new Error('选中项已过期，请重新核对。');
+                if (!Array.isArray(items) || !items.length) throw new Error('请先选择要接收的审核项及方案。');
+                if (items.some(i => !lastRecords.has(i.id) || lastRecords.get(i.id).c.version !== i.version)) throw new Error('选中项已过期，请重新核对。');
                 const deferred=context.workspaceState ? postponed(c) : [];
                 if (items.some(i=>deferred.includes(i.id) || lastRecords.get(i.id).data.source_match===false)) throw new Error('所选项已暂缓或定位冲突；请先恢复或修复，未接收任何项。');
                 const questionKey = message.questionKey || questionPosition;
@@ -1384,8 +1390,9 @@ function createWorkbench(vscode, context, services) {
                 if (message.questionOnly && (!message.questionKey || items.some(item=>!questionIds.has(item.id)))) throw new Error('问题范围已变化，请重新选择；未接收任何项。');
                 const request = showRequest;
                 const accepted = await services.acceptBatch(items.map(i => ({...c, ...i, repo: c.repo, owner: c.owner})), session);
-                if (batchScope === selectionScope(c, session)) batchItems = batchItems.filter(selected => !items.some(item => item.id === selected.id && item.version === selected.version && item.option === selected.option));
-                if (panel === operationPanel) post({type:'batchAccepted', items, session, repo:c.repo, owner:c.owner});
+                const completed=items.filter(item=>accepted.accepted.includes(item.id));
+                if (batchScope === selectionScope(c, session)) batchItems = batchItems.filter(selected => !completed.some(item => item.id === selected.id && item.version === selected.version));
+                if (panel === operationPanel) post({type:'batchAccepted', items:completed, session, repo:c.repo, owner:c.owner});
                 if (accepted?.refresh_error) return post({type:'unavailable', transaction:true, message:'接收已保存，但刷新审核页失败；请重新读取状态，勿重复接收：' + accepted.refresh_error});
                 if (request !== showRequest) return;
                 try {
@@ -1484,6 +1491,13 @@ function createWorkbench(vscode, context, services) {
     return {show, showPhases, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
         projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'phaseClosed':'unavailable',message});closedScope=true;showRequest++;}},
         setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
+        decisionsCompleted(items,session) {
+            if (!items.length) return;
+            const c=items[0];
+            if (batchScope===selectionScope(c,session)) batchItems=batchItems.filter(selected=>!items.some(item=>item.id===selected.id && item.version===selected.version));
+            if (active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)
+                post({type:'batchAccepted',items,session,repo:c.repo,owner:c.owner});
+        },
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
         advanceAfter,
         coordinating(scope, busy) {
@@ -1532,4 +1546,4 @@ function createWorkbench(vscode, context, services) {
         settingsChanged() {if (active) {translationEpoch++; questionVisible.clear(); post({type:'questionTranslationReset'}); autoTranslate();}},
         get active() {return active;}, get navigationEpoch() {return showRequest;}, get mode() {return reviewMode;}, get questionPosition() {return questionPosition;}, whenTranslationIdle: () => Promise.all([translationRun, questionTranslationRun])};
 }
-module.exports = {createWorkbench, html, filterItems, staleBatchSelections};
+module.exports = {createWorkbench, html, filterItems, batchEligible, staleBatchSelections};

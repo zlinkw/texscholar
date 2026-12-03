@@ -1,6 +1,11 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const {createWorkbench, html, filterItems, staleBatchSelections} = require('./review_workbench');
+const {createWorkbench, html, filterItems, batchEligible, staleBatchSelections} = require('./review_workbench');
+
+test('batch eligibility excludes deferred, conflicting and unready items', () => {
+    assert.equal(batchEligible({}),true);
+    for (const item of [{postponed:true},{conflict:true},{source_match:false},{readiness:{ready:false}}]) assert.equal(batchEligible(item),false);
+});
 
 test('question feedback scope combines identity, status, purpose and hold filters', () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
@@ -729,6 +734,22 @@ test('a later explicit navigation wins over an in-flight automatic advance', asy
     assert.equal(view.active.id,'3');assert(records.has('2')&&records.has('3'));
 });
 
+test('a saved single decision reports a later navigation failure without repeating the write', async () => {
+    let receive, view, accepted=0; const messages=[];
+    const make=id=>({c:{repo:'/fixture',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,
+        edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A',changes:[]}]}});
+    const records=new Map(['1','2'].map(id=>[id,make(id)]));
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{
+        cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={read:async c=>structuredClone(records.get(c.id).data),readNext:async()=>{throw Error('fixture navigation failed');},
+        style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+        directory:()=>[...records].map(([id,r])=>({id,version:r.c.version,...r.data.edit})),
+        accept:async c=>{accepted++;records.delete(c.id);view.sync(records,c);}};
+    view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(records);await view.show(records.get('1').c);await receive({type:'ready',instance:'page'});
+    await receive({type:'accept',instance:'page',id:'1',version:'v1',option:'A'});
+    assert.equal(accepted,1);assert(records.has('2'));assert.match(messages.findLast(m=>m.type==='unavailable').message,/接收已保存.*勿重复操作.*fixture navigation failed/);
+});
+
 test('accepting manuscript prioritizes the same question and stops for response preparation', async () => {
     let receive, view; const messages=[], values={}, session='s';
     const workspaceState={get:(k,fallback)=>values[k] ?? fallback,update:async(k,v)=>{values[k]=structuredClone(v);}};
@@ -882,7 +903,7 @@ test('advance respects excluded candidates in subsequent questions', async () =>
             directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),
             questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},phase:i===0?'本轮审核结束':i===1?'正文审核中':'回复审核中',
                 readiness:{ready:i!==1,blockers:i===1?['2']:[]},entries:[{id:['a','2','b'][i]}],snapshot:'[]'})),
-            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {};}};
+            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {accepted:items.map(item=>item.id)};}};
         view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'page'});
         await receive({type:'reviewMode',instance:'page',repo,owner,id:'a',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
         if(mask==='filter'||mask==='no-candidate-filter')await receive({type:'filter',instance:'page',id:'a',version:'v1',filter:{query:'keep',kind:'',notes:false,queue:'active'}});
@@ -907,7 +928,7 @@ test('advance stops at next question needing preparation or a blocked decision',
             questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},phase:i===0?'本轮审核结束':i===1?phase:'回复审核中',readiness:i===1?{ready:phase==='可撰写回复',blockers:phase==='正文待处理'?['2']:[]}:undefined,
                 entries:[{id:['a','2','b'][i],version:'v1',kind:i===1?'manuscript':'response',status:i===1?'accepted':records.has(['a','2','b'][i])?'pending':'accepted'}],snapshot:'[]'})),
             responseAction:async (c,q,s,action)=>{prepared={q,s,action};return 'prepared';},
-            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {};}};
+            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {accepted:items.map(item=>item.id)};}};
         view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'page'});
         await receive({type:'reviewMode',instance:'page',repo:'/fixture',owner:'state',id:'a',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
         if(mode==='single')await receive({type:'accept',instance:'page',id:'a',version:'v1',option:'A'});
@@ -1605,11 +1626,17 @@ test('batch selections survive page reconstruction and remove only accepted iden
     const c={repo:'/batch',owner:'state',id:'1',version:'v1'};
     const data={id:'1',version:'v1',original:'Original',source_match:true,edit:{file:'x',kind:'manuscript',versions:['v1'],requests:[]},options:[{label:'A',after:'Candidate'}]};
     const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
-    const services={session:()=>session,read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',...data.edit}],acceptBatch:async()=>{}};
+    const services={session:()=>session,read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',...data.edit}],acceptBatch:async()=>({accepted:['1']})};
     const view=createWorkbench(vscode,{subscriptions:[]},services); view.setRecords(new Map([['1',{c,data}]])); await view.show(c); await receive({type:'ready',instance:'one'});
     const items=[{id:'1',version:'v1',option:'A'},{id:'2',version:'old',option:'B'}];
     await receive({type:'batchSelection',instance:'one',repo:c.repo,owner:c.owner,session,items});
     await receive({type:'ready',instance:'two'}); assert.deepEqual(messages.findLast(m=>m.type==='content').batchItems,items);
+    await receive({type:'acceptBatch',instance:'two',repo:c.repo,owner:c.owner,id:'1',version:'v1',session,items:[]});
+    assert.match(messages.findLast(m=>m.error).message,/请先选择/);
+    view.decisionsCompleted([{...c,option:'B'}],session);
+    await receive({type:'ready',instance:'external'});assert.deepEqual(messages.findLast(m=>m.type==='content').batchItems,[items[1]]);
+    await receive({type:'batchSelection',instance:'external',repo:c.repo,owner:c.owner,session,items});
+    await receive({type:'ready',instance:'two'});
     await receive({type:'acceptBatch',instance:'two',repo:c.repo,owner:c.owner,id:'1',version:'v1',session,items:[items[0]]});
     await receive({type:'ready',instance:'three'}); assert.deepEqual(messages.findLast(m=>m.type==='content').batchItems,[items[1]]);
     session='next'; await receive({type:'ready',instance:'four'}); assert.deepEqual(messages.findLast(m=>m.type==='content').batchItems,[]);
@@ -1698,7 +1725,7 @@ async function sharedAdvanceFixture(mode){
  const services={session:()=> 'as-session',read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
   directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,source_match:true,...data.edit,...(c.id==='a'?{readiness}:{})})),
   questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'review.txt',quote:'Q'+(i+1)},phase:i===0?(records.has('2')?'正文审核中':'回复审核中'):'正文审核中',readiness:{ready:i===0&&!records.has('2')},blockedResponses:[{id:'a',questions:[{id:'Q1'},{id:'Q2'}],readiness}],entries:[{id:i===0?'2':'3',kind:'manuscript',version:'v1',status:records.has(i===0?'2':'3')?'pending':'accepted'},{id:'a',kind:'response',version:'v1',status:'pending',readiness}],snapshot:'[]'})),
-  accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{items.forEach(c=>records.delete(c.id));view.sync(records,items[0]);return {};}};
+  accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{items.forEach(c=>records.delete(c.id));view.sync(records,items[0]);return {accepted:items.map(item=>item.id)};}};
  view=createWorkbench(vscode,{subscriptions:[],workspaceState:ws},services);view.setRecords(records);await view.show(records.get('2').c);await receive({type:'ready',instance:'page'});
  await receive({type:'reviewMode',instance:'page',repo:'/isolated-as',owner:'state',id:'2',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
  await receive(mode==='single'?{type:'accept',instance:'page',id:'2',version:'v1',option:'A'}:{type:'acceptBatch',instance:'page',id:'2',version:'v1',items:[{id:'2',version:'v1',option:'A'}],session:'as-session',questionKey:keys[0]});

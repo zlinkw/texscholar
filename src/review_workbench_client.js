@@ -273,7 +273,9 @@ function buttons() {
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
     if (data?.response_readiness?.ready === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"]')) b.disabled = true;
     $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
-    $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? '仅接收当前审核项的推荐方案 A' : '当前审核项没有方案 A';
+    const noteWarning='接收本项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
+    for (const button of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"]')) button.title=noteWarning;
+    $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? noteWarning : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
     $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.edit?.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : !unavailable && data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
@@ -383,6 +385,8 @@ function toggleMathMode() {
 }
 function renderDirectory(items) {
     directoryItems = items;
+    const currentItem=items.find(item=>item.id===current?.id);
+    $('acceptRecommended').title='接收当前项的方案 A；仅暂留的批注保留，其余当前及上一轮批注将精简。'+(currentItem?.unheld_requests ? '本项有 '+currentItem.unheld_requests+' 条未暂留批注。' : '');
     const postponed = items.some(item => item.id === current?.id && item.postponed);
     $('postpone').hidden = postponed; $('restorePostponed').hidden = !postponed;
     const pending = items.filter(i => ['pending', 'rework'].includes(i.status));
@@ -412,12 +416,12 @@ function filterDirectory() {
         const saved = batchSelection.get(item.id);
         if (saved && saved.version !== item.version) node.textContent += ' · 已选旧版，需重核';
         check.checked = batchSelection.has(item.id);
-        check.disabled = !check.checked && (item.postponed || item.source_match===false);
+        check.disabled = !check.checked && !batchEligible(item);
         for (const label of (item.options || ['A','B','C'])) {const option = document.createElement('option'); option.value = label; option.textContent = label + (item.manual_options?.includes(label) ? '（已手改）' : ''); choice.appendChild(option);}
         choice.value = batchSelection.get(item.id)?.option || (item.id === current.id ? preview : item.option) || 'A';
         choice.setAttribute('aria-label', item.id + ' 接收方案');
         choice.dataset.directoryItem = item.id;
-        check.addEventListener('change', () => {if (check.checked) batchSelection.set(item.id,{id:item.id,version:item.version,option:choice.value}); else batchSelection.delete(item.id); check.disabled=!check.checked && (item.postponed || item.source_match===false); saveBatchSelection(); selectedCount();});
+        check.addEventListener('change', () => {if (check.checked) batchSelection.set(item.id,{id:item.id,version:item.version,option:choice.value}); else batchSelection.delete(item.id); check.disabled=!check.checked && !batchEligible(item); saveBatchSelection(); selectedCount();});
         choice.addEventListener('change', () => {if (check.checked && batchSelection.get(item.id)?.version === item.version) {batchSelection.set(item.id,{id:item.id,version:item.version,option:choice.value}); saveBatchSelection(); selectedCount();}});
         row.append(check, choice, node); $('directoryResults').appendChild(row);
     }
@@ -450,16 +454,18 @@ function selectedCount() {
         const origins = questionRows.filter(row=>row.entries.some(entry=>entry.id===selected.id)).map(row=>[row.question.id,row.question.file,row.question.quote].join(' · '));
         const row = document.createElement('div');
         const button = document.createElement('button'); button.className = 'secondary'; button.dataset.action = 'switch'; button.dataset.target = selected.id;
-        button.textContent = selected.id + ' · ' + (item?.file || '位置不可用') + ' · ' + (origins.join(' / ') || '未绑定问题') + (invalid ? ' · 已变化、暂缓或冲突，需重核' : ' · 有效'); button.disabled = !item || !!waiting;
+        button.textContent = selected.id + ' · ' + (item?.file || '位置不可用') + ' · ' + (origins.join(' / ') || '未绑定问题') + (invalid ? ' · 已变化、暂缓或冲突，需重核' : ' · 有效') + (item?.unheld_requests ? ' · 接收将精简未暂留批注' : ''); button.disabled = !item || !!waiting;
         const choice = document.createElement('select'); choice.setAttribute('aria-label', selected.id + ' 已选方案');
         for (const label of item?.options || [selected.option]) {const option=document.createElement('option');option.value=label;option.textContent=label;choice.appendChild(option);}
         choice.value=selected.option;choice.disabled=invalid || !!waiting || coordinating;
         choice.addEventListener('change',()=>{batchSelection.set(selected.id,{...selected,option:choice.value});saveBatchSelection();selectedCount();});
-        row.append(button,choice);$('staleSelections').appendChild(row);
+        const remove=document.createElement('button');remove.className='secondary';remove.textContent='移除';remove.setAttribute('aria-label','移除已选 '+selected.id);
+        remove.addEventListener('click',()=>{batchSelection.delete(selected.id);saveBatchSelection();filterDirectory();});
+        row.append(button,choice,remove);$('staleSelections').appendChild(row);
     }
     const accept = document.querySelector('[data-action="acceptBatch"]');
-    accept.disabled = !!stale.length || !!waiting || coordinating || unavailable || conflict;
-    accept.title = stale.length ? '请定位并重新选择所有失效项，或明确取消选择。' : '';
+    accept.disabled = !batchSelection.size || !!stale.length || !!waiting || coordinating || unavailable || conflict;
+    accept.title = !batchSelection.size ? '请先选择要接收的审核项及方案。' : stale.length ? '请定位并重新选择所有失效项，或明确取消选择。' : '接收所选项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     const inQuestion = questionItemIds();
     const scoped = [...batchSelection.values()].filter(item=>inQuestion.has(item.id));
     const shared=scoped.filter(item=>questionRows.filter(row=>row.entries.some(entry=>entry.id===item.id)).length>1).length;
@@ -470,7 +476,7 @@ function selectedCount() {
     allButton.textContent = '接收全部已选 ' + batchSelection.size + ' 项（范围外 ' + (batchSelection.size-scoped.length) + ' 项）';
     currentButton.disabled = !scoped.length || stale.some(item=>inQuestion.has(item.id)) || !!waiting || coordinating || unavailable || conflict || unsaved;
     allButton.disabled = !batchSelection.size || !!stale.length || !!waiting || coordinating || unavailable || conflict || unsaved;
-    currentButton.title=allButton.title=unsaved ? '请先保存或暂存候选、原文及返修草稿。' : '';
+    currentButton.title=allButton.title=unsaved ? '请先保存或暂存候选、原文及返修草稿。' : '接收所选项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     if ($('batchNote').value.trim()) remember();
 }
 function renderStash() {
@@ -662,13 +668,14 @@ function renderQuestionMode() {
             else if (entry.generation > (entry.versions?.length || 0)) {const note=document.createElement('small');note.textContent='部分旧版已精简；只能查看仍保留的版本。';card.appendChild(note);}
             if (entry.card) {
                 const check=document.createElement('input'), select=document.createElement('select'); check.type='checkbox'; check.setAttribute('aria-label','选择 '+entry.id);
-                check.dataset.unavailable=String(!!(entry.conflict || entry.source_match===false || entry.card.postponed));
+                const eligible=batchEligible({...entry,postponed:entry.card.postponed});
+                check.dataset.unavailable=String(!eligible);
                 check.checked=batchSelection.has(entry.id); check.dataset.questionItem=entry.id;
                 for (const o of entry.card.options) {const option=document.createElement('option');option.value=o.label;option.textContent=o.label;select.appendChild(option);}
                 select.value=batchSelection.get(entry.id)?.option || entry.card.options[0]?.label;
                 select.setAttribute('aria-label',entry.id+' 接收方案');
-                check.disabled = !check.checked && (entry.conflict || entry.source_match===false || entry.card.postponed);
-                check.addEventListener('change',()=>{if(check.checked) batchSelection.set(entry.id,{id:entry.id,version:entry.version,option:select.value}); else batchSelection.delete(entry.id); check.disabled=!check.checked && (entry.conflict || entry.source_match===false || entry.card.postponed); saveBatchSelection(); selectedCount();});
+                check.disabled = !check.checked && !eligible;
+                check.addEventListener('change',()=>{if(check.checked) batchSelection.set(entry.id,{id:entry.id,version:entry.version,option:select.value}); else batchSelection.delete(entry.id); check.disabled=!check.checked && !eligible; saveBatchSelection(); selectedCount();});
                 const reference=document.createElement('div'), referenceTitle=document.createElement('strong'), referenceText=document.createElement('pre'), referenceWarning=document.createElement('small');
                 reference.className='questionReference'; referenceTitle.textContent='原文'; referenceText.className='review-text'; reference.append(referenceTitle,referenceText,referenceWarning);
                 const comparison=document.createElement('div'); comparison.className='questionOptions';
@@ -691,7 +698,7 @@ function renderQuestionMode() {
                     const choose=()=>{
                         const live=directoryItems.find(item=>item.id===entry.id), chosen=batchSelection.get(entry.id);
                         if (!live || live.version!==entry.version || chosen && chosen.version!==entry.version) {status('审核项版本已变化，请重新核对所选项。',true);return;}
-                        if (waiting || coordinating || unavailable || conflict || entry.conflict || entry.source_match===false || entry.card.postponed || questionEntryDraft(entry)) {status('当前项暂不可批选，请先处理草稿、暂缓或定位冲突。',true);return;}
+                        if (waiting || coordinating || unavailable || conflict || entry.conflict || entry.source_match===false || entry.card.postponed || entry.readiness?.ready===false || questionEntryDraft(entry)) {status('当前项暂不可批选，请先处理草稿、暂缓、依赖或定位冲突。',true);return;}
                         select.value=option.label;
                         if (!check.checked) {check.checked=true;check.dispatchEvent(new Event('change'));}
                         else select.dispatchEvent(new Event('change'));
@@ -1369,7 +1376,7 @@ document.addEventListener('click', event => {
     if (type === 'appearance') {style(appearance); $('appearanceDialog').showModal(); return;}
     if (type === 'followFont') {style({...appearance, fontFamily:''}); saveAppearance({values:{fontFamily:''}}); return;}
     if (type === 'resetAppearance') {saveAppearance({reset: true}); return;}
-    if (type === 'selectAll') {for (const row of $('directoryResults').children) {const input=row.querySelector('input'); if(input && !input.checked) {input.checked=true; input.dispatchEvent(new Event('change'));}} return;}
+    if (type === 'selectAll') {for (const row of $('directoryResults').children) {const input=row.querySelector('input'); if(input && !input.disabled && !input.checked) {input.checked=true; input.dispatchEvent(new Event('change'));}} return;}
     if (type === 'clearSelection') {batchSelection.clear(); saveBatchSelection(); filterDirectory(); return;}
     if (type === 'acceptBatch') {send(type,{items:[...batchSelection.values()], session:currentSession}); return;}
     if (type === 'batchNote') {send(type,{items:[...batchSelection.values()].map(item => $('batchNoteScope').value === 'chosen' ? item : {id:item.id,version:item.version}),session:currentSession,text:$('batchNote').value,purpose:$('batchPurpose').value,scope:$('batchNoteScope').value}); return;}
@@ -1526,7 +1533,7 @@ window.addEventListener('message', ({data: message}) => {
         if (current?.repo === message.repo && current.owner === message.owner && currentSession === message.session) {
             for (const item of message.items) {
                 const selected = batchSelection.get(item.id);
-                if (selected?.version === item.version && selected.option === item.option) batchSelection.delete(item.id);
+                if (selected?.version === item.version) batchSelection.delete(item.id);
             }
             selectedCount();
         }
