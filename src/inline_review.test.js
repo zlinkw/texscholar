@@ -154,7 +154,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     ui.reviewList.reveal=async(item,options)=>{if(revealHook)await revealHook(item,provider);assert(provider.getParent(item));reveals.push({item,options});return reveal(item,options);};
     return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, acceptedStatus, ui,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
-        rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',id:row.id}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',id:row.id,checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',id:row.id,checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
+        rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
@@ -180,6 +180,21 @@ test('review list batch commands use only exact selected review rows', async () 
     f.edit.versions.push('v2'); const start=f.backendCalls.length;
     await f.handlers.get('localLatex.reviewListReject')(row);
     assert(!f.backendCalls.slice(start).some(c=>c.args.includes('review-batch')));
+});
+
+test('webview context menu rejects a stale rendered version before resolving the latest row', async () => {
+    const f=hostFixture({autoPDF:false});await f.ui.ready;
+    const old=f.rows()[0].children[0], oldKey=require('./review_list_view').rowKey(old);
+    f.edit.versions.push('v2');f.data.version='v2';
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const current=f.rows()[0].children[0], currentKey=require('./review_list_view').rowKey(current);
+    assert.notEqual(oldKey,currentKey);
+    f.batchHook=async()=>{throw Error('decision boundary');};
+    const start=f.backendCalls.length;
+    await f.handlers.get('localLatex.reviewListReject')({rowKey:oldKey});
+    assert(!f.backendCalls.slice(start).some(c=>c.args.includes('review-batch')));
+    await f.handlers.get('localLatex.reviewListReject')({rowKey:currentKey});
+    assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v2'}]);
 });
 
 test('single acceptance reports a saved decision when the subsequent refresh fails', async t => {

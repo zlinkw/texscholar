@@ -1,14 +1,18 @@
 'use strict';
 const crypto=require('node:crypto');
+const rowKey = item => JSON.stringify([item.id, item.reviewTarget && [
+    item.reviewTarget.repo, item.reviewTarget.owner, item.reviewTarget.session,
+    item.reviewTarget.id, item.reviewTarget.version
+]]);
 
 // A webview tree is used here because TreeView selection events do not expose
 // the modifier keys needed to distinguish browsing from toggling a selection.
 function createReviewListView(vscode, context, actions) {
     let view, rows=[], message='', selected, selection=[], anchor, anchorPending=false;
     const flatten = (items, out=[]) => {for (const item of items) {out.push(item);flatten(item.children || [],out);}return out;};
-    const byId = id => flatten(rows).find(item=>item.id===id);
+    const byKey = key => flatten(rows).find(item => rowKey(item) === key);
     function packet() {
-        const encode = item => ({id:item.id,label:item.label,description:item.description,tooltip:item.tooltip,
+        const encode = item => ({id:item.id,key:rowKey(item),label:item.label,description:item.description,tooltip:item.tooltip,
             checked:item.reviewTarget ? actions.isChecked(item.reviewTarget) : undefined,
             expandable:!!item.children?.length, children:(item.children||[]).map(encode)});
         return {type:'rows',rows:rows.map(encode),message,selected};
@@ -23,28 +27,53 @@ function createReviewListView(vscode, context, actions) {
         setRows(value){rows=value;render();},refresh:render,
         dispose(){}
     };
+    function check(item, value) {
+        anchor = rowKey(item);
+        anchorPending = false;
+        actions.check(item.reviewTarget, value);
+    }
+    function selectWithModifiers(item, m) {
+        const key = rowKey(item);
+        if (m.shift && anchor) {
+            const visible = Array.isArray(m.visible) ? m.visible : [];
+            const visibleItems = visible.map(byKey);
+            if (visibleItems.some(row => !row)) return render();
+            const ordered = visibleItems.filter(row => row.reviewTarget);
+            const a = ordered.findIndex(row => rowKey(row) === anchor);
+            const b = ordered.findIndex(row => rowKey(row) === key);
+            if (a >= 0 && b >= 0) {
+                for (const row of ordered.slice(Math.min(a,b), Math.max(a,b)+1)) {
+                    actions.check(row.reviewTarget, true);
+                }
+            }
+        } else {
+            const first = anchorPending && !actions.hasSelection() && anchor !== key && byKey(anchor);
+            if (first?.reviewTarget) actions.check(first.reviewTarget, true);
+            actions.check(item.reviewTarget, !actions.isChecked(item.reviewTarget));
+        }
+        anchor = key;
+        anchorPending = false;
+        selected = item.id;
+        selection = [item];
+        render();
+    }
     const provider={resolveWebviewView(next){
         view=next;view.webview.options={enableScripts:true};
         view.webview.onDidReceiveMessage(async m=>{
-            const item=byId(m.id);
             if (m.type==='ready') return render();
-            if (!item) return;
-            if (m.type==='check' && item.reviewTarget) {if(item.id===anchor)anchorPending=false;actions.check(item.reviewTarget,m.checked);return render();}
+            const item = byKey(m.key);
+            if (!item) return render();
+            if (m.type==='check' && item.reviewTarget) {
+                check(item, m.checked);
+                return render();
+            }
             if (m.type==='activate') {
                 if (item.reviewTarget && (m.ctrl || m.shift)) {
-                    const visible=new Set(Array.isArray(m.visible)?m.visible:[]);
-                    const ordered=flatten(rows).filter(row=>row.reviewTarget && visible.has(row.id));
-                    if (m.shift && anchor) {
-                        const a=ordered.findIndex(row=>row.id===anchor),b=ordered.findIndex(row=>row.id===item.id);
-                        if (a>=0 && b>=0) for (const row of ordered.slice(Math.min(a,b),Math.max(a,b)+1)) actions.check(row.reviewTarget,true);
-                    } else {
-                        const first=anchorPending && anchor!==item.id && byId(anchor);
-                        if(first?.reviewTarget)actions.check(first.reviewTarget,true);
-                        actions.check(item.reviewTarget,!actions.isChecked(item.reviewTarget));
-                    }
-                    anchor=item.id;anchorPending=false;selected=item.id;selection=[item];return render();
+                    return selectWithModifiers(item, m);
                 }
-                selected=item.id;selection=[item];if(item.reviewTarget){anchor=item.id;anchorPending=true;}render();
+                selected=item.id;selection=[item];
+                if(item.reviewTarget){anchor=rowKey(item);anchorPending=!actions.hasSelection();}
+                render();
                 if (item.command) await vscode.commands.executeCommand(item.command.command,...(item.command.arguments||[]));
             }
         });
@@ -52,7 +81,7 @@ function createReviewListView(vscode, context, actions) {
         view.webview.html=html();
     }};
     context.subscriptions.push(vscode.window.registerWebviewViewProvider('texscholar.reviewList',provider),list);
-    return {list,byId};
+    return {list,byKey};
 }
 
 function html() {
@@ -62,16 +91,19 @@ function html() {
     </style></head><body><div id="message"></div><div id="tree" role="tree" aria-label="论文评论" aria-multiselectable="true"></div><script nonce="${nonce}">
     const api=acquireVsCodeApi(),tree=document.getElementById('tree'),expanded=new Set();let known=new Set(),selected,current;
     function draw(m){current=m;document.getElementById('message').textContent=m.message;selected=m.selected;const old=document.activeElement?.dataset?.id,scroll=document.scrollingElement.scrollTop;tree.replaceChildren();const seen=new Set();
-      function add(items,level){for(const item of items){seen.add(item.id);if(!known.has(item.id)&&item.expandable)expanded.add(item.id);const row=document.createElement('div');row.className='row'+(item.id===selected?' selected':'');row.dataset.id=item.id;row.tabIndex=0;row.setAttribute('role','treeitem');row.setAttribute('aria-level',level);if(item.expandable)row.setAttribute('aria-expanded',expanded.has(item.id));if(item.checked!==undefined){row.setAttribute('aria-checked',String(item.checked));row.setAttribute('data-vscode-context',JSON.stringify({webviewSection:'reviewItem',rowId:item.id}));}
+      function add(items,level){for(const item of items){seen.add(item.id);if(!known.has(item.id)&&item.expandable)expanded.add(item.id);const row=document.createElement('div');row.className='row'+(item.id===selected?' selected':'');row.dataset.id=item.id;row.dataset.key=item.key;row.tabIndex=0;row.setAttribute('role','treeitem');row.setAttribute('aria-level',level);if(item.expandable)row.setAttribute('aria-expanded',expanded.has(item.id));if(item.checked!==undefined){row.setAttribute('aria-checked',String(item.checked));row.setAttribute('data-vscode-context',JSON.stringify({webviewSection:'reviewItem',rowKey:item.key}));}
       row.style.paddingLeft=((level-1)*16)+'px';row.title=item.tooltip||'';const twist=document.createElement('span');twist.className='twisty';twist.textContent=item.expandable?(expanded.has(item.id)?'▾':'▸'):'';twist.onclick=e=>{e.stopPropagation();if(item.expandable){expanded.has(item.id)?expanded.delete(item.id):expanded.add(item.id);draw(m);}};row.appendChild(twist);
-      if(item.checked!==undefined){const box=document.createElement('input');box.type='checkbox';box.checked=item.checked;box.tabIndex=-1;box.setAttribute('aria-label','选择 '+item.label);box.onclick=e=>e.stopPropagation();box.onkeydown=e=>e.stopPropagation();box.onchange=()=>api.postMessage({type:'check',id:item.id,checked:box.checked});row.appendChild(box);}
+      if(item.checked!==undefined){const box=document.createElement('input');box.type='checkbox';box.checked=item.checked;box.tabIndex=-1;box.setAttribute('aria-label','选择 '+item.label);box.onclick=e=>e.stopPropagation();box.onkeydown=e=>e.stopPropagation();box.onchange=()=>api.postMessage({type:'check',key:item.key,checked:box.checked});row.appendChild(box);}
       const label=document.createElement('span');label.className='label';label.textContent=item.label;row.appendChild(label);if(item.description){const d=document.createElement('span');d.className='description';d.textContent=item.description;row.appendChild(d);}
-      const activate=e=>api.postMessage({type:'activate',id:item.id,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey,visible:[...tree.querySelectorAll('[role=treeitem]')].map(x=>x.dataset.id)});
+      const activate=e=>{
+        const visible=[...tree.querySelectorAll('[role=treeitem]')].map(x=>x.dataset.key);
+        api.postMessage({type:'activate',key:item.key,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey,visible});
+      };
       row.onclick=activate;
-      row.onkeydown=e=>{const all=[...tree.querySelectorAll('[role=treeitem]')],i=all.indexOf(row);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[Math.max(0,Math.min(all.length-1,i+(e.key==='ArrowDown'?1:-1)))]?.focus();}else if(e.key==='ArrowLeft'){e.preventDefault();if(item.expandable&&expanded.has(item.id)){expanded.delete(item.id);draw(m);}else for(let j=i-1;j>=0;j--)if(Number(all[j].getAttribute('aria-level'))<level){all[j].focus();break;}}else if(e.key==='ArrowRight'&&item.expandable){e.preventDefault();if(!expanded.has(item.id)){expanded.add(item.id);draw(m);}else all[i+1]?.focus();}else if(e.key===' '&&item.checked!==undefined){e.preventDefault();api.postMessage({type:'check',id:item.id,checked:!item.checked});}else if(e.key==='Enter'){e.preventDefault();activate(e);}};
+      row.onkeydown=e=>{const all=[...tree.querySelectorAll('[role=treeitem]')],i=all.indexOf(row);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[Math.max(0,Math.min(all.length-1,i+(e.key==='ArrowDown'?1:-1)))]?.focus();}else if(e.key==='ArrowLeft'){e.preventDefault();if(item.expandable&&expanded.has(item.id)){expanded.delete(item.id);draw(m);}else for(let j=i-1;j>=0;j--)if(Number(all[j].getAttribute('aria-level'))<level){all[j].focus();break;}}else if(e.key==='ArrowRight'&&item.expandable){e.preventDefault();if(!expanded.has(item.id)){expanded.add(item.id);draw(m);}else all[i+1]?.focus();}else if(e.key===' '&&item.checked!==undefined){e.preventDefault();api.postMessage({type:'check',key:item.key,checked:!item.checked});}else if(e.key==='Enter'){e.preventDefault();activate(e);}};
       tree.appendChild(row);if(item.expandable&&expanded.has(item.id))add(item.children,level+1);}}
       add(m.rows,1);known=seen;document.scrollingElement.scrollTop=scroll;if(old)tree.querySelectorAll('[role=treeitem]').forEach(x=>{if(x.dataset.id===old)x.focus({preventScroll:true});});}
     window.addEventListener('message',e=>{const m=e.data;if(m.type==='rows')draw(m);else if(m.type==='collapseAll'&&current){expanded.clear();draw(current);}else if(m.type==='reveal'&&current){for(const id of m.parents)expanded.add(id);draw(current);[...tree.querySelectorAll('[role=treeitem]')].find(x=>x.dataset.id===m.id)?.scrollIntoView({block:'nearest'});}});api.postMessage({type:'ready'});
     </script></body></html>`;
 }
-module.exports={createReviewListView};
+module.exports={createReviewListView,rowKey};

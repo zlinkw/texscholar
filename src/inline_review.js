@@ -433,6 +433,7 @@ function createInlineReview(vscode, context, execute = run) {
     const listProvider={getChildren:item=>item ? item.children || [] : fileRows,getParent:item=>item.parent};
     const controlledList = require('./review_list_view').createReviewListView(vscode,context,{
         isChecked:target=>checkedReviewItems.has(checkedKey(target)),
+        hasSelection:()=>checkedReviewItems.size > 0,
         check(target,checked) {const key=checkedKey(target);if(checked)checkedReviewItems.set(key,{...target});else checkedReviewItems.delete(key);listCount();}
     });
     const reviewList=controlledList.list;
@@ -1114,8 +1115,8 @@ function createInlineReview(vscode, context, execute = run) {
         for (const {c,navigation} of jobs) if (!seen.has(navigation)) {seen.add(navigation);scheduleAcceptedPDF(c,navigation,session);}
     }
     function selectedReviewItems(clicked, supplied) {
-        if (clicked?.rowId) {
-            clicked=controlledList.byId(clicked.rowId);
+        if (clicked?.rowKey || clicked?.rowId) {
+            clicked=controlledList.byKey(clicked.rowKey);
             if (!clicked?.reviewTarget) throw new Error('所选审核项已变化，请重新选择。');
             if (checkedReviewItems.has(checkedKey(clicked.reviewTarget)) && checkedReviewItems.size > 1)
                 return [...checkedReviewItems.values()].map(item=>({...item}));

@@ -1,18 +1,42 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {createReviewListView}=require('./review_list_view');
+const {createReviewListView,rowKey}=require('./review_list_view');
 
-test('explicit modifiers and checkboxes share one selection without including browsed rows',async()=>{
-    let receive;const commands=[],checked=new Set();
+function fixture() {
+    let receive;const checked=new Set(), commands=[];
     const vscode={window:{registerWebviewViewProvider(_id,p){p.resolveWebviewView({webview:{onDidReceiveMessage:f=>{receive=f;},postMessage(){},options:{}},onDidDispose(){}});return {dispose(){}};}},commands:{async executeCommand(...args){commands.push(args);}}};
-    const context={subscriptions:[]},actions={isChecked:t=>checked.has(t.id),check(t,value){value?checked.add(t.id):checked.delete(t.id);}};
-    const {list}=createReviewListView(vscode,context,actions);
-    const rows=['1','2','3','4'].map(id=>({id,label:id,reviewTarget:{id},command:{command:'open',arguments:[id]},children:[]}));
-    list.setRows(rows);
-    await receive({type:'activate',id:'1'});await receive({type:'activate',id:'3',ctrl:true});assert.deepEqual([...checked],['1','3']);
-    await receive({type:'activate',id:'3',ctrl:true});assert.deepEqual([...checked],['1']);
-    await receive({type:'check',id:'2',checked:true});await receive({type:'activate',id:'4'});assert.deepEqual([...checked],['1','2']);
-    await receive({type:'check',id:'2',checked:false});await receive({type:'activate',id:'2',shift:true,visible:['1','2','3','4']});assert.deepEqual([...checked].sort(),['1','2','3','4']);
-    checked.clear();await receive({type:'activate',id:'1'});await receive({type:'activate',id:'4',shift:true,visible:['1','4']});assert.deepEqual([...checked],['1','4']);
-    assert.deepEqual(commands,[['open','1'],['open','4'],['open','1']]);
+    const actions={isChecked:t=>checked.has(t.id),hasSelection:()=>checked.size>0,check(t,value){value?checked.add(t.id):checked.delete(t.id);}};
+    const {list,byKey}=createReviewListView(vscode,{subscriptions:[]},actions);
+    const row=(id,version='v1',alias=id)=>({id:alias,label:id,reviewTarget:{repo:'p',owner:'o',session:'s',id,version},command:{command:'open',arguments:[id]},children:[]});
+    const rows=['1','2','3','4'].map(id=>row(id));list.setRows(rows);
+    const send=(type,item,extra={})=>receive({type,key:rowKey(item),...extra});
+    return {list,byKey,checked,commands,row,rows,send};
+}
+
+test('browsing does not enter an existing checkbox selection or a later Ctrl selection',async()=>{
+    const f=fixture(),[a,b,c]=f.rows;
+    await f.send('check',a,{checked:true});await f.send('activate',c);await f.send('activate',b,{ctrl:true});
+    assert.deepEqual([...f.checked].sort(),['1','2']);
+    await f.send('activate',b,{ctrl:true});assert.deepEqual([...f.checked],['1']);
+    f.checked.clear();await f.send('activate',c);await f.send('check',a,{checked:true});await f.send('activate',b,{ctrl:true});
+    assert.deepEqual([...f.checked].sort(),['1','2']);
+});
+
+test('first browse plus Ctrl, aliases, and visible Shift selection retain explicit targets',async()=>{
+    const f=fixture(),[a,b,c,d]=f.rows,alias=f.row('1','v1','alias-1');f.list.setRows([...f.rows,alias]);
+    await f.send('activate',a);await f.send('activate',c,{ctrl:true});assert.deepEqual([...f.checked].sort(),['1','3']);
+    await f.send('activate',c,{ctrl:true});assert.deepEqual([...f.checked],['1']);
+    await f.send('activate',alias,{ctrl:true});assert.equal(f.checked.size,0);
+    await f.send('activate',a);await f.send('activate',d,{shift:true,visible:[a,d].map(rowKey)});assert.deepEqual([...f.checked],['1','4']);
+});
+
+test('old rendered identities cannot act on a newer candidate, including visible Shift rows',async()=>{
+    const f=fixture(),[a,b,c]=f.rows,old=rowKey(b), newer=f.row('2','v2');
+    f.list.setRows([a,newer,c]);
+    await f.send('check',b,{checked:true});await f.send('activate',b,{ctrl:true});await f.send('activate',b);
+    assert.equal(f.checked.size,0);assert.equal(f.commands.length,0);assert.equal(f.byKey(old),undefined);assert.equal(f.byKey(rowKey(newer)),newer);
+    await f.send('activate',a);await f.send('activate',c,{shift:true,visible:[a,b,c].map(rowKey)});assert.equal(f.checked.size,0);
+    await f.send('activate',c,{shift:true,visible:[a,newer,c].map(rowKey)});assert.deepEqual([...f.checked],['1','2','3']);
+    f.list.setRows([a,{...newer},c]);assert(f.byKey(rowKey(newer)));
+    await f.send('check',newer,{checked:false});await f.send('check',newer,{checked:true});assert(f.checked.has('2'));
 });
