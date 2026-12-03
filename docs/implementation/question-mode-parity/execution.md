@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+0.9.95 发行预核：目标目录、本地及远端标签均不存在，远端 master 同功能冻结源码 ca186d05dbf760ca626922349124a16fd2dca0c5；Release 查询 HTTP 404、exit 1。AZ-delivery-checks 的版本及运行资源闭包、隔离真实 stdio 和七项发行工具检查均 exit 0。沿用已通过的功能和界面验收，按授权准备一次构建与同包安装，不重载活动宿主。
+
+AZ 最终界面复核：AZ-final-ui1 独立 Stable 真实界面两次保存并释放独立进程写锁后，无进一步操作，真实 sync-saved changed=true；审核列表自行从“原文位置待核对”恢复为“待审”，显示最新正文与候选装饰。三张截图逐张实看，host、observer、holder 均 exit 0，Default 前景未变且私有桌面关闭。功能冻结源码 ca186d05dbf760ca626922349124a16fd2dca0c5，按授权准备 0.9.95 发行。
+
 AZ-R1 返修 1：写锁 acquire 仅将 Windows EACCES、POSIX EACCES/EAGAIN 识别为争用，EBADF/EIO 等原样上报；手工写入仍立即返回。锁等待期间按已处理的源文件版本避免重复使正式 PDF 失效，真实新保存仍使旧 PDF 失效。AZ-R1-check1 的 15 项 Node 和 3 项 Python 定向回归 exit 0；check2 针对 EBADF/EIO 和真实竞争分类补测 exit 0。首次单独 Python 命令因未设置源码 PYTHONPATH 而导入失败 exit 1，随后在 check1 修正；实际 Windows 争锁及非争锁路径均保留。
 
 AZ-R1-ui1 在独立 Stable 私有桌面真实编辑并连续保存固定块内不重叠内容，真实跨进程锁使首次 sync-saved exit 2，解锁后无操作即重试 exit 0，changed=true、无冲突，原文及两个方案均保留第二次保存，审核项仍待审且仅增加一个 generation。holder、host、observer exit 0，Default 前景不变、私有桌面关闭；三截图逐张实看。AZ-R1-mcp2 真实隔离 stdio 读取新版本和审核项 exit 0，验证 source_match、待审状态及方案，读前后文件未变化。AZ-R1-mcp1 曾误以为压缩后的版本列表同时保留旧版本，实际旧版本按既有策略精简，准备阶段断言 exit 1，保留记录。翻译关闭并拦截，Python 使用 FakeHost 和私有端点。原 AZ-ui3 边界冲突用例仍保留。证据位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AZ-R1-*。

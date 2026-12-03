@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+0.9.94 的审核自动同步争锁问题及一轮返修已通过复审，按授权发行 0.9.95。[修复记录](question-mode-parity/execution.md)
+
 0.9.93 审核页打开错误已修复并通过最终复审，正在按授权发行 0.9.94。[修复记录](question-mode-parity/execution.md)
 
 0.9.92 的 22 项功能修复及一轮返修已通过最终复审，正在按授权发行 0.9.93。[AX 修复计划](question-mode-parity/plan.md#ax阶段现有功能22项修复)
