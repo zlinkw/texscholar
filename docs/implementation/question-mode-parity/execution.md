@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AX-B3：文件角色扫描先识别真实注释和逐字区，不再让注释中的示例环境遮住活动 input；普通文本仅提及审核标记时可读取所选证据，真正状态块仍受保护。显式宏定义支持单记号替换体，忽略活动 endinput 后内容，标签键按行尾注释的 TeX 字面结果匹配。AX-B3-check1 的 11 项相关 Python 回归 exit 0；AX-B3-mcp1 真实隔离 stdio 核文件角色、单记号宏、endinput、注释标签和证据范围，exit 0。AX-B3-ui1 在独立 Insiders 实际选中普通 CSV 中的 42 并预览证据清单，附件原样交 AX-B3-mcp2 读回 42，host／observer／MCP exit 0，Default 前景不变、私有桌面关闭。业务子进程证明专属项目、FakeHost 及非默认端点，翻译关闭并拦截；证据见 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B3-*。
+
+AX-B2 已普通提交、推送、fetch，源码提交 `40210f208ea525bd12e99f7b6883c8bf44dbb119`，与 origin/master 一致。
+
 AX-B2：章节扫描支持局部分组，跳过已支持的宏定义体和 let 别名以及 comment 环境；最终章节止于活动文档结束。章节目录按带旧状态的物理源计算行号，选择器仍使用排除状态的原有读取基准。标签及宏定义命中偏移按物理源返回，正文上下文不暴露审核状态；引用使用排除 comment 环境。AX-B2-check4 八项受影响 Python 回归 exit 0；check1 因过早排除 document 结束后的现有目录用法而失败，恢复兼容后通过。AX-B2-ui1 在独立 Insiders 中实际选择带内嵌状态的第 13 行分组章节并确认，host／observer exit 0，Default 前景不变、私有桌面关闭；附件原样输入 AX-B2-mcp9 的真实隔离 stdio，读回所选章节。AX-B2-mcp8 覆盖目录、最终章节范围、物理标签切片和 comment 引用排除，exit 0。mcp1 使用无效内嵌状态失败，mcp2 测试驱动缺导入失败，mcp3 的测试基准未考虑 Windows 换行导致断言失败，均保留，修正夹具后通过。翻译关闭并拦截，业务 Python 使用 FakeHost、专属根及非默认端点，日志与截图在 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B2-*。
 
 AX-B1 已普通提交、推送、fetch，源码提交 `3417e97a01c8e6180eb329ddf42e63b5861ebf39`，与 origin/master 一致。

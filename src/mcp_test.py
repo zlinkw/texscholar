@@ -2377,6 +2377,24 @@ class MCP(unittest.TestCase):
         self.assertFalse(read_usages(self.root,'citation','ignored',['main.tex'])['matches'])
         self.assertEqual(len(read_usages(self.root,'citation','visible',['main.tex'])['matches']),1)
 
+    def test_literal_evidence_and_reference_source_boundaries(self):
+        from reference_context import read_evidence_scopes, read_references
+        text = 'Ordinary mention: % CODEX-REVIEW-STATE-BEGIN is explanatory.\nSelected evidence.\n'
+        (self.root/'evidence.txt').write_text(text, encoding='utf-8', newline='')
+        start=text.index('Selected evidence.')
+        evidence=read_evidence_scopes(self.root,[{'file':'evidence.txt','start':start,'end':start+len('Selected evidence.')}])
+        self.assertEqual(evidence[0]['quote'],'Selected evidence.')
+        definitions='\\newcommand{\\First}\\LaTeX\n\\label{fig:% note\nkey}\n\\endinput\n\\newcommand{\\Example}{ignored}\n'
+        (self.root/'definitions.sty').write_text(definitions, encoding='utf-8', newline='')
+        requests=[{'kind':'macro','key':r'\First','files':['definitions.sty']},
+                  {'kind':'macro','key':r'\Example','files':['definitions.sty']},
+                  {'kind':'label','key':'fig:key','files':['definitions.sty']}]
+        rows=read_references(self.root,requests)
+        self.assertEqual([r['status'] for r in rows],['found','missing','found'])
+        self.assertEqual(rows[0]['matches'][0]['text'],r'\newcommand{\First}\LaTeX')
+        hit=rows[2]['matches'][0]
+        self.assertEqual(definitions[hit['match_start']:hit['match_end']],'\\label{fig:% note\nkey}')
+
     def test_explicit_reference_usages_skip_comments_and_verbatim(self):
         source='\\citep[see]{one, two}\n% \\cite{two}\n\\begin{verbatim}\n\\cite{two}\n\\end{verbatim}\n\\cref{fig:a,fig:b}\n'
         (self.root/'uses.tex').write_text(source,encoding='utf-8')

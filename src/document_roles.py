@@ -80,10 +80,25 @@ def replace_block(text, block):
 
 def plain_tex(text):
     # Skip comments and literal verbatim regions before recognizing TeX commands.
-    text = re.sub(r'\\begin\{(verbatim\*?|lstlisting|minted)\}[\s\S]*?\\end\{\1\}', '', text)
-    text = re.sub(r'\\verb\*?([^\w\s])[^\n]*?\1', '', text)
-    return '\n'.join(
-        re.split(r'(?<!\\)(?:\\\\)*%', line, maxsplit=1)[0] for line in text.splitlines())
+    from review_pdf import _command
+    output, at = [], 0
+    while at < len(text):
+        if text[at] == '%':
+            end = text.find('\n', at)
+            at = len(text) if end < 0 else end
+        elif text[at] == '\\':
+            literal = re.match(r'\\begin\{(verbatim\*?|lstlisting|minted)\}', text[at:])
+            if literal:
+                closing = r'\end{' + literal[1] + '}'
+                end = text.find(closing, at + literal.end())
+                at = len(text) if end < 0 else end + len(closing)
+            else:
+                token, end = _command(text, at)
+                if token not in (r'\verb', r'\verb*'): output.append(text[at:end])
+                at = end
+        else:
+            output.append(text[at]); at += 1
+    return ''.join(output)
 
 
 def literal_includes(text):

@@ -10,6 +10,12 @@ from chktex_filter import ledger_lines
 
 
 class FileRoles(unittest.TestCase):
+    def test_commented_verbatim_opening_does_not_hide_real_include(self):
+        from document_roles import literal_includes
+        text = '% Example: \\begin{verbatim}\n\\input{real}\n% \\end{verbatim}\n'
+        self.assertEqual(literal_includes(text), ['real'])
+        self.assertEqual(literal_includes('\\begin{verbatim}\n\\input{ignored}\n\\end{verbatim}\n\\input{real}\n'), ['real'])
+
     def test_quoted_literal_include_paths_are_part_of_role_structure(self):
         self.write('任意名称.tex', '\\documentclass{article}\n\\includeonly{ignored}\n\\begin{document}\n\\includegraphics{graphic}\n\\input{"章节/method name.tex"}\n% \\input{"ignored path.tex"}\n\\end{document}\n')
         self.write('ignored.tex', 'Not included.\n'); self.write('graphic.tex', 'Not included.\n')

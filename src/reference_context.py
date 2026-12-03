@@ -38,11 +38,15 @@ def evidence_source(root, name):
 def evidence_range(text, start, end):
     if not 0 <= start < end <= len(text):
         return False
-    if BEGIN in text or END in text:
+    if has_state_marker(text):
         before, state, _ = split_state(text)
         if start < len(before) + len(state) and end > len(before):
             return False
     return True
+
+
+def has_state_marker(text):
+    return bool(re.search(r'(?m)^(?:' + re.escape(BEGIN) + '|' + re.escape(END) + r')\r?$', text))
 
 
 def read_evidence_scopes(root, requests):
@@ -83,6 +87,8 @@ def commands(text):
                 at = _environment_end(text, at)
                 continue
             token, end = _command(text, at)
+            if token == r'\endinput':
+                break
             if token not in (r'\verb', r'\verb*'):
                 yield token.rstrip('*'), at, end
             at = end
@@ -95,7 +101,8 @@ def tex_hits(text, kind, key):
         at = skip_space(text, end)
         if kind == 'label' and token == r'\label' and at < len(text) and text[at] == '{':
             stop = group_end(text, at)
-            if text[at + 1:stop - 1] == key:
+            argument = re.sub(r'(?<!\\)%[^\r\n]*(?:\r?\n|$)', '', text[at + 1:stop - 1])
+            if argument == key:
                 a, b = paragraph_context(text, start, stop)
                 yield a, b, start, stop
         elif kind == 'macro' and token in {r'\newcommand', r'\renewcommand', r'\providecommand', r'\DeclareRobustCommand',
@@ -114,7 +121,10 @@ def tex_hits(text, kind, key):
                     at = skip_space(text, group_end(text, at, '[', ']'))
                 if token.endswith('DocumentCommand'):
                     at = skip_space(text, group_end(text, at))
-            stop = group_end(text, at)
+            if at < len(text) and text[at] == '{': stop = group_end(text, at)
+            elif at < len(text) and text[at] == '\\': _, stop = _command(text, at)
+            elif at < len(text): stop = at + 1
+            else: raise Conflict('Missing macro replacement in reference source')
             yield start, stop, start, stop
 
 
@@ -165,7 +175,7 @@ def read_references(root, requests):
                 raise FieldConflict(f'references[{index}].files', 'Labels and macros require TeX source files')
             state_start = state_end = 0
             parsed = text
-            if kind != 'citation' and (BEGIN in text or END in text):
+            if kind != 'citation' and has_state_marker(text):
                 before, state, after = split_state(text)
                 state_start, state_end = len(before), len(before) + len(state)
                 parsed = before + re.sub(r'[^\r\n]', ' ', state) + after
@@ -192,7 +202,7 @@ def read_usages(root, kind, key, files):
         path = source_path(root, file, {'.tex'})
         raw = path.read_bytes(); originals[file] = (path, raw)
         text = raw.decode('utf-8-sig')
-        if BEGIN in text or END in text:
+        if has_state_marker(text):
             before, state, after = split_state(text)
             parsed = before + re.sub(r'[^\r\n]', ' ', state) + after
             state_start, state_end = len(before), len(before) + len(state)
