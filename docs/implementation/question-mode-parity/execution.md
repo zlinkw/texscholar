@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AX 五批及 R1 最终复审通过。Stable 更新进程自然退出后，独立副本核签有效、版本 1.149.0、commit fd90a6deb021003d28f232fd2199a70348aa3d28。AX-stable-ui1–5 在私有桌面分别核问题交接、资料草稿、章节、证据选区和文献快照；host/observer 均 exit 0，Default 前景不变且桌面关闭。ui1、ui3、ui4 的实际附件原样送隔离 stdio，分别读回 Q7、Grouped 和 CSV 42；ui2 的原资料经实际 stdio 回读内容与 revision 未变。四次 MCP exit 0、FakeHost 与非默认端点证明保留；ui5 实际编译四次 exit 0 并核过期 Bib、缺失依赖及有效零条。截图和日志位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-stable-*。最初误查默认安装路径不存在，实际 Stable 位于 C:/Software/apps/Microsoft VS Code。
+
+AX 发行预核：0.9.93 输出目录、本地及远端标签均不存在，远端 master 同功能冻结源码 30eade00444c120c22123622d72bf3336283f6a5；Release 查询 HTTP 404、exit 1。AX-delivery-checks 的版本与运行资源闭包、实际隔离 stdio 目录及七项发行工具定向检查均 exit 0；检查使用 FakeHost 和私有端点，不运行会删除夹具的下载测试。按授权准备版本源码和一次构建；不改签 AX-B1-check1 虚构缓存误删及历史失败，不重载或重启。
+
 AX-R1 返修 1：已支持宏定义与明确 let 别名内的字面结束命令不再执行终止语义；真实 endinput 及文档结束仍生效，保留宏和引用查询。AX-R1-red1 真实隔离 stdio 修前分别返回缺失的 wanted 和提前结束的章节选区，外层 exit 1、服务 exit 0。AX-R1-mcp1 修后真实 stdio 找到 wanted，章节选区包含定义后文字且止于真正文档结束，exit 0；AX-R1-check1 六项定向回归 exit 0，覆盖 let、单记号替换体、真实终止及既有调用。请求、响应、FakeHost 和专属端点证明保留在 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-R1-*。Stable 更新自然完成后仍需独立宿主复核。
 
 AX-B5 已普通提交、推送、fetch，源码提交 `787e91aa9fff6d18c948e2aff3aab245919dac0d`，与 origin/master 一致。
