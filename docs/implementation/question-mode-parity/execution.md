@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AX-R1 返修 1：已支持宏定义与明确 let 别名内的字面结束命令不再执行终止语义；真实 endinput 及文档结束仍生效，保留宏和引用查询。AX-R1-red1 真实隔离 stdio 修前分别返回缺失的 wanted 和提前结束的章节选区，外层 exit 1、服务 exit 0。AX-R1-mcp1 修后真实 stdio 找到 wanted，章节选区包含定义后文字且止于真正文档结束，exit 0；AX-R1-check1 六项定向回归 exit 0，覆盖 let、单记号替换体、真实终止及既有调用。请求、响应、FakeHost 和专属端点证明保留在 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-R1-*。Stable 更新自然完成后仍需独立宿主复核。
+
+AX-B5 已普通提交、推送、fetch，源码提交 `787e91aa9fff6d18c948e2aff3aab245919dac0d`，与 origin/master 一致。
+
 AX-B5：关闭未保存的个人要求或论文背景编辑器时，保留含类别、启用状态、来源和范围等字段的可编辑草稿，不自动写回资料；尚无 MCP 版本报告时提示等待首次请求，不提供重启动作，真实版本不匹配仍按连接方向提示。AX-B5-check1 两项资料编辑器测试 exit 0；check2 的版本测试因断言误把“不要求重启”当作重启建议而 exit 1，修正断言后 check3 真实 MCP 进程测试 exit 0。
 
 AX-B5-ui2 与 ui5 在独立 Insiders 私有桌面真实修改新建及已有个人要求和论文背景并关闭，草稿显示修改后的结构字段；ui5 原始已保存条目经 AX-B5-mcp2 真实隔离 stdio 读回，内容与 revision 均未变。ui2 的新建草稿经 AX-B5-mcp1 读回确认未自动保存。AX-B5-ui4 在真实界面检查首次请求前状态，随后向独立实际 MCP 进程发送 initialize、tools/list 和 read_personal_prompts，再检查到匹配版本；host、observer、MCP 均 exit 0。界面宿主与观察器均 exit 0，Default 前景不变，私有桌面关闭；翻译关闭并阻断，业务 Python 证明 FakeHost、专属项目和非默认端点。ui1 因关闭按钮选择器错误失败；ui3 因测试观察器重复发送请求失败；真实日志保留。全部证据位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B5-*。

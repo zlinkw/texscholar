@@ -2,7 +2,7 @@
 from pathlib import PurePosixPath
 import re
 from source_review import BEGIN, END, Conflict, FieldConflict, body, digest, split_state
-from ai_context import paragraph_context
+from ai_context import definition_end, paragraph_context
 from review_pdf import _command, _environment_end, group_end, skip_space
 
 
@@ -72,7 +72,7 @@ def read_evidence_scopes(root, requests):
 
 
 def commands(text):
-    at = 0
+    at, definition_stop = 0, 0
     while at < len(text):
         if text[at] == '%':
             end = text.find('\n', at)
@@ -87,9 +87,14 @@ def commands(text):
                 at = _environment_end(text, at)
                 continue
             token, end = _command(text, at)
-            if token == r'\endinput':
+            if at >= definition_stop:
+                stop = definition_end(text, token[1:].rstrip('*'), end)
+                definition_stop = stop if stop > end else 0
+            if token == r'\endinput' and at >= definition_stop:
                 break
-            if token not in (r'\verb', r'\verb*'):
+            in_definition = at < definition_stop
+            terminal = token == r'\endinput' or token == r'\end' and re.match(r'\s*\{document\}', text[end:])
+            if token not in (r'\verb', r'\verb*') and not (in_definition and terminal):
                 yield token.rstrip('*'), at, end
             at = end
         else:

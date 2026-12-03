@@ -17,6 +17,29 @@ def paragraph_context(text, start, end):
     return left[-2] if len(left) > 1 else 0, right[1] if len(right) > 1 else len(text)
 
 
+def definition_end(text, name, end):
+    if name in {'newcommand', 'renewcommand', 'providecommand', 'DeclareRobustCommand', 'NewDocumentCommand', 'RenewDocumentCommand', 'ProvideDocumentCommand', 'DeclareDocumentCommand', 'def', 'gdef', 'edef', 'xdef'}:
+        at = skip_space(text, end)
+        if at < len(text) and text[at] == '{': at = group_end(text, at)
+        elif at < len(text) and text[at] == '\\': _, at = _command(text, at)
+        at = skip_space(text, at)
+        if name.endswith('def'):
+            while at < len(text) and text[at] != '{': at += 1
+        else:
+            while at < len(text) and text[at] == '[': at = skip_space(text, group_end(text, at, '[', ']'))
+            if name.endswith('DocumentCommand') and at < len(text) and text[at] == '{': at = skip_space(text, group_end(text, at))
+        if at < len(text) and text[at] == '{': return group_end(text, at)
+        if at < len(text) and text[at] == '\\': return _command(text, at)[1]
+        if at < len(text): return at + 1
+    elif name == 'let':
+        at = skip_space(text, end)
+        if at < len(text) and text[at] == '\\':
+            _, at = _command(text, at); at = skip_space(text, at)
+            if at < len(text) and text[at] == '=': at = skip_space(text, at + 1)
+            if at < len(text) and text[at] == '\\': return _command(text, at)[1]
+    return end
+
+
 def section_headings(text):
     """Return active heading positions and levels, excluding comments and literals."""
     levels = {name: i for i, name in enumerate(('part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'))}
@@ -38,30 +61,10 @@ def section_headings(text):
                 continue
             token, end = _command(text, cursor)
             name = token[1:].rstrip('*')
-            if name in {'newcommand', 'renewcommand', 'providecommand', 'DeclareRobustCommand', 'NewDocumentCommand', 'RenewDocumentCommand', 'ProvideDocumentCommand', 'DeclareDocumentCommand', 'def', 'gdef', 'edef', 'xdef'}:
-                at = skip_space(text, end)
-                if at < len(text) and text[at] == '{':
-                    at = group_end(text, at)
-                elif at < len(text) and text[at] == '\\':
-                    _, at = _command(text, at)
-                at = skip_space(text, at)
-                if name.endswith('def'):
-                    while at < len(text) and text[at] != '{': at += 1
-                else:
-                    while at < len(text) and text[at] == '[': at = skip_space(text, group_end(text, at, '[', ']'))
-                    if name.endswith('DocumentCommand') and at < len(text) and text[at] == '{':
-                        at = skip_space(text, group_end(text, at))
-                if at < len(text) and text[at] == '{':
-                    cursor = group_end(text, at)
-                    continue
-            if name == 'let':
-                at = skip_space(text, end)
-                if at < len(text) and text[at] == '\\':
-                    _, at = _command(text, at); at = skip_space(text, at)
-                    if at < len(text) and text[at] == '=': at = skip_space(text, at + 1)
-                    if at < len(text) and text[at] == '\\':
-                        _, cursor = _command(text, at)
-                        continue
+            definition_stop = definition_end(text, name, end)
+            if definition_stop != end:
+                cursor = definition_stop
+                continue
             if name in levels:
                 try: heading_stop = heading_end(text, cursor)
                 except Conflict: pass

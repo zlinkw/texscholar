@@ -2377,6 +2377,21 @@ class MCP(unittest.TestCase):
         self.assertFalse(read_usages(self.root,'citation','ignored',['main.tex'])['matches'])
         self.assertEqual(len(read_usages(self.root,'citation','visible',['main.tex'])['matches']),1)
 
+    def test_terminators_inside_macro_definitions_and_aliases_are_not_executed(self):
+        from ai_context import section_span
+        from reference_context import tex_hits
+        source = ('\\newcommand{\\stopreading}{\\endinput}\n'
+                  '\\let\\stopalias=\\endinput\n'
+                  '\\newcommand{\\singlestop}\\endinput\n'
+                  '\\newcommand{\\wanted}{OK}\n'
+                  '\\endinput\n\\newcommand{\\late}{NO}\n')
+        self.assertEqual(len(list(tex_hits(source, 'macro', r'\wanted'))), 1)
+        self.assertEqual(list(tex_hits(source, 'macro', r'\late')), [])
+        text = ('\\section{Last}\n\\newcommand{\\finishdoc}{\\end{document}}\n'
+                '\\let\\finishalias=\\end\nVisible after definition.\n\\end{document}\nAfter.\n')
+        start, end = section_span(text, r'\section{Last}')
+        self.assertEqual(text[start:end], text[:text.rindex(r'\end{document}')])
+
     def test_literal_evidence_and_reference_source_boundaries(self):
         from reference_context import read_evidence_scopes, read_references
         text = 'Ordinary mention: % CODEX-REVIEW-STATE-BEGIN is explanatory.\nSelected evidence.\n'
