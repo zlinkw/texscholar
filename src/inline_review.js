@@ -230,7 +230,7 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('源文件或选区已变化，请重新选择后再修复。');
         return target.editor;
     }
-    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, writeEpoch=0, openRequest=0, renderedOwnerHash, refreshChain = Promise.resolve();
+    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, syncDeadline, syncInFlight=false, writeEpoch=0, openRequest=0, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
@@ -245,6 +245,7 @@ function createInlineReview(vscode, context, execute = run) {
     let pdfRun;
     let pdfRequestWrites = Promise.resolve();
     const acceptedPDFPreparations = new Set();
+    let affectedPDFScope, affectedPDFs = [];
     const previewChoices = new Map(), workbenchPDFStatus = new Map(), pdfIntents = new Map();
     let latestReviewState, latestReviewScope, questionLocations = new Map();
     const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
@@ -556,7 +557,7 @@ function createInlineReview(vscode, context, execute = run) {
     function clearScope(message) {
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
-        clearTimeout(syncTimer);syncTimer=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
+        clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
         completedDecisions.clear();
         watcher?.dispose();stateWatcher?.dispose();watchedScope=undefined;
         for(const item of evidenceWatchers.values())item.dispose();evidenceWatchers.clear();
@@ -589,10 +590,11 @@ function createInlineReview(vscode, context, execute = run) {
         if (!force && seenSources.has(seenKey) && seenSources.get(seenKey)===revision) return;
         seenSources.set(seenKey,revision);
         if (![...pendingSync].some(path=>sameFile(path,file))) pendingSync.add(file);
-        if (syncTimer) return;
+        if (syncTimer) {publishSyncStatus();return;}
         const scope=watchedScope, session=batch;
+        syncDeadline=Date.now()+300000;
         syncTimer=setTimeout(async()=>{
-            syncTimer=undefined;
+            syncTimer=syncDeadline=undefined;
             const files=[...pendingSync];pendingSync.clear();
             if (watchedScope!==scope || batch!==session) return;
             try {
@@ -606,11 +608,20 @@ function createInlineReview(vscode, context, execute = run) {
                 }
                 if (watchedScope!==scope || batch!==session) return;
                 for (const file of files) changedFiles.add(file);
+                publishSyncStatus();
                 await flushRefresh(true,session);
             } catch(error) {vscode.window.showErrorMessage('自动同步未完成：'+error.message);}
         },300000);
         syncTimer.unref?.();
+        publishSyncStatus();
     }
+    function syncStatus() {
+        const parts=[];
+        if (dueSync.size) parts.push(dueSync.size+' 个文件'+(syncInFlight?'正在同步':retryTimer?'等待写锁':'等待同步'));
+        if (pendingSync.size) parts.push(pendingSync.size+' 个文件已排队，预计 '+new Date(syncDeadline).toLocaleTimeString()+' 同步');
+        return parts.join('；') || '当前没有待自动同步的文件。';
+    }
+    function publishSyncStatus() {if (watchedScope) workbench.syncStatus(watchedScope,syncStatus());}
     async function changedSinceRender(files) {
         for (const file of files) {
             if (!relevantFile(file)) continue;
@@ -697,6 +708,7 @@ function createInlineReview(vscode, context, execute = run) {
                         const dueFiles=retryTimer ? [] : [...dueSync.keys()].filter(file=>files.some(path=>sameFile(path,file)));
                         if (!dueFiles.length) {await refresh(scope, false, true);continue;}
                         busy = true;
+                        syncInFlight=true;publishSyncStatus();
                         const coordinatingScope = {...watchedScope};
                         workbench.coordinating(coordinatingScope, true);
                         try {
@@ -714,7 +726,7 @@ function createInlineReview(vscode, context, execute = run) {
                                 if (record && crypto.createHash('sha256').update(record.data.source.text, 'utf8').digest('hex') !== revision) deferredFiles.add(file);
                             }
                         }
-                        finally {busy = false; workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
+                        finally {busy = false;syncInFlight=false;publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
                     if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
@@ -722,11 +734,13 @@ function createInlineReview(vscode, context, execute = run) {
                         retryInvalidated = invalidated;
                         retryTimer = setTimeout(() => {
                             retryTimer = undefined;
+                            publishSyncStatus();
                             if (watchedScope === scope && batch === session) {
                                 for (const file of dueSync.keys()) changedFiles.add(file);
                                 void flushRefresh(true, session, invalidated);
                             }
                         }, 250);
+                        publishSyncStatus();
                         break;
                     }
                     const superseded = changedFiles.size && /审核卡片读取期间原文发生变化|正文已再次变化|Concurrent source\/state modification|Stale\/missing --expect/.test(error.message);
@@ -742,7 +756,7 @@ function createInlineReview(vscode, context, execute = run) {
     function watchScope(c) {
         if (watchedScope && sameFile(watchedScope.repo, c.repo) && watchedScope.owner === c.owner) return;
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
-        clearTimeout(syncTimer);syncTimer=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
+        clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
         completedDecisions.clear();
         for (const item of evidenceWatchers.values()) item.dispose();
         evidenceWatchers.clear();
@@ -838,7 +852,7 @@ function createInlineReview(vscode, context, execute = run) {
         for (const card of Object.values(state.cards)) for (const file of card.excerpt_files || []) reviewFiles.add(path.join(c.repo, file));
         if (batch && batch !== state.session) {
             if (retryTimer || retryInvalidated) {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined; changedFiles.clear();}
-            clearTimeout(syncTimer);syncTimer=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
+            clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
             completedDecisions.clear();
             pdfMetadata.clear(); previewChoices.clear(); workbenchPDFStatus.clear(); records.clear();
         }
@@ -974,17 +988,17 @@ function createInlineReview(vscode, context, execute = run) {
         const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
         rememberDecisions([c],session);
         acceptedNotice(c,session,[{id:c.id,option:option || '唯一候选',file:data.edit.file}]);
+        rememberAcceptedPDFs(c,session,navigation ? [{c,navigation}] : []);
         scheduleBackup(c);
         try {
             await invalidateReviewPDF([c], session, true);
             if (result.cards_error) throw new Error(result.cards_error);
             await refresh(c, false, false, result.cards_packet);
             if (ticket) await workbench.advanceAfter(ticket, 'accept');
-            if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c, navigation, session);
         } catch (error) {
             const message='接收已保存，但刷新或进入下一项失败；请重新读取状态，勿重复接收：' + error.message;
             vscode.window.showErrorMessage(message);return {refresh_error:message};
-        }
+        } finally {if (navigation && config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAcceptedPDF(c,navigation,session);}
     }
     async function reject(arg) {
         const c = decisionContext(arg), data = await currentFromRecords(c, false);
@@ -1036,25 +1050,29 @@ function createInlineReview(vscode, context, execute = run) {
         if (verifyScope) {verifyScope(); workbench.assertBatchSafe();}
         workbench.assertAcceptable(items);
         const result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);
-        rememberDecisions(items.filter(item=>result.accepted.includes(item.id)),session);
-        acceptedNotice(c,session,items.filter(item=>result.accepted.includes(item.id)).map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
-        await invalidateReviewPDF(items, session, true);
+        const completed=items.filter(item=>result.accepted.includes(item.id));
+        const jobs=completed.map(item=>({c:item,navigation:pdfNavigation(item,session)})).filter(job=>job.navigation);
+        rememberDecisions(completed,session);
+        acceptedNotice(c,session,completed.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
+        rememberAcceptedPDFs(c,session,jobs);
         scheduleBackup(c);
-        if (result.cards_error) vscode.window.showErrorMessage('接收已保存，但刷新卡片失败：' + result.cards_error);
-        try {await refresh(c, false, false, result.cards_packet);}
+        try {
+            await invalidateReviewPDF(completed, session, true);
+            if (result.cards_error) throw new Error(result.cards_error);
+            await refresh(c, false, false, result.cards_packet);
+        }
         catch (error) {
             vscode.window.showErrorMessage('接收已保存，但刷新审核页失败；请重新读取状态，勿重复接收：' + error.message);
             return {...result, refresh_error:error.message};
-        }
-        if (config().get('reviewPDF.autoUpdateAfterAccept', true)) {
-            const navigations=new Map();
-            for (const item of items.filter(item=>result.accepted.includes(item.id))) {
-                const navigation=pdfNavigation(item,session);
-                if (navigation && !navigations.has(navigation)) navigations.set(navigation,item);
-            }
-            for (const [navigation,item] of navigations) scheduleAcceptedPDF(item,navigation,session);
-        }
+        } finally {if (config().get('reviewPDF.autoUpdateAfterAccept', true)) scheduleAffectedPDFs(jobs,session);}
         return result;
+    }
+    function rememberAcceptedPDFs(c,session,jobs) {
+        affectedPDFScope={repo:c.repo,owner:c.owner,session};affectedPDFs=jobs;
+    }
+    function scheduleAffectedPDFs(jobs,session) {
+        const seen=new Set();
+        for (const {c,navigation} of jobs) if (!seen.has(navigation)) {seen.add(navigation);scheduleAcceptedPDF(c,navigation,session);}
     }
     function selectedReviewItems(clicked, supplied) {
         const rows = Array.isArray(supplied) && supplied.length ? supplied :
@@ -1279,6 +1297,23 @@ function createInlineReview(vscode, context, execute = run) {
             updateList();
         },
         session: c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined,
+        syncStatus: c => watchedScope && sameFile(watchedScope.repo,c.repo) && watchedScope.owner===c.owner ? syncStatus() : '当前没有待自动同步的文件。',
+        recoverReview: async c => {
+            trusted(c);
+            if (!activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner!==c.owner) throw new Error('项目已变化，请重新打开审核页。');
+            await refresh({repo:c.repo,owner:c.owner},false,false);
+            const next=orderedRecords()[0]?.c;
+            workbench.setRecords(new Map(orderedRecords().map(row=>[row.c.id,row])));
+            if (next) await workbench.show(next,undefined,false,true);
+            else if (latestReviewState?.question_stages?.length) await workbench.showPhases(c);
+            else workbench.projectClosed(c,'当前没有待审核项。');
+        },
+        recoverPDF: c => {
+            if (!affectedPDFScope || !sameFile(affectedPDFScope.repo,c.repo) || affectedPDFScope.owner!==c.owner || affectedPDFScope.session!==pdfSession(c)) throw new Error('项目或审核批次已变化，无法更新此前的 PDF。');
+            if (!affectedPDFs.length) throw new Error('刚才的已接收项没有已关联的审核 PDF。');
+            if (!config().get('reviewPDF.autoUpdateAfterAccept',true)) throw new Error('接收后自动更新审核 PDF 已关闭；请使用审核页的手动更新。');
+            scheduleAffectedPDFs(affectedPDFs,affectedPDFScope.session);
+        },
         feedbackRows: c => {
             if (latestReviewScope?.repo !== c.repo || latestReviewScope.owner !== c.owner || !latestReviewState) return [];
             return feedbackRows(latestReviewState);

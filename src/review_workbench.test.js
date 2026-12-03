@@ -767,6 +767,20 @@ test('a saved single decision reports a later navigation failure without repeati
     assert.equal(accepted,1);assert(records.has('2'));assert.match(messages.findLast(m=>m.type==='unavailable').message,/接收已保存.*勿重复操作.*fixture navigation failed/);
 });
 
+test('recovery controls reread and update PDFs without repeating a decision or discarding drafts', async () => {
+    let receive;const calls=[],messages=[],c={repo:'/fixture',owner:'state',id:'1',version:'v1'};
+    const data={id:'1',version:'v1',original:'old',source_match:true,edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'new',changes:[]}]};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{
+        cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],
+        recoverReview:async target=>calls.push(['read',target]),recoverPDF:async target=>calls.push(['pdf',target])};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'recoverPDF',instance:'page',id:'1',version:'v1'});await receive({type:'recoverReview',instance:'page',id:'1',version:'v1'});
+    assert.deepEqual(calls.map(row=>row[0]),['pdf','read']);
+    await receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true});await receive({type:'recoverReview',instance:'page',id:'1',version:'v1'});
+    assert.deepEqual(calls.map(row=>row[0]),['pdf','read']);assert.match(messages.findLast(m=>m.type==='result').message,/未保存草稿/);
+});
+
 test('accepting manuscript prioritizes the same question and stops for response preparation', async () => {
     let receive, view; const messages=[], values={}, session='s';
     const workspaceState={get:(k,fallback)=>values[k] ?? fallback,update:async(k,v)=>{values[k]=structuredClone(v);}};

@@ -1598,6 +1598,7 @@ window.addEventListener('message', ({data: message}) => {
     if (message.type === 'factEvidence') {data.fact_evidence = message.evidence; keepReading(() => {options.forEach(renderOption); renderReadings();}); return;}
     if (message.type === 'excerptViews') {data.excerpt_views = message.views; data.excerpt_conflict = message.conflict; keepReading(renderReadings); return;}
     if (message.type === 'pdfStatus') {pdfStatus(message.message); return;}
+    if (message.type === 'syncStatus') {$('syncStatus').textContent=message.message;return;}
     if (message.type === 'locationStatus') {
         const oldBlock = data.block, changed = oldBlock?.text !== message.block?.text;
         const sourceDirty = oldBlock && $('blockSource').value !== oldBlock.text.replace(/\r\n/g, '\n');
@@ -1686,7 +1687,7 @@ window.addEventListener('message', ({data: message}) => {
         preview = message.preview; unavailable = conflict = transactionBlocked = false; $('latest')?.remove();
         style(message.style); $('empty').hidden = true; $('review').hidden = false;
         $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + ' · ' + (data.edit.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length);
-        pdfStatus(message.pdfStatus);
+        pdfStatus(message.pdfStatus);$('syncStatus').textContent=message.syncStatus || '';
         $('locationConflict').hidden = data.source_match !== false;
         $('locationConflict').textContent = data.source_match === false ? '正文或审核块需核对：' + data.conflict + '。候选和批注仍保留。' : '';
         $('syncBlock').hidden = !data.block || data.source_match !== false || !!data.excerpt_conflict;

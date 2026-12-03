@@ -175,6 +175,26 @@ test('single acceptance reports a saved decision when the subsequent refresh fai
     for(const item of f.context.subscriptions)item.dispose();
 });
 
+test('PDF update and recovery remain available after a committed single decision cannot refresh', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children.find(row=>row.reviewTarget?.id==='1').command.arguments[0];
+    const navigation=path.join(f.root,'affected.json');fs.writeFileSync(navigation,JSON.stringify({document:'one.tex'}));
+    await f.context.workspaceState.update('reviewPDFMeta',{[JSON.stringify([f.root,c.owner,'batch','1'])]:navigation});
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    f.cardsHook=async()=>{if(f.edit.status==='accepted')throw Error('fixture refresh failed');};
+    await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});
+    await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
+    assert.equal(f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).length,1);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    f.cardsHook=undefined;await f.receive({type:'recoverReview',id:'1',version:'v1',instance:'page'});
+    assert.equal(f.ui.records.get('2').c.version,'v2');
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
 test('single acceptance preserves the real precommit error without reporting a saved decision', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
@@ -222,6 +242,25 @@ for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated
     await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     const calls=f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py')));
     assert.deepEqual(calls.map(call=>[call.args[call.args.indexOf('--document')+1],call.args[call.args.indexOf('--id')+1],call.args[call.args.indexOf('--version')+1]]).sort(),onlySecond?[['two.tex','2','v2']]:[['one.tex','1','v1'],['two.tex','2','v2']]);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('batch schedules both associated PDFs even when returned cards fail', async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget),meta={};
+    for(const [id,document] of [['1','one.tex'],['2','two.tex']]) {
+        const navigation=path.join(f.root,id+'.json');fs.writeFileSync(navigation,JSON.stringify({document}));
+        meta[JSON.stringify([f.root,'.codex-review/state.json','batch',id])]=navigation;
+    }
+    await f.context.workspaceState.update('reviewPDFMeta',meta);
+    f.batchHook=async()=>{f.edit.status='accepted';f.allCards['2'].edit.status='accepted';return {accepted:['1','2'],cards_error:'fixture cards failed'};};
+    f.ui.reviewList.selection=rows;await f.handlers.get('localLatex.reviewListAccept')();await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
+    assert.match(f.notices.findLast(message=>message.includes('fixture cards failed')),/接收已保存/);
+    assert.deepEqual(f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).map(call=>call.args[call.args.indexOf('--id')+1]).sort(),['1','2']);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -925,11 +964,15 @@ test('saved source waits for a fixed five minute window even after an early rend
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true});await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    await f.ui.open(f.rows()[0].children[0].command.arguments[0]);await f.receive({type:'ready',instance:'page'});
     let calls=0, resolveDone;const done=new Promise(resolve=>{resolveDone=resolve;});
     f.syncHook=async(_,input)=>{calls++;resolveDone(input);return {changed:false,items:[],conflicts:[]};};
     f.value=f.original+' first';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    const firstStatus=f.packets.findLast(packet=>packet.type==='syncStatus').message;
+    assert.match(firstStatus,/1 个文件已排队，预计 .* 同步/);
     t.mock.timers.tick(299999);
     f.value=f.original+' latest';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    assert.equal(f.packets.findLast(packet=>packet.type==='syncStatus').message,firstStatus);
     assert.equal(calls,0);t.mock.timers.tick(1);
     const input=await done;
     assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
@@ -972,10 +1015,13 @@ test('fixed window merges files and keeps a later save in its own window', async
 test('an expired window resumes after a competing writer without another five minute wait', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    await f.ui.open(f.rows()[0].children[0].command.arguments[0]);await f.receive({type:'ready',instance:'page'});
     let calls=0, locked, completed;const first=new Promise(r=>locked=r),done=new Promise(r=>completed=r);
     f.syncHook=async()=>{calls++;if(calls===1){locked();throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');}completed();return {changed:false,items:[],conflicts:[]};};
     f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
     t.mock.timers.tick(300000);await first;await new Promise(r=>setImmediate(r));
+    assert(f.packets.some(packet=>packet.type==='syncStatus' && /正在同步/.test(packet.message)));
+    assert.match(f.packets.findLast(packet=>packet.type==='syncStatus').message,/1 个文件等待写锁/);
     t.mock.timers.tick(250);await done;assert.equal(calls,2);
     for(const item of f.context.subscriptions)item.dispose();
 });
