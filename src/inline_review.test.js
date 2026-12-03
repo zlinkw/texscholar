@@ -887,6 +887,24 @@ test('automatic synchronization reports non-lock errors', async () => {
     assert.equal(calls,1); assert(f.notices.some(n=>n.includes('自动同步未完成') && n.includes('Permission denied')));
 });
 
+for (const saveAgain of [false, true]) test(`formal PDF ${saveAgain ? 'is invalidated by a new save' : 'survives retry of the same save'}`, async () => {
+    const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.ui.records.get('1').c; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    let calls=0, retrySeen, synced, allow=false;
+    const retry=new Promise(resolve=>{retrySeen=resolve;}), done=new Promise(resolve=>{synced=resolve;});
+    f.syncHook=async()=>{if(!allow){if(++calls===2) retrySeen(); throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');} synced();return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' First.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    let started,release;const running=new Promise(resolve=>{started=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+    f.pdfHook=async()=>{started();await gate;};
+    await f.receive({type:'sourcePDF',id:c.id,version:c.version,option:'A'});await running;
+    if(saveAgain){f.value=f.original+' Second.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();}
+    await Promise.race([retry,new Promise((_,reject)=>setTimeout(()=>reject(Error('no retry')),2000))]);
+    release();await f.ui.whenPDFIdle();
+    assert.equal(f.packets.some(p=>p.type==='pdfStatus' && p.message==='正式 PDF 最新；不含未接收候选'),!saveAgain);
+    allow=true;await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(Error('no recovery')),2000))]);
+});
+
 test('a second saved source during reconciliation is handled after the first', async () => {
     const f = hostFixture(); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});

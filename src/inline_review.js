@@ -212,7 +212,7 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('源文件或选区已变化，请重新选择后再修复。');
         return target.editor;
     }
-    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, renderedOwnerHash, refreshChain = Promise.resolve();
+    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const synchronizedVersions = new Map();
@@ -532,7 +532,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function clearScope(message) {
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;
-        clearTimeout(retryTimer); retryTimer=undefined;
+        clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
         watcher?.dispose();stateWatcher?.dispose();watchedScope=undefined;
         for(const item of evidenceWatchers.values())item.dispose();evidenceWatchers.clear();
         changedFiles.clear();reviewFiles.clear();deferredFiles.clear();records.clear();
@@ -590,8 +590,9 @@ function createInlineReview(vscode, context, execute = run) {
         for (const item of result.conflicts) synchronizationConflicts.set(item.id, item.message);
         return {sources, deferred:[]};
     }
-    function flushRefresh(force = false, expectedSession) {
+    function flushRefresh(force = false, expectedSession, invalidated = retryInvalidated || new Map()) {
         if (busy || autoRefresh || retryTimer || !changedFiles.size) return autoRefresh || Promise.resolve();
+        retryInvalidated = undefined;
         autoRefresh = (async () => {
             const processed = new Map();
             while (changedFiles.size && !busy) {
@@ -614,8 +615,17 @@ function createInlineReview(vscode, context, execute = run) {
                     if (changed) {
                         force = false;
                         const sourceFiles = files.filter(file => !sameFile(file, path.join(watchedScope.repo, watchedScope.owner)));
-                        if (sourceFiles.length && await changedSinceRender(sourceFiles))
-                            pdfIntents.set('source|' + watchedScope.repo, crypto.randomUUID());
+                        if (sourceFiles.length && await changedSinceRender(sourceFiles)) {
+                            let invalidate = false;
+                            for (const file of sourceFiles) {
+                                let revision;
+                                try {revision = crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');}
+                                catch (error) {if (error.code !== 'ENOENT') throw error; revision = null;}
+                                if (!invalidated.has(file) || invalidated.get(file) !== revision) invalidate = true;
+                                invalidated.set(file, revision);
+                            }
+                            if (invalidate) pdfIntents.set('source|' + watchedScope.repo, crypto.randomUUID());
+                        }
                         busy = true;
                         const coordinatingScope = {...watchedScope};
                         workbench.coordinating(coordinatingScope, true);
@@ -637,9 +647,10 @@ function createInlineReview(vscode, context, execute = run) {
                 } catch (error) {
                     if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
                         for (const file of files) changedFiles.add(file);
+                        retryInvalidated = invalidated;
                         retryTimer = setTimeout(() => {
                             retryTimer = undefined;
-                            if (watchedScope === scope && batch === session) void flushRefresh(true, session);
+                            if (watchedScope === scope && batch === session) void flushRefresh(true, session, invalidated);
                         }, 250);
                         break;
                     }
@@ -655,7 +666,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function watchScope(c) {
         if (watchedScope && sameFile(watchedScope.repo, c.repo) && watchedScope.owner === c.owner) return;
-        clearTimeout(retryTimer); retryTimer=undefined;
+        clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
         for (const item of evidenceWatchers.values()) item.dispose();
         evidenceWatchers.clear();
         watcher?.dispose(); stateWatcher?.dispose(); changedFiles.clear(); reviewFiles.clear(); deferredFiles.clear(); renderedOwnerHash = undefined; ownerAfterWrite = undefined;
@@ -725,7 +736,7 @@ function createInlineReview(vscode, context, execute = run) {
         for (const file of Object.keys(state.stage_sources || {})) reviewFiles.add(path.join(c.repo, file));
         for (const card of Object.values(state.cards)) for (const file of card.excerpt_files || []) reviewFiles.add(path.join(c.repo, file));
         if (batch && batch !== state.session) {
-            if (retryTimer) {clearTimeout(retryTimer); retryTimer=undefined; changedFiles.clear();}
+            if (retryTimer || retryInvalidated) {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined; changedFiles.clear();}
             pdfMetadata.clear();
             previewChoices.clear(); workbenchPDFStatus.clear();
             records.clear();
@@ -1884,7 +1895,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (event.document.isDirty) {decorate(); return;}
         return requestRefresh(event.document.uri.fsPath);
     }));
-    context.subscriptions.push({dispose() {clearTimeout(retryTimer); retryTimer=undefined;}});
+    context.subscriptions.push({dispose() {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;}});
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => {
         if (document.uri.scheme === 'file') return requestRefresh(document.uri.fsPath);
     }));

@@ -8,6 +8,7 @@ import argparse
 import base64
 import copy
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -116,6 +117,8 @@ def writer_lock_at(parent):
         try:
             acquire()
         except OSError as error:
+            if error.errno not in ((errno.EACCES,) if os.name == 'nt' else (errno.EACCES, errno.EAGAIN)):
+                raise
             raise Conflict('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。') from error
         try:
             yield

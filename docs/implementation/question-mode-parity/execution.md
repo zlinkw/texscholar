@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AZ-R1 返修 1：写锁 acquire 仅将 Windows EACCES、POSIX EACCES/EAGAIN 识别为争用，EBADF/EIO 等原样上报；手工写入仍立即返回。锁等待期间按已处理的源文件版本避免重复使正式 PDF 失效，真实新保存仍使旧 PDF 失效。AZ-R1-check1 的 15 项 Node 和 3 项 Python 定向回归 exit 0；check2 针对 EBADF/EIO 和真实竞争分类补测 exit 0。首次单独 Python 命令因未设置源码 PYTHONPATH 而导入失败 exit 1，随后在 check1 修正；实际 Windows 争锁及非争锁路径均保留。
+
+AZ-R1-ui1 在独立 Stable 私有桌面真实编辑并连续保存固定块内不重叠内容，真实跨进程锁使首次 sync-saved exit 2，解锁后无操作即重试 exit 0，changed=true、无冲突，原文及两个方案均保留第二次保存，审核项仍待审且仅增加一个 generation。holder、host、observer exit 0，Default 前景不变、私有桌面关闭；三截图逐张实看。AZ-R1-mcp2 真实隔离 stdio 读取新版本和审核项 exit 0，验证 source_match、待审状态及方案，读前后文件未变化。AZ-R1-mcp1 曾误以为压缩后的版本列表同时保留旧版本，实际旧版本按既有策略精简，准备阶段断言 exit 1，保留记录。翻译关闭并拦截，Python 使用 FakeHost 和私有端点。原 AZ-ui3 边界冲突用例仍保留。证据位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AZ-R1-*。
+
 AZ 自动同步争锁返修：保存事件遇到既有写锁时保留待同步文件，在释放 UI 忙状态后重新读取当前审核状态和已保存正文再试；合并等待期间的新保存，切换项目或批次时不重放旧请求，其他错误仍显示。未改变手工写入的争锁语义。AZ-red1 定向测试在修前因没有自动重试 exit 1；AZ-red2 用独立 Python 进程真实持锁，sync-saved exit 2，返回原始争锁信息。AZ-check1 的 12 项受影响定向检查 exit 0，覆盖无新事件、二次保存、项目/批次切换、脏缓冲和非锁错误。AZ-error1 用锁路径为目录构造真实权限错误，CLI exit 2、测试 exit 0，错误未误判为争锁；Windows msvcrt 的争锁本身也表现为 errno 13，原有锁实现未改动。
 
 AZ-ui3 在独立 Stable 私有桌面通过真实界面连续两次保存虚构正文，独立进程持有相同写锁，实际 sync-saved 首次 exit 2；释放后无需再保存或点击，实际调用 exit 0，保留最新正文并对边界变化返回“需人工核对”，未修改审核决定。host/observer exit 0，Default 前景未变、私有桌面关闭，截图已逐张查看；首次两次验收 AZ-ui1、AZ-ui2 因隐藏桌面快捷键未触发保存，observer exit 1，原记录保留；ui3 用菜单并以 Enter 激活保存。AZ-mcp2 对同项目真实隔离 stdio initialize、tools/list、read_context 按审核项及文件读取 exit 0，确认原版本保留、source_match 为 false、人工核对提示及最新正文；前后状态和正文无额外修改。AZ-mcp1 首次误断言按 ID 读取会包含整段最新正文而 exit 1，原响应保留。业务 Python 使用 FakeHost、专属虚构项目和非默认端点，翻译关闭并拦截。证据根 D:/latex-writing-checks/review-pdf-insertion-20261201/AZ-*。

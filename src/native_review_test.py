@@ -12,6 +12,23 @@ from source_review import Review, body, digest, Conflict
 ROOT = Path(os.environ['SOURCE_REVIEW_FIXTURES']); ROOT.mkdir(parents=True, exist_ok=True)
 
 
+class WriterLockErrors(unittest.TestCase):
+    def test_acquire_distinguishes_contention_from_io_errors(self):
+        import errno
+        from unittest.mock import patch
+        from source_review import writer_lock_at
+        parent = Path(tempfile.mkdtemp(dir=ROOT)) / '.codex-review'
+        module, method = ('msvcrt', 'locking') if os.name == 'nt' else ('fcntl', 'flock')
+        for code in (errno.EBADF, errno.EIO):
+            with patch(f'{module}.{method}', side_effect=OSError(code, 'fixture lock failure')):
+                with self.assertRaises(OSError) as failure:
+                    with writer_lock_at(parent): pass
+            self.assertEqual(failure.exception.errno, code)
+        with patch(f'{module}.{method}', side_effect=OSError(errno.EACCES, 'fixture contention')):
+            with self.assertRaisesRegex(Conflict, '另一个审核写入'):
+                with writer_lock_at(parent): pass
+
+
 class NativeReview(unittest.TestCase):
     def test_comment_lines_and_complete_amsmath_displays_in_review(self):
         from source_review import validate_review_unit
