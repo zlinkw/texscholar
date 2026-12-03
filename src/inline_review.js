@@ -75,9 +75,18 @@ function questionRows(state, checked = {}, locations = new Map()) {
     for (const [id, edit] of Object.entries(state.edits)) {
         for (const question of edit.questions || []) add(id, edit, question);
     }
-    for (const block of Object.values(state.blocks || {})) {
-        for (const question of block.questions || []) for (const id of Array.isArray(block.response_dependencies) ? block.response_dependencies : []) {
-            if (state.edits[id]) add(id, state.edits[id], question);
+    for (const [blockId, block] of Object.entries(state.blocks || {})) {
+        for (const question of block.questions || []) {
+            const key = JSON.stringify([question.id, question.file, question.quote]);
+            if (!grouped.has(key)) grouped.set(key, {key, question, entries:[]});
+            const row=grouped.get(key), card=Object.values(state.cards || {}).find(card=>card.block?.id===blockId);
+            if (block.kind !== 'question' && (!card || card.edit.kind === 'manuscript')) {
+                if (!row.blocks) row.blocks=[];
+                row.blocks.push({file:block.file, text:card?.block?.text, manuscript:card?.edit.kind === 'manuscript'});
+            }
+            for (const id of Array.isArray(block.response_dependencies) ? block.response_dependencies : []) {
+                if (state.edits[id]) add(id, state.edits[id], question);
+            }
         }
     }
     for (const stage of state.question_stages || []) {
@@ -417,25 +426,25 @@ function createInlineReview(vscode, context, execute = run) {
         if (owners.length !== 1) throw new Error('需先建立或核对唯一的 CODEX-REVIEW-STATE。');
         return {repo, owner: path.relative(repo, owners[0]).split(path.sep).join('/')};
     }
-    const listEvents = new vscode.EventEmitter();
     let fileRows = [], listBaseMessage = '';
     let listSelection = Promise.resolve(), pendingListSelection, listRevealActive = false, listUpdatePending = false, listActiveSession, questionDirectoryTarget;
-    const listProvider = {
-        onDidChangeTreeData: listEvents.event,
-        getTreeItem: item => item,
-        getParent: item => item.parent,
-        getChildren: item => item ? item.children || [] : fileRows
-    };
-    const reviewList = vscode.window.createTreeView('texscholar.reviewList', {treeDataProvider: listProvider, showCollapseAll: true, canSelectMany: true});
-    context.subscriptions.push(listEvents, reviewList);
+    const checkedReviewItems = new Map();
+    const checkedKey = target => JSON.stringify([target.repo, target.owner, target.session, target.id, target.version]);
+    const listProvider={getChildren:item=>item ? item.children || [] : fileRows,getParent:item=>item.parent};
+    const controlledList = require('./review_list_view').createReviewListView(vscode,context,{
+        isChecked:target=>checkedReviewItems.has(checkedKey(target)),
+        check(target,checked) {const key=checkedKey(target);if(checked)checkedReviewItems.set(key,{...target});else checkedReviewItems.delete(key);listCount();}
+    });
+    const reviewList=controlledList.list;
     function listCount() {
-        const selected = new Set(reviewList.selection.filter(item => item.reviewTarget).map(item => JSON.stringify(item.reviewTarget)));
-        reviewList.description = selected.size ? `已选 ${selected.size} 项` : undefined;
-        reviewList.message = listBaseMessage + (selected.size ? ` · 已选 ${selected.size} 项` : '');
+        const count = checkedReviewItems.size;
+        reviewList.description = count ? `已勾选 ${count} 项` : undefined;
+        reviewList.message = listBaseMessage + ` · 已勾选 ${count} 项`;
     }
-    if (reviewList.onDidChangeSelection) context.subscriptions.push(reviewList.onDidChangeSelection(listCount));
     function updateList() {
         if (listRevealActive) {listUpdatePending = true; return;}
+        const valid = new Set(orderedRecords().map(({c}) => checkedKey({...c, session:batch})));
+        for (const key of checkedReviewItems.keys()) if (!valid.has(key)) checkedReviewItems.delete(key);
         const previousFiles = new Map(fileRows.map(row => [row.id, row]));
         const previousItems = new Map(fileRows.flatMap(row => row.children).map(row => [row.id, row]));
         const previousNotes = new Map(fileRows.flatMap(row => row.children).flatMap(row => row.children).map(row => [row.id, row]));
@@ -494,15 +503,15 @@ function createInlineReview(vscode, context, execute = run) {
             const row = questionRows(latestReviewState).find(item => ['id','file','quote'].every(key => item.question[key] === stage.question[key]));
             const action = row?.blockedResponses?.length ? 'manuscript' : stage.phase === '回复审核中' && stage.needs_review ? 'review' : stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '回复待更新' ? 'update' : stage.phase === '正文待处理' ? 'exception' : undefined;
             if (!action) continue;
-            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'prepare' ? '准备撰写回复' : action === 'update' ? '准备更新回复' : action === 'review' ? '准备回复返修' : action === 'manuscript' ? '准备正文返修' : '核对无需正文修改'), vscode.TreeItemCollapsibleState.None);
+            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'exception' ? '查看是否需要修改正文' : '查看问题阶段'), vscode.TreeItemCollapsibleState.None);
             item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
             item.tooltip = stage.question.quote;
             item.command = {command:'localLatex.reviewResponseStage', title:item.label,
-                arguments:[{...latestReviewScope, session:batch, question:stage.question, action}]};
+                arguments:[{...latestReviewScope, session:batch, question:stage.question}]};
             item.children = []; fileRows.push(item);
         }
         listBaseMessage = records.size ? `${records.size} 项待审 · ${questionMode ? '按问题查看关联修改' : '点击编号在同一审核页切换'}` : fileRows.length ? '可继续处理已就绪的问题。' : '暂无待审候选；请先让 AI 按插件规则生成。';
-        listEvents.fire();
+        reviewList.setRows(fileRows);
         listCount();
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
     }
@@ -519,7 +528,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const c = row.command.arguments[0];
                 return c.repo === target.repo && c.owner === target.owner && c.id === (focused ? focused.id : target.id);
             }) || (workbench.mode === 'question' ? groups[0] : undefined);
-            if (item && reviewList.selection.length <= 1 && reviewList.selection[0] !== item) {
+            if (item && !checkedReviewItems.size && reviewList.selection.length <= 1 && reviewList.selection[0] !== item) {
                 listRevealActive = true;
                 try {await reviewList.reveal(item, {select: true, focus: false});}
                 finally {listRevealActive = false; if (listUpdatePending) {listUpdatePending = false; updateList();}}
@@ -1105,6 +1114,17 @@ function createInlineReview(vscode, context, execute = run) {
         for (const {c,navigation} of jobs) if (!seen.has(navigation)) {seen.add(navigation);scheduleAcceptedPDF(c,navigation,session);}
     }
     function selectedReviewItems(clicked, supplied) {
+        if (clicked?.rowId) {
+            clicked=controlledList.byId(clicked.rowId);
+            if (!clicked?.reviewTarget) throw new Error('所选审核项已变化，请重新选择。');
+            if (checkedReviewItems.has(checkedKey(clicked.reviewTarget)) && checkedReviewItems.size > 1)
+                return [...checkedReviewItems.values()].map(item=>({...item}));
+            return [{...clicked.reviewTarget}];
+        }
+        if (!clicked && !(Array.isArray(supplied) && supplied.length)) {
+            if (checkedReviewItems.size) return [...checkedReviewItems.values()].map(item=>({...item}));
+            throw new Error('请先勾选或明确多选审核项。');
+        }
         const rows = Array.isArray(supplied) && supplied.length ? supplied :
             clicked && !reviewList.selection.includes(clicked) ? [clicked] : reviewList.selection;
         if (!rows.length || rows.some(row => !row.reviewTarget))
@@ -1903,17 +1923,19 @@ function createInlineReview(vscode, context, execute = run) {
         vscode.window.showInformationMessage(message);
     }, true);
     command('localLatex.reviewResponseStage', async target => {
-        if (!target || !['prepare','update','review','manuscript','exception'].includes(target.action) || target.session !== batch ||
+        if (!target || target.session !== batch ||
             target.repo !== latestReviewScope?.repo || target.owner !== latestReviewScope?.owner)
             throw new Error('审核批次或问题已变化，请重新核对。');
-        workbench.assertReloadSafe();
-        const message = await responseAction(target, target.question, target.session, target.action);
-        vscode.window.showInformationMessage(message);
-    });
+        const questionKey = JSON.stringify([target.question.id,target.question.file,target.question.quote]);
+        if (!questionRows(latestReviewState).some(row => row.key === questionKey)) throw new Error('问题已变化，请重新选择。');
+        await workbench.showPhases(target, questionKey, new Map(orderedRecords().map(r=>[r.c.id,r])));
+    }, true);
     command('localLatex.openReviewList', async () => {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
         await enableReview(true);
     }, true);
+    command('localLatex.reviewListSelectionHelp', () => vscode.window.showInformationMessage('勾选复选框，或按住 Ctrl 单击；Shift 可连续选择。批量操作作用于已勾选项。'));
+    command('localLatex.reviewListCollapseAll', () => reviewList.collapseAll());
     command('localLatex.reviewQuestionDirectory', async target => {
         if (!workbench.active || !sameFile(workbench.active.repo,target.repo) || workbench.active.owner!==target.owner) {
             const group = fileRows.find(row => {
@@ -1940,6 +1962,8 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.reviewListPrepare', (item, items) => selectedBatch('prepare', item, items));
     command('localLatex.reviewListReject', (item, items) => selectedBatch('reject', item, items));
     command('localLatex.reviewListDelete', (item, items) => selectedBatch('delete', item, items));
+    for (const [name, action] of [['Prepare','prepare'],['Accept','accept'],['Reject','reject'],['Delete','delete']])
+        command('localLatex.reviewChecked' + name, () => selectedBatch(action));
     command('localLatex.inlineAnnotate', annotate);
     command('localLatex.inlineEditCandidate', arg => openWorkbench(contextFor(arg)), true);
     command('localLatex.prepareReviewBlock', () => exclusive(async () => {

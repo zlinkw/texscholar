@@ -19,8 +19,8 @@ async function activate(context, open = openRegistry) {
         const answer = await vscode.window.showQuickPick([
             {label:'确认无需正文修改', description:q.id + ' · ' + q.file, detail:q.quote},
             {label:'取消'}
-        ], {title:'此问题无需正文修改，可以直接撰写回复？', ignoreFocusOut:true});
-        if (answer?.label !== '确认无需正文修改') throw new Error('作者未确认；未授予直接回复例外。');
+        ], {title:'确认本题无需修改正文，可准备回复候选？', ignoreFocusOut:true});
+        if (answer?.label !== '确认无需正文修改') throw new Error('作者未确认；未登记无需正文修改。');
         await registry.check(message.root, message.generation);
         return {confirmed:true};
     })() : message.role ? applyLegacy(vscode, registry, message.root, message.generation, null, message.role_plan, context) : message.migration ? applyMigration(vscode, registry, message.root, message.generation, message.commit, message.recover) : message.legacy ? applyLegacy(vscode, registry, message.root, message.generation, message.commit) :

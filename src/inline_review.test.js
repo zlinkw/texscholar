@@ -57,7 +57,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [], acceptedStatus = {show() {}, dispose() {}};
-    let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
+    let receive, panelDispose, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -74,14 +74,13 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     const vscode = {
         Range, Selection: Range, ThemeColor: class {constructor(id) {this.id = id;}}, Uri: {file: uri}, RelativePattern: class {}, ViewColumn: {One: 1, Beside: -2},
         TreeItem: class {constructor(label, collapsibleState) {Object.assign(this, {label, collapsibleState});}},
-        TreeItemCollapsibleState: {None: 0, Expanded: 2},
+        TreeItemCollapsibleState: {None: 0, Expanded: 2}, TreeItemCheckboxState:{Unchecked:0,Checked:1},
         EventEmitter: class {event = () => disposable(); fire() {} dispose() {}},
         // Accessing native comments is a regression: old inline boxes must never be registered.
         get comments() {throw new Error('Retired native comments must not be created');},
         TextEditorRevealType: {InCenterIfOutsideViewport: 1}, ProgressLocation: {Notification: 15},
         window: {activeTextEditor: editor, visibleTextEditors: [editor], tabGroups: {all: [pdfGroup], activeTabGroup: pdfGroup}, createStatusBarItem:()=>acceptedStatus,
-            createTreeView(id, options) {provider = options.treeDataProvider; trees.push(id); return {dispose() {}, message: '', selection: [],
-                async reveal(item, options) {if(revealHook) await revealHook(item,provider); assert(provider.getParent(item)); reveals.push({item, options}); this.selection = [item];}};},
+            registerWebviewViewProvider(id, supplied) {trees.push(id);supplied.resolveWebviewView({webview:{options:{},postMessage(){},onDidReceiveMessage:f=>{viewReceive=f;}},onDidDispose:disposable});return disposable();},
             createWebviewPanel() {panels++; return {visible: true, onDidChangeViewState: disposable, webview: {html: '', cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}), postMessage: m => packets.push(m), onDidReceiveMessage: f => {receive = f;}}, reveal() {}, onDidDispose(f) {panelDispose=f;}, dispose() {panelDispose?.();}};},
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
@@ -150,9 +149,12 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (initialMode) context.globalState.update('reviewMode',initialMode);
     if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
+    provider=ui.listProvider;
+    const reveal=ui.reviewList.reveal;
+    ui.reviewList.reveal=async(item,options)=>{if(revealHook)await revealHook(item,provider);assert(provider.getParent(item));reveals.push({item,options});return reveal(item,options);};
     return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, acceptedStatus, ui,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
-        rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
+        rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',id:row.id}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',id:row.id,checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',id:row.id,checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
@@ -162,21 +164,21 @@ test('review list batch commands use only exact selected review rows', async () 
     const tree=f.ui.reviewList, row=f.rows()[0].children[0], group=f.rows()[0];
     tree.selection=[row];
     f.batchHook=async ()=>{throw Error('decision boundary');};
-    await f.handlers.get('localLatex.reviewListReject')();
+    await f.handlers.get('localLatex.reviewListReject')(row);
     let call=f.backendCalls.findLast(c=>c.args.includes('review-batch'));
     assert.equal(call.input.action,'reject'); assert.deepEqual(call.input.items,[{id:'1',version:'v1'}]);
     assert.equal(call.input.session,'batch');
     const count=f.backendCalls.length;
     tree.selection=[row,group]; await f.handlers.get('localLatex.reviewListDelete')();
     assert(!f.backendCalls.slice(count).some(c=>c.args.includes('review-batch')));
-    tree.selection=[row]; await f.handlers.get('localLatex.reviewListDelete')();
+    tree.selection=[row]; await f.handlers.get('localLatex.reviewListDelete')(row);
     assert(!f.backendCalls.slice(count).some(c=>c.args.includes('review-batch')), 'cancel does not write');
     f.vscode.window.showWarningMessage=async ()=> '删除审核项';
-    await f.handlers.get('localLatex.reviewListDelete')();
+    await f.handlers.get('localLatex.reviewListDelete')(row);
     call=f.backendCalls.findLast(c=>c.args.includes('review-batch'));
     assert.equal(call.input.action,'delete'); assert.deepEqual(call.input.items,[{id:'1',version:'v1'}]);
     f.edit.versions.push('v2'); const start=f.backendCalls.length;
-    await f.handlers.get('localLatex.reviewListReject')();
+    await f.handlers.get('localLatex.reviewListReject')(row);
     assert(!f.backendCalls.slice(start).some(c=>c.args.includes('review-batch')));
 });
 
@@ -235,7 +237,7 @@ test('successful decisions accumulate one expandable saved summary with exact ch
     await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     await f.receive({type:'accept',id:'1',version:'v1',option:'B',instance:'page'});
     f.batchHook=async()=>{f.allCards['2'].edit.status='accepted';return {accepted:['2']};};
-    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];
+    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     await f.handlers.get('localLatex.reviewListAccept')();
     assert.match(f.acceptedStatus.text,/已接收 2 项/);assert(!f.notices.some(message=>/已接收并保存/.test(message)));
     let details;f.vscode.window.showQuickPick=async choices=>{details=choices;};
@@ -256,7 +258,7 @@ for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated
     if(!onlySecond)meta[JSON.stringify([f.root,'.codex-review/state.json','batch','1'])]=nav1;
     await f.context.workspaceState.update('reviewPDFMeta',meta);
     f.batchHook=async()=>{for(const item of items)f.allCards[item.id].edit.status='accepted';return {accepted:['1','2']};};
-    f.ui.reviewList.selection=rows;await f.handlers.get('localLatex.reviewListAccept')();
+    f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1]));await f.handlers.get('localLatex.reviewListAccept')();
     await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     const calls=f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py')));
     assert.deepEqual(calls.map(call=>[call.args[call.args.indexOf('--document')+1],call.args[call.args.indexOf('--id')+1],call.args[call.args.indexOf('--version')+1]]).sort(),onlySecond?[['two.tex','2','v2']]:[['one.tex','1','v1'],['two.tex','2','v2']]);
@@ -275,7 +277,7 @@ test('batch schedules both associated PDFs even when returned cards fail', async
     }
     await f.context.workspaceState.update('reviewPDFMeta',meta);
     f.batchHook=async()=>{f.edit.status='accepted';f.allCards['2'].edit.status='accepted';return {accepted:['1','2'],cards_error:'fixture cards failed'};};
-    f.ui.reviewList.selection=rows;await f.handlers.get('localLatex.reviewListAccept')();await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
+    f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1]));await f.handlers.get('localLatex.reviewListAccept')();await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     assert.match(f.notices.findLast(message=>message.includes('fixture cards failed')),/接收已保存/);
     assert.deepEqual(f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).map(call=>call.args[call.args.indexOf('--id')+1]).sort(),['1','2']);
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
@@ -287,7 +289,7 @@ test('multi-selection survives page reveal and passes all exact targets in one b
     f.allCards['2']=structuredClone(f.data); f.allCards['2'].version='v2'; f.allCards['2'].edit.versions=['v2'];
     await f.ui.refresh({repo:f.root,owner:'reply.tex'});
     const [one,two]=f.rows()[0].children, tree=f.ui.reviewList;
-    tree.selection=[one,two]; f.batchHook=async ()=>{throw Error('decision boundary');};
+    f.select([one,two]); f.batchHook=async ()=>{throw Error('decision boundary');};
     await f.ui.open(one.command.arguments[0]);
     assert.deepEqual(tree.selection,[one,two]);
     await f.handlers.get('localLatex.reviewListAccept')();
@@ -297,6 +299,30 @@ test('multi-selection survives page reveal and passes all exact targets in one b
     assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v1'},{id:'2',version:'v2'}]);
 });
 
+test('checkboxes and explicit multi-selection retain exact targets while browsing', async () => {
+    const f=hostFixture({autoPDF:false}); await f.ui.ready;
+    for (const id of ['2','3','4']) {f.allCards[id]=structuredClone(f.data);f.allCards[id].version='v'+id;f.allCards[id].edit.versions=['v'+id];}
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    let rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.select([rows[0],rows[2]]);
+    rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.check([[rows[1],1]]);
+    rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.check([[rows[2],0]]);
+    rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.navigate(rows[3]);
+    assert.match(f.ui.reviewList.message,/已勾选 2 项/);
+    f.batchHook=async()=>{throw Error('decision boundary');};
+    await f.handlers.get('localLatex.reviewCheckedAccept')(rows[3]);
+    assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('decide-batch')).input.items.map(item=>item.id).sort(),['1','2']);
+    rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.check([[rows[0],0],[rows[1],0]]);
+    const calls=f.backendCalls.length;
+    await f.handlers.get('localLatex.reviewCheckedAccept')(rows[3]);
+    assert.equal(f.backendCalls.length,calls);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
 test('list batch cannot accept postponed items until the author restores them', async () => {
     const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
     f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
@@ -304,11 +330,11 @@ test('list batch cannot accept postponed items until the author restores them', 
     await f.receive({type:'postpone',instance:'page',id:c.id,version:c.version});
     const row=f.rows()[0].children.find(value=>value.reviewTarget?.id==='1');
     assert.match(row.description,/已暂缓/);
-    f.ui.reviewList.selection=[row]; f.batchHook=async()=>{throw Error('decision boundary');};
+    f.ui.reviewList.selection=[row];f.check(f.ui.reviewList.selection.map(row=>[row,1])); f.batchHook=async()=>{throw Error('decision boundary');};
     await f.handlers.get('localLatex.reviewListAccept')();
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));
     await f.ui.open(c); await f.receive({type:'restorePostponed',instance:'page',id:c.id,version:c.version});
-    f.ui.reviewList.selection=[f.rows()[0].children.find(value=>value.reviewTarget?.id==='1')];
+    f.ui.reviewList.selection=[f.rows()[0].children.find(value=>value.reviewTarget?.id==='1')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     await f.handlers.get('localLatex.reviewListAccept')();
     assert(f.backendCalls.some(call=>call.args.includes('decide-batch')));
 });
@@ -318,7 +344,7 @@ test('list selection opens the existing batch directory with exact unique items'
     f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
     await f.ui.open(f.ui.records.get('1').c); await f.receive({type:'ready',instance:'page'});
     const rows=f.rows()[0].children.filter(row=>row.reviewTarget);
-    f.ui.reviewList.selection=[rows[0],rows[1],rows[0]];
+    f.ui.reviewList.selection=[rows[0],rows[1],rows[0]];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     await f.handlers.get('localLatex.reviewListPrepare')();
     const packet=f.packets.findLast(p=>p.type==='selectedDirectory');
     assert.deepEqual(packet.items.map(i=>i.id),['1','2']);
@@ -332,7 +358,7 @@ test('list selection supersedes an older unfinished item open', async () => {
     let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);let once=true;
     f.inspectHook=async()=>{if(once){once=false;started();await gate;}return f.data;};
     const opening=f.handlers.get('localLatex.reviewWorkbench')(c);await running;
-    f.ui.reviewList.selection=rows;const preparing=f.handlers.get('localLatex.reviewListPrepare')();
+    f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1]));const preparing=f.handlers.get('localLatex.reviewListPrepare')();
     await preparing;release();await opening;await f.receive({type:'ready',instance:'page'});
     assert.deepEqual(f.packets.findLast(p=>p.type==='selectedDirectory')?.items.map(item=>item.id),['1','2'],JSON.stringify({notices:f.notices,packets:f.packets}));
     assert(!f.notices.some(message=>message.includes('所选项已变化')));
@@ -343,7 +369,7 @@ test('question view deduplicates one review item selected under two questions', 
     const f=hostFixture({questionStore:true,initialMode:'question',autoPDF:false});
     f.edit.questions=[{id:'Q1',file:'review.txt',quote:'First question'}, {id:'Q2',file:'review.txt',quote:'Second question'}];
     await f.ui.ready; const rows=f.rows().flatMap(group=>group.children||[]).filter(row=>row.reviewTarget);
-    assert.equal(rows.length,2); f.ui.reviewList.selection=rows; f.batchHook=async()=>{throw Error('decision boundary');};
+    assert.equal(rows.length,2); f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1])); f.batchHook=async()=>{throw Error('decision boundary');};
     await f.handlers.get('localLatex.reviewListReject')();
     assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v1'}]);
 });
@@ -515,7 +541,7 @@ test('directory shows unmatched question without offering invalid exception', as
     assert(f.rows().some(row=>String(row.label).includes('关联问题待核对')&&!row.command));
     assert(!f.rows().some(row=>row.command?.arguments?.[0]?.action==='exception'));
     reason='正文修改被拒绝';await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    assert(f.rows().some(row=>row.command?.arguments?.[0]?.action==='exception'));
+    assert(f.rows().some(row=>row.command?.command==='localLatex.reviewResponseStage' && String(row.label).includes('查看是否需要修改正文')));
 });
 
 test('phase page opens only selected question and editor shortcut targets its source', async () => {
@@ -1082,7 +1108,7 @@ test('a failed concurrent write does not discard an interrupted read-only refres
     f.cardsHook=async()=>{if(++reads===1){started();await gate;}};
     f.batchHook=async()=>{throw Error('fixture write failed');};
     f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');const pending=f.saved();await running;
-    f.ui.reviewList.selection=[f.rows()[0].children.find(x=>x.reviewTarget?.id==='2')];
+    f.ui.reviewList.selection=[f.rows()[0].children.find(x=>x.reviewTarget?.id==='2')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     const manual=f.handlers.get('localLatex.reviewListReject')();await waitUntil(()=>f.notices.some(n=>n.includes('fixture write failed')));
     release();await Promise.all([pending,manual]);await waitUntil(()=>f.ui.records.get('1')?.data.source.text===f.value);
     for(const item of f.context.subscriptions)item.dispose();
@@ -1092,7 +1118,7 @@ for (const blockedRead of [1,2]) test(`a later exact acceptance cancels display 
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
-    const row=f.rows()[0].children[0],c=row.command.arguments[0];f.ui.reviewList.selection=[row];
+    const row=f.rows()[0].children[0],c=row.command.arguments[0];f.ui.reviewList.selection=[row];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     let reads=0,started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
     f.inspectHook=async()=>{if(++reads===blockedRead){started();await gate;}return f.data;};
     const opening=f.ui.open(c);await running;
@@ -1116,7 +1142,7 @@ test('a later decision does not hide an unrelated display read failure', async t
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
-    const row=f.rows()[0].children[0],c=row.command.arguments[0];f.ui.reviewList.selection=[row];
+    const row=f.rows()[0].children[0],c=row.command.arguments[0];f.ui.reviewList.selection=[row];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
     f.inspectHook=async()=>{started();await gate;throw Error('fixture read failed');};
     const opening=f.ui.open(c);await running;
@@ -1134,7 +1160,7 @@ test('an expired window waits for a manual operation and then synchronizes', asy
     let started,release,synced;const running=new Promise(r=>started=r),done=new Promise(r=>synced=r);
     f.batchHook=async()=>{started();await new Promise(r=>release=r);f.allCards['2'].edit.status='rejected';return {};};
     f.syncHook=async()=>{synced();return {changed:false,items:[],conflicts:[]};};
-    const row=f.rows()[0].children.find(x=>x.reviewTarget?.id==='2');f.ui.reviewList.selection=[row];
+    const row=f.rows()[0].children.find(x=>x.reviewTarget?.id==='2');f.ui.reviewList.selection=[row];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     const manual=f.handlers.get('localLatex.reviewListReject')();await running;
     t.mock.timers.tick(300000);await new Promise(r=>setImmediate(r));
     assert(!f.backendCalls.some(call=>call.args.includes('sync-saved')));
@@ -1364,7 +1390,7 @@ test('batch rejection marks an associated PDF stale and an older build cannot re
     const running=new Promise(resolve=>{started=resolve;}), gate=new Promise(resolve=>{release=resolve;});
     f.pdfHook=async()=>{started(); await gate;};
     const old=f.ui.preview(c); await running;
-    f.ui.reviewList.selection=[f.rows()[0].children[0]];
+    f.ui.reviewList.selection=[f.rows()[0].children[0]];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     f.batchHook=async()=>{f.edit.status='rejected'; return {};};
     await f.handlers.get('localLatex.reviewListReject')();
     assert.match(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,/PDF 待更新/);
@@ -1391,7 +1417,7 @@ test('rejecting another candidate does not cancel a formal source PDF', async ()
     let started,release; const running=new Promise(r=>started=r), gate=new Promise(r=>release=r);
     f.pdfHook=async()=>{started(); await gate;};
     await f.receive({type:'sourcePDF',id:c.id,version:c.version,option:'A'}); await running;
-    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];
+    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     f.batchHook=async()=>{f.allCards['2'].edit.status='rejected';return {};};
     await f.handlers.get('localLatex.reviewListReject')(); release(); await f.ui.whenPDFIdle();
     assert.equal(f.packets.filter(p=>p.type==='pdfStatus').at(-1).message,'正式 PDF 最新；不含未接收候选');
@@ -1419,7 +1445,7 @@ for (const action of ['reject', 'delete']) test(`first PDF snapshot is invalidat
     const running=new Promise(resolve=>{started=resolve;}), gate=new Promise(resolve=>{release=resolve;});
     f.pdfHook=async()=>{started(); await gate; return {shown_ids:['1','2'],inputs:{items:{'1':{version:'v1',option:'A'},'2':{version:'v1',option:'A'}}}};};
     const old=f.ui.preview(c); await running;
-    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];
+    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     f.vscode.window.showWarningMessage=async()=>'删除审核项';
     f.batchHook=async()=>{if(action==='delete') delete f.allCards['2']; else f.allCards['2'].edit.status='rejected'; return {};};
     await f.handlers.get(action==='delete' ? 'localLatex.reviewListDelete' : 'localLatex.reviewListReject')();

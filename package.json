@@ -177,6 +177,17 @@
         "icon": "$(close)"
       },
       {
+        "command": "localLatex.reviewListSelectionHelp",
+        "title": "多选审核项：勾选复选框，或按住 Ctrl 单击；Shift 可连续选择",
+        "category": "LaTeX 审核",
+        "icon": "$(checklist)"
+      },
+      {"command":"localLatex.reviewCheckedPrepare","title":"对所选审核项选择方案或填写共同要求","category":"LaTeX 审核","icon":"$(list-selection)"},
+      {"command":"localLatex.reviewCheckedAccept","title":"接收所选推荐项","category":"LaTeX 审核","icon":"$(check-all)"},
+      {"command":"localLatex.reviewCheckedReject","title":"拒绝所选审核项","category":"LaTeX 审核","icon":"$(discard)"},
+      {"command":"localLatex.reviewCheckedDelete","title":"删除所选审核项","category":"LaTeX 审核","icon":"$(trash)"},
+      {"command":"localLatex.reviewListCollapseAll","title":"折叠全部审核项","category":"LaTeX 审核","icon":"$(collapse-all)"},
+      {
         "command": "localLatex.reviewListPrepare",
         "title": "对所选审核项选择方案或填写共同要求",
         "category": "LaTeX 审核",
@@ -459,16 +470,18 @@
     ],
     "menus": {
       "view/title": [
-        {"command":"localLatex.reviewListPrepare", "when":"view == texscholar.reviewList", "group":"navigation@5"},
-        {"command":"localLatex.reviewListAccept", "when":"view == texscholar.reviewList", "group":"navigation@10"},
-        {"command":"localLatex.reviewListReject", "when":"view == texscholar.reviewList", "group":"navigation@20"},
-        {"command":"localLatex.reviewListDelete", "when":"view == texscholar.reviewList", "group":"navigation@30"}
+        {"command":"localLatex.reviewListSelectionHelp", "when":"view == texscholar.reviewList", "group":"navigation@4"},
+        {"command":"localLatex.reviewListCollapseAll", "when":"view == texscholar.reviewList", "group":"navigation@3"},
+        {"command":"localLatex.reviewCheckedPrepare", "when":"view == texscholar.reviewList", "group":"navigation@5"},
+        {"command":"localLatex.reviewCheckedAccept", "when":"view == texscholar.reviewList", "group":"navigation@10"},
+        {"command":"localLatex.reviewCheckedReject", "when":"view == texscholar.reviewList", "group":"navigation@20"},
+        {"command":"localLatex.reviewCheckedDelete", "when":"view == texscholar.reviewList", "group":"navigation@30"}
       ],
-      "view/item/context": [
-        {"command":"localLatex.reviewListPrepare", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@5"},
-        {"command":"localLatex.reviewListAccept", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@10"},
-        {"command":"localLatex.reviewListReject", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@20"},
-        {"command":"localLatex.reviewListDelete", "when":"view == texscholar.reviewList && viewItem == reviewItem", "group":"review@30"}
+      "webview/context": [
+        {"command":"localLatex.reviewListPrepare", "when":"webviewId == texscholar.reviewList && webviewSection == reviewItem", "group":"review@5"},
+        {"command":"localLatex.reviewListAccept", "when":"webviewId == texscholar.reviewList && webviewSection == reviewItem", "group":"review@10"},
+        {"command":"localLatex.reviewListReject", "when":"webviewId == texscholar.reviewList && webviewSection == reviewItem", "group":"review@20"},
+        {"command":"localLatex.reviewListDelete", "when":"webviewId == texscholar.reviewList && webviewSection == reviewItem", "group":"review@30"}
       ],
       "explorer/context": [
         {
@@ -1167,6 +1180,7 @@
         {
           "id": "texscholar.reviewList",
           "name": "论文审核编号",
+          "type": "webview",
           "when": "localLatex.hasTeXProject"
         }
       ]

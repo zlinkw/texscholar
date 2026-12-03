@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+BD（待总控复审）：阶段行仅打开准确问题的中央详情，完整显示原文、状态与关联文稿，显式确认仅登记本题无需修改正文；回复须另行准备候选并由作者接收后写入。原生树的选择事件不携带 Ctrl/Shift，无法可靠区分取消与普通浏览；因此底部同一面板采用受控树，复选框、Ctrl 和 Shift 共用显式选择，浏览不改集合，批量命令不以浏览行补选，保留分组、批注、键盘、折叠和右键。真实旧版复现为点击阶段行直接弹确认；用户报告的普通单击为何触发另一题，现有证据不能确定。
+
+BD-ui-green5 和 confirm2 在私有 Stable 实际查看长问题、关联原文、取消/返回及对准确问题确认，确认前后回复正文不变；BD-mcp-response2 以同一虚构项目的真实隔离 stdio 登记角色、准备块、提交并读回回复候选，正文未写入；BD-ui-response 实际接收 B 后才写入 B。该 UI 运行另有夹具对第二项目的角色扫描被隔离守卫拒绝的红色提示，故不称整次运行无错误。BD-ui-webmouse2、webreject、webdelete 分别真实鼠标混用选择、浏览并接收/拒绝/删除，核对仅选定项发生变化；webkeys 覆盖键盘，webphase 核准确问题；webfinal4 使用最终代码真实 Shift 连选、悬停说明及右键，host/observer 均 exit 0、默认桌面前中后 HWND 相同、私有桌面关闭，截图逐张实看。悬停说明的最终界面截图已实看。Node 相关测试 198 项 exit 0，发行资源清单已包含新运行文件，未构建或发行。
+
+真实失败均保留在 D:/latex-writing-checks/review-pdf-insertion-20261201/BD-*：阶段返回最初有状态形状错误，已修复；原生多选曾出现回弹、漏取消和标题动作误用浏览行，后改受控树及独立标题命令。若干观察器因坐标、异步时序或 webview OOPIF 不可直接检查而失败；Node 首次缺测试根目录环境变量失败。BD-mcp-response 首次未指定固定块而失败，response2 按真实契约通过。
+
+BD-ui-webfinal 准备夹具时缺少隔离 support，先导入失败，重试对虚构项目向默认审核宿主管道发送一次 reserve 请求，被宿主拒绝，未执行 apply/finalize，未提交正文；这次访问违反隔离边界。原目录及日志保留，未重放。后续新夹具在同进程业务前核实支持模块、FakeHost、准确项目根和专属非默认端点，缺支持和错误根的探针均在业务操作前失败；webfinal2 的宿主启动因未注入原夹具的隔离 MCP 配置而未就绪，观察器超时，已结束该私有宿主，默认桌面 HWND 未变、私有桌面关闭；webfinal3 补齐夹具配置后通过；webfinal4 的 FakeHost 项目根收紧为精确匹配后再次通过。未触真实论文，未跑性能测试。
+
 BC 发行完成：0.9.98 唯一构建源码 `b92e259be3df9a0597e7c3e27e3fe525b211d6c3`；资格检查、隔离 MCP 一项、发行工具七项及唯一 build.py 构建均 exit 0。附注 tag 对象 `cdfb4dc6decdcbf2eb02d4a062546412b3bd6fd6` 指向构建源码并记录 VSIX 和源码包 SHA256；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.98) 非草稿且非预发行，三个附件 API digest 与本地一致。VSIX `04f51bd214147b2dcd91d02eea60b06f88f1322230c283d3500c65d05a428d8f`，源码包 `9452ad72441ce7d94817e6d2ba3d7b233305154b4db8a0e8fe4b8aba73b9b7cb`，SHA256SUMS `5e4657fa98ca6b242febccbc5e2cd3441ccec2052d4c3265e739630bddb92720`。
 
 同一 VSIX 无 force 安装 exit 0；CLI、manifest 及 extensions.json 核实 `local-research.latex-writing-tools` 0.9.98、source=vsix、pinned。安装输出的 Node DEP0169 警告保留。实际命令、日志、退出码及元数据在 D:/latex-writing-checks/review-pdf-insertion-20261201/BC-delivery-*；未做包后冒烟，未重载或重启，活动宿主和 MCP 加载状态未知。
