@@ -7,6 +7,19 @@ test('batch eligibility excludes deferred, conflicting and unready items', () =>
     for (const item of [{postponed:true},{conflict:true},{source_match:false},{readiness:{ready:false}}]) assert.equal(batchEligible(item),false);
 });
 
+test('batch preflight returns exact conflicts without accepting a subset', async () => {
+    let receive,calls=0;const messages=[];
+    const make=id=>({c:{repo:'/fixture',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'old',source_match:true,edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'new',changes:[]}]}});
+    const records=new Map(['1','2'].map(id=>[id,make(id)]));
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={session:()=> 's',read:async c=>records.get(c.id).data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],
+        acceptBatch:async()=>{calls++;const error=Error('preflight');error.batchConflicts=[{id:'1',other:'2',error:'ranges overlap'}];throw error;}};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(records);await view.show(records.get('1').c);await receive({type:'ready',instance:'page'});
+    await receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'s',items:[{id:'1',version:'v1',option:'A'},{id:'2',version:'v1',option:'A'}]});
+    assert.equal(calls,1);assert.deepEqual(messages.findLast(m=>m.type==='batchConflicts').conflicts,[{id:'1',other:'2',error:'ranges overlap'}]);
+    assert([...records.values()].every(row=>row.data.edit.status==='pending'));
+});
+
 test('select all persists and redraws once while preserving choices and eligibility', () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     for (const type of ['selectAll','questionSelectAll']) {
@@ -1322,7 +1335,7 @@ test('postponed queue persists per project and session without changing review s
     assert.equal(view.active.id,'2'); assert.equal(d1.edit.status,'pending');
     assert.deepEqual(values.reviewPostponed[JSON.stringify(['/fixture','state','round-one'])],['1']);
     await receive({type:'acceptBatch',instance:'page',id:'2',version:'v1',session:'round-one',items:[{id:'1',version:'v1',option:'A'}]});
-    assert(messages.some(m=>m.error && m.message.includes('已暂缓或定位冲突')));
+    assert(messages.some(m=>m.type==='batchConflicts' && m.conflicts.some(row=>row.id==='1' && row.error.includes('已暂缓'))));
     await receive({type:'filter',filter:{query:'',kind:'',notes:false,queue:'deferred'}});
     await receive({type:'switch',instance:'page',id:'2',version:'v1',target:'1'});
     assert.equal(view.active.id,'1');

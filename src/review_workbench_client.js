@@ -11,6 +11,7 @@ let changeCursor;
 let directoryCursor, localFeedback;
 let stashes = [], questionRows = [];
 const batchSelection = new Map();
+let batchProblems = [];
 const noteSelection = new Map();
 let feedbackRows = [];
 const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse', 'confirmResponseException']);
@@ -454,7 +455,8 @@ function selectedCount() {
         const origins = questionRows.filter(row=>row.entries.some(entry=>entry.id===selected.id)).map(row=>[row.question.id,row.question.file,row.question.quote].join(' · '));
         const row = document.createElement('div');
         const button = document.createElement('button'); button.className = 'secondary'; button.dataset.action = 'switch'; button.dataset.target = selected.id;
-        button.textContent = selected.id + ' · ' + (item?.file || '位置不可用') + ' · ' + (origins.join(' / ') || '未绑定问题') + (invalid ? ' · 已变化、暂缓或冲突，需重核' : ' · 有效') + (item?.unheld_requests ? ' · 接收将精简未暂留批注' : ''); button.disabled = !item || !!waiting;
+        const problems=batchProblems.filter(problem=>problem.id===selected.id || problem.other===selected.id);
+        button.textContent = selected.id + ' · ' + (item?.file || '位置不可用') + ' · ' + (origins.join(' / ') || '未绑定问题') + (invalid ? ' · 已变化、暂缓或冲突，需重核' : ' · 有效') + (item?.unheld_requests ? ' · 接收将精简未暂留批注' : '') + problems.map(problem=>' · 上次预检：'+problem.error+(problem.other ? '（'+problem.id+' 与 '+problem.other+'）' : '')).join(''); button.disabled = !item || !!waiting;
         const choice = document.createElement('select'); choice.setAttribute('aria-label', selected.id + ' 已选方案');
         for (const label of item?.options || [selected.option]) {const option=document.createElement('option');option.value=label;option.textContent=label;choice.appendChild(option);}
         choice.value=selected.option;choice.disabled=invalid || !!waiting || coordinating;
@@ -464,6 +466,13 @@ function selectedCount() {
         row.append(button,choice,remove);$('staleSelections').appendChild(row);
     }
     const accept = document.querySelector('[data-action="acceptBatch"]');
+    const previewFiles=new Map();
+    for (const selected of batchSelection.values()) {
+        const item=directoryItems.find(row=>row.id===selected.id);
+        const file=item?.file || '文件不可用';if(!previewFiles.has(file))previewFiles.set(file,[]);
+        previewFiles.get(file).push(selected.id+' · 方案 '+selected.option+(item?.unheld_requests ? ' · 未暂留批注 '+item.unheld_requests+' 条将精简' : '')+(item?.pdf_associated ? ' · 已关联审核 PDF' : ' · 未关联审核 PDF'));
+    }
+    $('batchPreview').textContent=[...previewFiles].map(([file,rows])=>file+'\n  '+rows.join('\n  ')).join('\n') || '请先选择审核项。';
     accept.disabled = !batchSelection.size || !!stale.length || !!waiting || coordinating || unavailable || conflict;
     accept.title = !batchSelection.size ? '请先选择要接收的审核项及方案。' : stale.length ? '请定位并重新选择所有失效项，或明确取消选择。' : '接收所选项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     const inQuestion = questionItemIds();
@@ -1393,7 +1402,7 @@ document.addEventListener('click', event => {
         }
         saveBatchSelection();selectedCount();return;
     }
-    if (type === 'clearSelection') {batchSelection.clear(); saveBatchSelection(); filterDirectory(); return;}
+    if (type === 'clearSelection') {batchSelection.clear();batchProblems=[]; saveBatchSelection(); filterDirectory(); return;}
     if (type === 'acceptBatch') {send(type,{items:[...batchSelection.values()], session:currentSession}); return;}
     if (type === 'batchNote') {send(type,{items:[...batchSelection.values()].map(item => $('batchNoteScope').value === 'chosen' ? item : {id:item.id,version:item.version}),session:currentSession,text:$('batchNote').value,purpose:$('batchPurpose').value,scope:$('batchNoteScope').value}); return;}
     if (type === 'directory') {filterDirectory(); $('directoryDialog').showModal(); $('directoryQuery').focus(); return;}
@@ -1547,6 +1556,7 @@ window.addEventListener('message', ({data: message}) => {
     if (message.type === 'coordinating') {coordinating = message.busy; buttons(); return;}
     if (message.type === 'batchAccepted') {
         if (current?.repo === message.repo && current.owner === message.owner && currentSession === message.session) {
+            batchProblems=[];
             for (const item of message.items) {
                 const selected = batchSelection.get(item.id);
                 if (selected?.version === item.version) batchSelection.delete(item.id);
@@ -1599,6 +1609,7 @@ window.addEventListener('message', ({data: message}) => {
     if (message.type === 'excerptViews') {data.excerpt_views = message.views; data.excerpt_conflict = message.conflict; keepReading(renderReadings); return;}
     if (message.type === 'pdfStatus') {pdfStatus(message.message); return;}
     if (message.type === 'syncStatus') {$('syncStatus').textContent=message.message;return;}
+    if (message.type === 'batchConflicts') {batchProblems=message.conflicts;selectedCount();status(message.message,true);if (!$('directoryDialog').open) $('directoryDialog').showModal();return;}
     if (message.type === 'locationStatus') {
         const oldBlock = data.block, changed = oldBlock?.text !== message.block?.text;
         const sourceDirty = oldBlock && $('blockSource').value !== oldBlock.text.replace(/\r\n/g, '\n');
@@ -1656,7 +1667,7 @@ window.addEventListener('message', ({data: message}) => {
         const saved = message.type === 'saved';
         const refresh = !saved && current && current.repo === message.c.repo && current.owner === message.c.owner && current.id === message.c.id;
         const oldOptions = options;
-        if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) selectedQuestion = message.questionPosition || '';
+        if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) {selectedQuestion = message.questionPosition || '';batchProblems=[];}
         if (Array.isArray(message.batchItems)) {batchSelection.clear(); for (const item of message.batchItems) batchSelection.set(item.id,item);}
         else if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) batchSelection.clear();
         if (Array.isArray(message.noteItems)) {noteSelection.clear(); for (const item of message.noteItems) noteSelection.set(noteKey(item),item);}

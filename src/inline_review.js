@@ -1049,7 +1049,14 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (verifyScope) {verifyScope(); workbench.assertBatchSafe();}
         workbench.assertAcceptable(items);
-        const result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);
+        let result;
+        try {result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);}
+        catch (error) {
+            let detail;
+            try {detail=JSON.parse(error.message);} catch {throw error;}
+            if (!Array.isArray(detail.conflicts) || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) throw error;
+            error.batchConflicts=detail.conflicts;throw error;
+        }
         const completed=items.filter(item=>result.accepted.includes(item.id));
         const jobs=completed.map(item=>({c:item,navigation:pdfNavigation(item,session)})).filter(job=>job.navigation);
         rememberDecisions(completed,session);
@@ -1324,7 +1331,7 @@ function createInlineReview(vscode, context, execute = run) {
         openQuestionEntry: async (c, id, version) => openRelatedItem({...c,id,version}),
         trace: value => diagnostics?.appendLine(JSON.stringify(value)),
         directory: () => Object.entries(latestReviewState?.edits || {}).map(([id, edit]) => ({id, file: edit.file, kind: edit.kind, status: edit.status,
-            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, freshness:edit.freshness, deps:edit.deps, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length, unheld_requests:unresolvedFeedback(edit).filter(row=>!row.note.held).length})),
+            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, freshness:edit.freshness, deps:edit.deps, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length, unheld_requests:unresolvedFeedback(edit).filter(row=>!row.note.held).length, pdf_associated:!!pdfNavigation({...activeScope,id},batch)})),
         pdfStatus: c => {
             const entry = workbenchPDFStatus.get(choiceKey(c));
             return entry && entry.version === c.version && entry.option === selectedOption(c) ? entry.text : 'PDF 尚未核对／待更新';

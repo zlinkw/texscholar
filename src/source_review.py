@@ -70,6 +70,11 @@ def discard_completed_feedback(edit):
 class Conflict(ValueError):
     pass
 
+class BatchConflict(Conflict):
+    def __init__(self, conflicts):
+        self.conflicts = conflicts
+        super().__init__('Batch preflight failed; no decisions saved: ' + json.dumps(conflicts, ensure_ascii=False))
+
 
 def protect_excerpt_slots(text, start, end, replacement):
     from review_excerpts import protect
@@ -2074,7 +2079,7 @@ class Review:
                     if max(a, x) < min(b, y) or a == b and x < a < y or x == y and a < x < b:
                         conflicts.append({'id': id_, 'other': other, 'error': 'Overlapping selected edits'})
         if conflicts:
-            raise Conflict('Batch preflight failed; no decisions saved: ' + json.dumps(conflicts, ensure_ascii=False))
+            raise BatchConflict(conflicts)
         # Locate remaining items before applying any edits, then transform exact
         # offsets through the verified patch. Same-point insertions follow request order.
         remaining = {}
@@ -3154,5 +3159,8 @@ if __name__ == "__main__":
     try:
         main()
     except (Conflict, KeyError, OSError, json.JSONDecodeError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        result = {"error": str(exc)}
+        if isinstance(exc, BatchConflict):
+            result['conflicts'] = exc.conflicts
+        print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
         sys.exit(2)
