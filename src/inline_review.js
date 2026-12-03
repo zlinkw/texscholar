@@ -7,6 +7,22 @@ const crypto = require('node:crypto');
 const positions = require('./review_positions');
 const reviewStyle = require('./review_style');
 const OPEN = new Set(['pending', 'rework']);
+
+function reconcileBatch(attempt, scope, state) {
+    return attempt.items.map(item => {
+        const edit = state?.edits?.[item.id];
+        let result = '证据不足';
+        if (attempt.repo === scope.repo && attempt.owner === scope.owner && state && !state.interrupted && state.session === attempt.session && edit) {
+            const versions = edit.versions || [];
+            if (OPEN.has(edit.status) && versions.at(-1) === item.version) result = '仍待审';
+            if (edit.status === 'accepted') {
+                const fact = versions.length ? {version:versions.at(-1), option:edit.accepted_option} : edit.accepted_fact;
+                if (fact?.version === item.version && fact.option === item.option) result = '该版本及方案已接收';
+            }
+        }
+        return {...item, result};
+    });
+}
 const EXCLUDE = '**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**';
 const TRANSLATORS = {google: 'Google', googleapi: 'Google（googleapis）', bing: 'Bing', deepl: 'DeepL 网页版', transmart: '腾讯 TranSmart'};
 class StaleReview extends Error {}
@@ -250,7 +266,7 @@ function createInlineReview(vscode, context, execute = run) {
     let pdfRun;
     let pdfRequestWrites = Promise.resolve();
     const acceptedPDFPreparations = new Set();
-    let affectedPDFScope, affectedPDFs = [];
+    let affectedPDFScope, affectedPDFs = [], uncertainBatch;
     const previewChoices = new Map(), workbenchPDFStatus = new Map(), pdfIntents = new Map();
     let latestReviewState, latestReviewScope, questionLocations = new Map();
     const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
@@ -1055,13 +1071,15 @@ function createInlineReview(vscode, context, execute = run) {
         if (verifyScope) {verifyScope(); workbench.assertBatchSafe();}
         workbench.assertAcceptable(items);
         let result;
+        uncertainBatch = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
         try {result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);}
         catch (error) {
             let detail;
             try {detail=JSON.parse(error.message);} catch {throw error;}
             if (!Array.isArray(detail.conflicts) || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) throw error;
-            error.batchConflicts=detail.conflicts;throw error;
+            uncertainBatch = undefined;error.batchConflicts=detail.conflicts;throw error;
         }
+        uncertainBatch = undefined;
         const completed=items.filter(item=>result.accepted.includes(item.id));
         const jobs=completed.map(item=>({c:item,navigation:pdfNavigation(item,session)})).filter(job=>job.navigation);
         rememberDecisions(completed,session);
@@ -1465,6 +1483,13 @@ function createInlineReview(vscode, context, execute = run) {
         accept: c => exclusive(() => accept(c)), reject: c => exclusive(() => reject(c)),
         queueChanged: updateList,
         acceptBatch: (items, session) => exclusive(() => acceptBatch(items, session)),
+        async checkLastBatch(c) {
+            const attempt = uncertainBatch;
+            if (!attempt) return [];
+            const sameScope = attempt.repo === c.repo && attempt.owner === c.owner;
+            const state = sameScope ? await backend(c, ['status']) : undefined;
+            return reconcileBatch(attempt, c, uncertainBatch === attempt ? state : undefined);
+        },
         relocate: c => exclusive(() => relocate(c)),
         backupStatus: c => require('./backup').automaticStatus(c.repo),
         retryBackup: c => scheduleBackup(c, '重试'),
@@ -2102,4 +2127,4 @@ function createInlineReview(vscode, context, execute = run) {
         workbench, whenPDFIdle: async () => {await Promise.all([...acceptedPDFPreparations]); await pdfRun;}, ready: startup};
 }
 function activate(context) { return createInlineReview(require('vscode'), context); }
-module.exports = {activate, createInlineReview, markedWords, displayText, summary, deletionPreview, questionRows};
+module.exports = {activate, createInlineReview, markedWords, displayText, summary, deletionPreview, questionRows, reconcileBatch};

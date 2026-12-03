@@ -13,6 +13,24 @@ async function waitUntil(predicate) {
 }
 const {view, locateDisplay} = require('./review_positions');
 
+test('uncertain batch reconciliation requires exact session, version and chosen option', () => {
+    const {reconcileBatch} = require('./inline_review');
+    const attempt={repo:'/paper',owner:'state',session:'round',items:['1','2','3','4','5'].map(id=>({id,version:'v1',option:'B'}))};
+    const state={session:'round',edits:{
+        '1':{status:'accepted',versions:['v1'],accepted_option:'B'},
+        '2':{status:'pending',versions:['v1']},
+        '3':{status:'accepted',versions:[],accepted_fact:{version:'v1',option:'B'}},
+        '4':{status:'accepted',versions:['v1'],accepted_option:'A'},
+        '5':{status:'accepted',versions:[]}
+    }};
+    const results=(scope,s)=>reconcileBatch(attempt,scope,s).map(row=>row.result);
+    const scope={repo:'/paper',owner:'state'};
+    assert.deepEqual(results(scope,state),['该版本及方案已接收','仍待审','该版本及方案已接收','证据不足','证据不足']);
+    for (const [s,t] of [[{...scope,repo:'/other'},state],[scope,{...state,session:'next'}],[scope,{...state,interrupted:true}]])
+        assert(results(s,t).every(value=>value==='证据不足'));
+    assert.equal(results(scope,{...state,edits:{'2':{status:'pending',versions:['v2']}}})[1],'证据不足');
+});
+
 test('one PDF queue coalesces pending document updates and preserves running work and errors', async () => {
     const text = fs.readFileSync(require.resolve('./inline_review'), 'utf8');
     const scheduler = text.slice(text.indexOf('    function schedulePDF('), text.indexOf('    async function queueAcceptedPDF('));

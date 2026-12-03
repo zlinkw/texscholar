@@ -1385,6 +1385,7 @@ document.addEventListener('click', event => {
     const button = event.target.closest('button[data-action]');
     if (!button) return;
     const type = button.dataset.action, option = button.dataset.option;
+    if (type === 'checkLastBatch') {send(type,{},false); return;}
     localFeedback = feedbackFor(button);
     const menu = button.closest('.more'); if (menu) menu.open = false;
     if (type === 'toolbarSettings') {toolbarDraft={order:[...toolbar.order],visible:[...toolbar.visible]}; $('toolbarStatus').textContent=''; renderToolbarChoices(); $('toolbarDialog').showModal(); return;}
@@ -1668,6 +1669,11 @@ window.addEventListener('message', ({data: message}) => {
         renderNotes(data.edit.requests || []); draftWarning(); dirty(); return;}
     if (message.type === 'titles') {data.edit.location = message.location; $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + ' · ' + (message.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length); renderDirectory(message.directory); return;}
     if (message.type === 'titleStatus') {$('titleStatus').textContent = message.message; return;}
+    if (message.type === 'batchCheck') {
+        $('batchCheck').textContent = message.error ? '核对失败：' + message.error : message.rows.length ?
+            '只读核对，不重发决定：\n' + message.rows.map(row => row.id + ' · ' + row.version + ' · ' + row.option + '：' + row.result).join('\n') : '没有结果不明的批量接收记录。';
+        return;
+    }
     if (message.type === 'backupStatus') {$('backupStatus').textContent = message.message || '后台 Git 备份尚无任务'; if (['failed','local'].includes(message.status)) $('backupDetails').open=true; return;}
     if (message.type === 'directory') {renderDirectory(message.directory); return;}
     if (message.type === 'feedbackRows') {feedbackRows = message.rows; renderFeedbackManager(); return;}
@@ -1707,7 +1713,7 @@ window.addEventListener('message', ({data: message}) => {
         const saved = message.type === 'saved';
         const refresh = !saved && current && current.repo === message.c.repo && current.owner === message.c.owner && current.id === message.c.id;
         const oldOptions = options;
-        if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) {selectedQuestion = message.questionPosition || '';batchProblems=[];}
+        if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) {selectedQuestion = message.questionPosition || '';batchProblems=[];$('batchCheck').textContent='';}
         if (Array.isArray(message.batchItems)) {batchSelection.clear(); for (const item of message.batchItems) batchSelection.set(item.id,item);}
         else if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) batchSelection.clear();
         if (Array.isArray(message.noteItems)) {noteSelection.clear(); for (const item of message.noteItems) noteSelection.set(noteKey(item),item);}
