@@ -2354,6 +2354,29 @@ class MCP(unittest.TestCase):
         comments=json.dumps(packet['context']['author_comments'],ensure_ascii=False)
         self.assertIn('Actual author note.',comments);self.assertNotIn('Example only.',comments)
 
+    def test_active_section_catalog_and_physical_reference_offsets(self):
+        from ai_context import section_catalog, section_span
+        from reference_context import read_references, read_usages
+        from source_review import body
+        state = '% CODEX-REVIEW-STATE-BEGIN\n% private state\n% CODEX-REVIEW-STATE-END\n'
+        source = ('\\documentclass{article}\n\\begin{document}\n' + state +
+                  '\\let\\savedsection\\section\n\\newcommand{\\example}{\\section{Hidden}}\n'
+                  '\\NewDocumentCommand{\\exampletwo}{m}{\\section{Hidden again}}\n'
+                  '\\begin{comment}\n\\section{Ignored}\n\\cite{ignored}\n\\end{comment}\n'
+                  '{\\section{Grouped}\nGroup text.}\n\\section{Last}\n'
+                  'Final text \\cite{visible} \\label{here}.\n\\end{document}\nAfter document.\n')
+        (self.root/'main.tex').write_text(source, encoding='utf-8', newline='')
+        catalog=section_catalog(source)
+        self.assertEqual([x['section'] for x in catalog], [r'\section{Grouped}', r'\section{Last}'])
+        self.assertEqual(catalog[0]['line'], source[:source.index(r'\section{Grouped}')].count('\n')+1)
+        clean=body(source); start,end=section_span(clean,r'\section{Last}')
+        self.assertEqual(clean[end:end+len(r'\end{document}')],r'\end{document}')
+        label=read_references(self.root,[{'kind':'label','key':'here','files':['main.tex']}])[0]['matches'][0]
+        self.assertEqual(source[label['match_start']:label['match_end']],r'\label{here}')
+        self.assertNotIn('private state', label['text'])
+        self.assertFalse(read_usages(self.root,'citation','ignored',['main.tex'])['matches'])
+        self.assertEqual(len(read_usages(self.root,'citation','visible',['main.tex'])['matches']),1)
+
     def test_explicit_reference_usages_skip_comments_and_verbatim(self):
         source='\\citep[see]{one, two}\n% \\cite{two}\n\\begin{verbatim}\n\\cite{two}\n\\end{verbatim}\n\\cref{fig:a,fig:b}\n'
         (self.root/'uses.tex').write_text(source,encoding='utf-8')

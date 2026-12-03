@@ -641,7 +641,7 @@ class Server:
             from reference_context import source_path
             path = source_path(root, args.get('file'), {'.tex'})
             raw = path.read_bytes()
-            sections = section_catalog(body(raw.decode('utf-8-sig')))
+            sections = section_catalog(raw.decode('utf-8-sig'))
             sections = [{**item, 'selector': {'file': args['file'], **{key: item[key] for key in ('section', 'left', 'right')},
                                                'include_subsections': True}} for item in sections]
             if path.read_bytes() != raw:

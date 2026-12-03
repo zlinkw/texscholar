@@ -1,7 +1,7 @@
 """Read-only source scopes and comment roles for AI; never editing boundaries."""
 import re
-from source_review import Conflict, locate, locate_question
-from review_pdf import _command, _environment_end, heading_end
+from source_review import BEGIN, END, Conflict, body, locate, locate_question, split_state
+from review_pdf import _command, _environment_end, group_end, heading_end, skip_space
 
 
 class SectionSelectionConflict(Conflict):
@@ -20,7 +20,7 @@ def paragraph_context(text, start, end):
 def section_headings(text):
     """Return active heading positions and levels, excluding comments and literals."""
     levels = {name: i for i, name in enumerate(('part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'))}
-    headings, depth, cursor = [], 0, 0
+    headings, cursor = [], 0
     while cursor < len(text):
         char = text[cursor]
         if char == '%':
@@ -28,20 +28,49 @@ def section_headings(text):
             cursor = len(text) if end < 0 else end + 1
             continue
         if char == '\\':
-            literal = re.match(r'\\begin\{(verbatim\*?|lstlisting|minted)\}', text[cursor:])
+            literal = re.match(r'\\begin\{(verbatim\*?|lstlisting|minted|comment)\}', text[cursor:])
             if literal:
-                cursor = _environment_end(text, cursor)
+                if literal[1] == 'comment':
+                    end = text.find(r'\end{comment}', cursor + literal.end())
+                    cursor = len(text) if end < 0 else end + len(r'\end{comment}')
+                else:
+                    cursor = _environment_end(text, cursor)
                 continue
             token, end = _command(text, cursor)
             name = token[1:].rstrip('*')
-            if depth == 0 and name in levels:
-                headings.append((cursor, levels[name]))
+            if name in {'newcommand', 'renewcommand', 'providecommand', 'DeclareRobustCommand', 'NewDocumentCommand', 'RenewDocumentCommand', 'ProvideDocumentCommand', 'DeclareDocumentCommand', 'def', 'gdef', 'edef', 'xdef'}:
+                at = skip_space(text, end)
+                if at < len(text) and text[at] == '{':
+                    at = group_end(text, at)
+                elif at < len(text) and text[at] == '\\':
+                    _, at = _command(text, at)
+                at = skip_space(text, at)
+                if name.endswith('def'):
+                    while at < len(text) and text[at] != '{': at += 1
+                else:
+                    while at < len(text) and text[at] == '[': at = skip_space(text, group_end(text, at, '[', ']'))
+                    if name.endswith('DocumentCommand') and at < len(text) and text[at] == '{':
+                        at = skip_space(text, group_end(text, at))
+                if at < len(text) and text[at] == '{':
+                    cursor = group_end(text, at)
+                    continue
+            if name == 'let':
+                at = skip_space(text, end)
+                if at < len(text) and text[at] == '\\':
+                    _, at = _command(text, at); at = skip_space(text, at)
+                    if at < len(text) and text[at] == '=': at = skip_space(text, at + 1)
+                    if at < len(text) and text[at] == '\\':
+                        _, cursor = _command(text, at)
+                        continue
+            if name in levels:
+                try: heading_stop = heading_end(text, cursor)
+                except Conflict: pass
+                else:
+                    headings.append((cursor, levels[name]))
+                    cursor = heading_stop
+                    continue
             cursor = end
             continue
-        if char == '{':
-            depth += 1
-        elif char == '}':
-            depth -= 1
         cursor += 1
     return headings
 
@@ -59,7 +88,9 @@ def section_span(text, heading, left='', right='', include_subsections=True):
     if heading_end(heading, 0) != len(heading):
         raise Conflict('section must contain exactly one complete heading command')
     level = next(level for at, level in headings if at == start)
-    end = next((at for at, other in headings if at >= selected_end and (other <= level or not include_subsections)), len(text))
+    from reference_context import commands
+    document_end = next((at for token, at, end in commands(text) if at >= selected_end and token == r'\end' and re.match(r'\s*\{document\}', text[end:])), len(text))
+    end = next((at for at, other in headings if selected_end <= at < document_end and (other <= level or not include_subsections)), document_end)
     return start, end
 
 
@@ -151,6 +182,10 @@ def comment_context(texts, spans, roles):
 
 def section_catalog(text):
     """Expose exact, disambiguated selectors for active headings."""
+    before, state = '', ''
+    if BEGIN in text or END in text:
+        before, state, _ = split_state(text)
+        text = body(text)
     result = []
     for at, level in section_headings(text):
         end = heading_end(text, at)
@@ -167,7 +202,8 @@ def section_catalog(text):
             if width >= len(text):
                 raise Conflict('Cannot identify the selected heading exactly')
             width = min(len(text), width * 2)
-        result.append({'section':heading, 'left':left, 'right':right, 'level':level, 'line':text.count('\n', 0, at)+1})
+        line = text.count('\n', 0, at) + 1 + (state.count('\n') if state and at >= len(before) else 0)
+        result.append({'section':heading, 'left':left, 'right':right, 'level':level, 'line':line})
     return result
 
 
@@ -183,4 +219,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     root = Path(args.project).resolve(strict=True)
     path = source_path(root, args.file, {'.tex'})
-    print(json.dumps(section_catalog(body(path.read_bytes().decode('utf-8-sig'))), ensure_ascii=False))
+    print(json.dumps(section_catalog(path.read_bytes().decode('utf-8-sig')), ensure_ascii=False))

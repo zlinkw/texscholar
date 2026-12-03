@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AX-B2：章节扫描支持局部分组，跳过已支持的宏定义体和 let 别名以及 comment 环境；最终章节止于活动文档结束。章节目录按带旧状态的物理源计算行号，选择器仍使用排除状态的原有读取基准。标签及宏定义命中偏移按物理源返回，正文上下文不暴露审核状态；引用使用排除 comment 环境。AX-B2-check4 八项受影响 Python 回归 exit 0；check1 因过早排除 document 结束后的现有目录用法而失败，恢复兼容后通过。AX-B2-ui1 在独立 Insiders 中实际选择带内嵌状态的第 13 行分组章节并确认，host／observer exit 0，Default 前景不变、私有桌面关闭；附件原样输入 AX-B2-mcp9 的真实隔离 stdio，读回所选章节。AX-B2-mcp8 覆盖目录、最终章节范围、物理标签切片和 comment 引用排除，exit 0。mcp1 使用无效内嵌状态失败，mcp2 测试驱动缺导入失败，mcp3 的测试基准未考虑 Windows 换行导致断言失败，均保留，修正夹具后通过。翻译关闭并拦截，业务 Python 使用 FakeHost、专属根及非默认端点，日志与截图在 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B2-*。
+
+AX-B1 已普通提交、推送、fetch，源码提交 `3417e97a01c8e6180eb329ddf42e63b5861ebf39`，与 origin/master 一致。
+
 AX-B1：单选回复信导出可读取未选正文中的指定固定块，仍只输出勾选文件并核源版本；排除逐字环境内的批注示例，区分 input 与 includegraphics／includeonly；旧问题悬停限定关联范围，选区锚点保留完整 Unicode 字符，回复确认显示实际问题与阶段。AX-B1-check2 的 Node 两组 exit 0；Python 首次因夹具批注与选区不相邻而断言失败 exit 1，修正夹具后 check3 三项 exit 0。AX-B1-mcp1 真实隔离 stdio 核角色识别及逐字环境，exit 0。
 
 AX-B1-ui4 在微软官方 Insiders 1.150.0-insider 独立程序及私有桌面中仅勾选回复信和样式，实际导出两文件、展开固定块且不含正文文件及块外私有文字；AX-B1-ui6 真实鼠标选中 SELECTED，确认框两侧 emoji 完整，旧式 Q1 悬停显示原问题、相邻 Reviewer 2 不显示 Q1；实际附件原样交 AX-B1-mcp2 的 stdio read_context，选区正确。AX-B1-ui7 真实选择 Q7，确认框显示 Q7、可撰写回复及原文，附件原样交 AX-B1-mcp3 的 read_context 和 read_review_question，均 exit 0；该 UI 的文件角色读取使用明确的虚构角色夹具，角色实际读取另由 mcp1 覆盖。上述三个 UI host／observer exit 0，Default HWND 前中后一致、私有桌面关闭；翻译关闭且测试侧阻断，实际业务 Python 使用专属项目、FakeHost 及私有端点。Insiders ZIP 的 SHA256 与微软更新 API 一致、程序签名有效；版本及原始证据见 AX-insiders1 与 AX-B1-*。

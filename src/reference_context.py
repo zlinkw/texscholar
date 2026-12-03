@@ -74,6 +74,11 @@ def commands(text):
             end = text.find('\n', at)
             at = len(text) if end < 0 else end + 1
         elif text[at] == '\\':
+            comment = re.match(r'\\begin\{comment\}', text[at:])
+            if comment:
+                stop = text.find(r'\end{comment}', at + comment.end())
+                at = len(text) if stop < 0 else stop + len(r'\end{comment}')
+                continue
             if re.match(r'\\begin\{(?:verbatim\*?|lstlisting|minted)\}', text[at:]):
                 at = _environment_end(text, at)
                 continue
@@ -152,14 +157,23 @@ def read_references(root, requests):
                 path = source_path(root, file)
                 paths[file] = path
                 originals[file] = path.read_bytes()
-                sources[file] = body(originals[file].decode('utf-8-sig')) if path.suffix.lower() != '.bib' else originals[file].decode('utf-8-sig')
+                sources[file] = originals[file].decode('utf-8-sig')
             text = sources[file]
             if kind == 'citation' and paths[file].suffix.lower() != '.bib':
                 raise FieldConflict(f'references[{index}].files', 'Citation keys require explicit .bib sources')
             if kind != 'citation' and paths[file].suffix.lower() == '.bib':
                 raise FieldConflict(f'references[{index}].files', 'Labels and macros require TeX source files')
-            hits = bib_hits(text, key) if kind == 'citation' else tex_hits(text, kind, key)
+            state_start = state_end = 0
+            parsed = text
+            if kind != 'citation' and (BEGIN in text or END in text):
+                before, state, after = split_state(text)
+                state_start, state_end = len(before), len(before) + len(state)
+                parsed = before + re.sub(r'[^\r\n]', ' ', state) + after
+            hits = bib_hits(parsed, key) if kind == 'citation' else tex_hits(parsed, kind, key)
             for a, b, start, end in hits:
+                if a < state_end and b > state_start:
+                    if start >= state_end: a = state_end
+                    else: b = state_start
                 matches.append({'file': file, 'start': a, 'end': b, 'text': text[a:b], 'match_start': start, 'match_end': end})
         results.append({'kind': kind, 'key': key, 'status': 'found' if len(matches) == 1 else 'missing' if not matches else 'ambiguous',
                         'matches': matches, 'scope': 'Literal source definitions only; no TeX expansion, citation verification or automatic association.'})
