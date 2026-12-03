@@ -88,7 +88,7 @@ def plain_tex(text):
 
 def literal_includes(text):
     plain = plain_tex(text)
-    refs = re.findall(r'\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|("[^"\r\n]+"|[^\s{}%]+))', plain)
+    refs = re.findall(r'\\(?:input|include|subfile)(?![A-Za-z@])\s*(?:\{([^{}]+)\}|("[^"\r\n]+"|[^\s{}%]+))', plain)
     imports = re.findall(r'\\(?:subimport|import)\s*\{([^{}]*)\}\s*\{([^{}]+)\}', plain)
     def unquote(value):
         value = value.strip()

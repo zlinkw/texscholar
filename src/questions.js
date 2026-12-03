@@ -57,9 +57,15 @@ async function jumpEvidence(vscode, repo, item) {
     editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(end));editor.revealRange(editor.selection,vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }
 function links(text) {
-    return [...text.matchAll(/^\s*%\s*CODEX-QUESTION (\{[^\n]+\})\s*$/gm)].map(match => {
+    return [...text.matchAll(/^[ \t]*%[ \t]*CODEX-QUESTION (\{[^\r\n]+\})[ \t]*\r?$/gm)].map(match => {
         const question = JSON.parse(match[1]);
-        return {start: match.index, question};
+        const start = match.index + match[0].length, tail = text.slice(start);
+        const blank = tail.search(/\r?\n[ \t]*\r?\n|\r?\n[ \t]*%[ \t]*CODEX-QUESTION\b/);
+        const headings = [...tail.matchAll(/^[ \t]*(?:\\textbf\s*\{[ \t]*)?(?:Reviewer|Comment|Question|审稿|问题|\\Q\w*)(?![A-Za-z])[^\r\n]*/gim)];
+        const firstText = tail.search(/[^\s]/);
+        const heading = headings.find((item,index) => index > 0 || item.index + item[0].search(/\S/) !== firstText);
+        const end = Math.min(blank < 0 ? text.length : start + blank, heading ? start + heading.index : text.length);
+        return {start: match.index, end, question};
     });
 }
 function blockLinks(text, relative, state) {
@@ -111,7 +117,7 @@ function activate(context, vscode = require('vscode')) {
                 const version = document.version, at = document.offsetAt(position);
                 const recorded = await recordedLinks(folder.uri.fsPath, document);
                 if (document.version !== version) return;
-                const candidates = [...(/Comment|Question|Reviewer|审稿|问题|CODEX-QUESTION|\\Q\w*/i.test(line) ? links(document.getText()).filter(item => item.start <= at) : []),
+                const candidates = [...(/Comment|Question|Reviewer|审稿|问题|CODEX-QUESTION|\\Q\w*/i.test(line) ? links(document.getText()).filter(item => item.start <= at && at < item.end) : []),
                     ...recorded.filter(item => item.start <= at && at < item.end)].sort((a,b) => a.start - b.start);
                 const latest = candidates.at(-1)?.start;
                 if (latest === undefined) return;

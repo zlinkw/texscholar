@@ -11,7 +11,8 @@ from chktex_filter import ledger_lines
 
 class FileRoles(unittest.TestCase):
     def test_quoted_literal_include_paths_are_part_of_role_structure(self):
-        self.write('任意名称.tex', '\\documentclass{article}\n\\begin{document}\n\\input{"章节/method name.tex"}\n% \\input{"ignored path.tex"}\n\\end{document}\n')
+        self.write('任意名称.tex', '\\documentclass{article}\n\\includeonly{ignored}\n\\begin{document}\n\\includegraphics{graphic}\n\\input{"章节/method name.tex"}\n% \\input{"ignored path.tex"}\n\\end{document}\n')
+        self.write('ignored.tex', 'Not included.\n'); self.write('graphic.tex', 'Not included.\n')
         self.write('章节/method name.tex', '\\input{"nested part.tex"}\n')
         self.write('章节/nested part.tex', 'Text.\n')
         result=scan(self.root); rows={row['file']:row for row in result['structure']}

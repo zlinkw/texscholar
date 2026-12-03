@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+当前实施 0.9.92 的 22 项功能修复，首批六项涉及投稿摘录、问题归属、选区与回复交接。[AX 修复计划](question-mode-parity/plan.md#ax阶段现有功能22项修复)
+
 0.9.92 已发布并安装。五批 16 项完成，涵盖按题读取、精确批注、章节与材料顺序、引用与证据定位、个人要求及文件角色登记。已核对真实界面交接与隔离 MCP 返回。[AW 功能计划](question-mode-parity/plan.md#aw阶段mcp-实际调用与作者界面交接16项完成) · [0.9.92 发布页](https://github.com/zlinkw/texscholar/releases/tag/v0.9.92)
 
 五批 15 项已完成，涵盖问题审核与历史对照、批注筛选、任务材料选取、资料管理、文献定位及分文档投稿导出。0.9.91 已发布并安装，发布附件与本地产物的摘要一致。[AV 功能计划](question-mode-parity/plan.md#av阶段正常功能扩展与完善计划15项完成) · [0.9.91 发布页](https://github.com/zlinkw/texscholar/releases/tag/v0.9.91)

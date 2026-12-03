@@ -81,6 +81,16 @@ test('AI-authored explicit question markers are recognized without guessing ques
     assert.equal(warnings.length, 2, 'two real original matches remain ambiguous');
 });
 
+test('legacy hover stops before an unrelated later reviewer', async () => {
+    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'legacy-hover-'));
+    const q={id:'Q1',file:'reviews.txt',quote:'alpha'}, text='% CODEX-QUESTION '+JSON.stringify(q)+'\nComment 1\nAnswer.\nReviewer 2: unrelated question\n';
+    let provider,at=text.indexOf('Comment 1');
+    const doc={uri:{fsPath:path.join(root,'reply.tex')},version:1,getText:()=>text,lineAt:()=>({text:at===text.indexOf('Comment 1')?'Comment 1':'Reviewer 2: unrelated question'}),offsetAt:()=>at};
+    const api={commands:{registerCommand:()=>({})},languages:{registerHoverProvider:(_,p)=>(provider=p,{})},workspace:{getWorkspaceFolder:()=>({uri:{fsPath:root}})},MarkdownString:class{constructor(){this.value='';}appendText(s){this.value+=s;}appendMarkdown(s){this.value+=s;}},Hover:class{constructor(value){this.value=value;}}};
+    activate({subscriptions:[]},api);assert.match((await provider.provideHover(doc,{line:1})).value.value,/Q1/);
+    at=text.indexOf('Reviewer 2');assert.equal(await provider.provideHover(doc,{line:4}),undefined);
+});
+
 test('association warning copies plugin-owned task rules without modifying skills, only after the author clicks', async () => {
     let copied, choices;
     const api = {window: {showWarningMessage: async (...args) => {choices = args; return '一键复制给 AI';}},

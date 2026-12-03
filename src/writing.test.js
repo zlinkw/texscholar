@@ -172,6 +172,10 @@ test('selected source omits machine state, preserves Unicode and rejects dirty o
     assert.throws(() => selectedScope(editor, folder), /状态记录/);
     editor.document.isDirty = true;
     assert.throws(() => selectedScope(editor, folder), /先保存/);
+    const boundary='A😀'+'x'.repeat(119)+'Selected'+'y'.repeat(119)+'😀Z', at=boundary.indexOf('Selected');
+    const near={document:{uri:{fsPath:'/paper/main.tex'},getText:()=>boundary,offsetAt:x=>x},selection:{start:at,end:at+8}};
+    const scope=selectedScope(near,folder).scopes[0];
+    assert(scope.left.startsWith('😀'));assert(scope.right.endsWith('😀'));assert.equal(Array.from(scope.left).length,120);assert.equal(Array.from(scope.right).length,120);
 });
 
 test('task materials retain multiple source selections and code point evidence offsets', async () => {
@@ -241,7 +245,7 @@ test('task choices retain exact selection, project identity and distinct instruc
         selection:{start:0, end:2, isEmpty:false}};
     let picks = [], preview = '';
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:() => folder, findFiles:async () => ['main.tex']},
-        commands:{getCommands:async () => ['chatgpt.addFileToThread'], executeCommand:async (...args) => {assert.deepEqual(args,['localLatex.prepareResponseFromAssistant','/paper',true]);return {goal:'问题 Q2 · 正文待处理',preview:'Q2 · 正文待处理',readRequest:{project:'/paper',ids:['2']},verify:async()=>{}};}},
+        commands:{getCommands:async () => ['chatgpt.addFileToThread'], executeCommand:async (...args) => {assert.deepEqual(args,['localLatex.prepareResponseFromAssistant','/paper',true]);return {goal:'问题 Q2 · 正文待处理',preview:'Q2 · 正文待处理\nExact question.',readRequest:{project:'/paper',ids:['2'],scopes:[{file:'review.tex',quote:'Exact question.',question_id:'Q2'}]},verify:async()=>{}};}},
         window:{activeTextEditor:editor, showQuickPick:async choices => {if (choices[0].edit === false) return choices[0]; const id = picks.shift(); return choices.find(c => c.id === id);},
             showInputBox:async () => '', showInformationMessage:async value => {if (value === '核对本论文文件角色') return '使用现有角色'; preview=value; return '确认加入';}}};
     const context = {globalState:{get:() => undefined}};
@@ -279,7 +283,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     vscode.window.showInputBox = async () => '请讨论局限';
     picks = ['response'];
     const response = await chooseTask(context, vscode, readRoles);
-    assert.match(response.goal,/问题 Q2/);assert.deepEqual(response.readRequest.ids,['2']);assert.match(preview,/正文待处理/);
+    assert.match(response.goal,/问题 Q2/);assert.deepEqual(response.readRequest.ids,['2']);assert.match(preview,/精确问题与阶段：\nQ2 · 正文待处理\nExact question\./);assert.doesNotMatch(preview,/undefined/);
     for (const id of ['rewrite','selection','custom']) {
         picks = id === 'selection' ? [id] : [id,'later'];
         const value = await chooseTask(context, vscode, readRoles);

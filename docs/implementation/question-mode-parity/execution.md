@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AX-B1：单选回复信导出可读取未选正文中的指定固定块，仍只输出勾选文件并核源版本；排除逐字环境内的批注示例，区分 input 与 includegraphics／includeonly；旧问题悬停限定关联范围，选区锚点保留完整 Unicode 字符，回复确认显示实际问题与阶段。AX-B1-check2 的 Node 两组 exit 0；Python 首次因夹具批注与选区不相邻而断言失败 exit 1，修正夹具后 check3 三项 exit 0。AX-B1-mcp1 真实隔离 stdio 核角色识别及逐字环境，exit 0。
+
+AX-B1-ui4 在微软官方 Insiders 1.150.0-insider 独立程序及私有桌面中仅勾选回复信和样式，实际导出两文件、展开固定块且不含正文文件及块外私有文字；AX-B1-ui6 真实鼠标选中 SELECTED，确认框两侧 emoji 完整，旧式 Q1 悬停显示原问题、相邻 Reviewer 2 不显示 Q1；实际附件原样交 AX-B1-mcp2 的 stdio read_context，选区正确。AX-B1-ui7 真实选择 Q7，确认框显示 Q7、可撰写回复及原文，附件原样交 AX-B1-mcp3 的 read_context 和 read_review_question，均 exit 0；该 UI 的文件角色读取使用明确的虚构角色夹具，角色实际读取另由 mcp1 覆盖。上述三个 UI host／observer exit 0，Default HWND 前中后一致、私有桌面关闭；翻译关闭且测试侧阻断，实际业务 Python 使用专属项目、FakeHost 及私有端点。Insiders ZIP 的 SHA256 与微软更新 API 一致、程序签名有效；版本及原始证据见 AX-insiders1 与 AX-B1-*。
+
+保留失败：AX-B1-ui1 因 Stable 更新程序占用未启动；ui2 误点编辑器关闭选择器、ui3 确认按钮选择器错误，均 exit 1，ui4 正确重做。ui5 缺隔离 LaTeX Workshop 依赖未激活，停止专属宿主后 exit 1，ui6 补齐隔离副本。AX-B1-check1 误运行完整备份测试，实际在虚构夹具 checkpoint-success-DYeVAn 删除无引用缓存，违反本轮禁止删除约束；Node exit 1，其中 PDF 用例缺 LOCAL_LATEX_TEXBIN，Python exit 0。日志和剩余夹具保留，不再运行含删除操作的用例。Stable 独立复核待更新自然完成后执行。
+
 AW 交付完成。0.9.92 从 `0f2287eea0937067469bd50373511ff45f9a84f0` 正式构建一次，退出码 0。总控独立核对远端附注标签 `c05435883a15ecb280f075314505102f32e1d8dc` 及其源码指向，正式发布的 VSIX、源码 ZIP 和 SHA256SUMS.txt 均与本地 SHA256 匹配。同一 VSIX 安装退出码 0，实际 manifest 和扩展登记为 0.9.92、source=vsix、pinned=true。安装日志保留 DEP0169 警告。完整记录在 `D:/latex-writing-checks/review-pdf-insertion-20261201/AW-delivery-*`。本轮未重载或重启，活动扩展宿主与 MCP 的加载版本未知。
 
 AW 最终复审通过，返修 2；功能冻结于 8871d9b2c9073ad13f9cdce6245c3002ddc7494c。0.9.92 发行预核本地输出和本地／远端标签均不存在，远端 master 同冻结源码，Release 查询真实 HTTP 404、exit 1；日志位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AW-delivery-preflight。按授权准备唯一版本源码及一次构建，不重载或重启。

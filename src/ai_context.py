@@ -84,14 +84,27 @@ def source_scope(text, spec):
 
 def comment_blocks(text):
     """Keep unknown comments intact; separate adjacent named blocks from their neighbours."""
+    literal, cursor = [], 0
+    while cursor < len(text):
+        if text[cursor] == '%':
+            end = text.find('\n', cursor)
+            cursor = len(text) if end < 0 else end + 1
+        elif text[cursor] == '\\':
+            if re.match(r'\\begin\{(?:verbatim\*?|lstlisting|minted)\}', text[cursor:]):
+                end = _environment_end(text, cursor)
+                literal.append((cursor, end)); cursor = end
+            else:
+                _, cursor = _command(text, cursor)
+        else:
+            cursor += 1
     lines = list(re.finditer(r'[^\n]*(?:\n|$)', text))
     start, name = None, None
     for line in lines:
         value = line.group()
         if not value:
             continue
-        comment = value.lstrip().startswith('%')
-        marker = re.match(r'\s*%\s*(CODEX-[A-Z-]+?)-(BEGIN|END)\b', value)
+        comment = value.lstrip().startswith('%') and not any(a < line.end() and b > line.start() for a,b in literal)
+        marker = re.match(r'\s*%\s*(CODEX-[A-Z-]+?)-(BEGIN|END)\b', value) if comment else None
         if marker and marker[2] == 'BEGIN':
             if start is not None:
                 yield start, line.start(), text[start:line.start()]

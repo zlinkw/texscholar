@@ -19,7 +19,7 @@ function selectedScope(editor, folder, selection = editor.selection) {
     const file = path.relative(folder.uri.fsPath, editor.document.uri.fsPath);
     if (!file || path.isAbsolute(file) || file.split(path.sep).includes('..')) throw new Error('当前文件不在所选论文工作区内。');
     return {project: folder.uri.fsPath, scopes: [{file: file.split(path.sep).join('/'), quote: source.body.slice(start, end),
-        left: source.body.slice(Math.max(0, start - 120), start), right: source.body.slice(end, end + 120)}]};
+        left: Array.from(source.body.slice(0, start)).slice(-120).join(''), right: Array.from(source.body.slice(end)).slice(0, 120).join('')}]};
 }
 const materials = [];
 function selectedMaterial(editor, folder, selection) {

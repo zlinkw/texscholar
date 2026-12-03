@@ -184,9 +184,9 @@ async function chooseTask(context, vscode, readRoles) {
     }
     const destination = commands.includes('chatgpt.addFileToThread') ? (keepCurrentChat ? '当前聊天' : '新聊天') : '剪贴板（需要再次确认）';
     const selectedScope = readRequest?.scopes?.[0];
-    const range = chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
+    const range = response ? '精确问题与阶段：\n' + response.preview : chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
-        : response ? '精确问题与阶段：\n' + response.preview : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
+        : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
     const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),
         '目标：' + destination, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),

@@ -2347,6 +2347,13 @@ class MCP(unittest.TestCase):
         self.assertEqual(empty['items'], [])
         self.assertNotIn('feedback_skill_protocol', empty)
 
+    def test_verbatim_lines_are_not_author_comments(self):
+        source='\\documentclass{article}\n\\begin{document}\n\\begin{verbatim}\n% Example only.\n\\end{verbatim}\n% Actual author note.\nPassage.\n\\end{document}\n'
+        (self.root/'examples.tex').write_text(source,encoding='utf-8')
+        packet=self.server().call('read_context',{'project':str(self.root),'state':'reply.tex','scopes':[{'file':'examples.tex','quote':'Passage.'}]})
+        comments=json.dumps(packet['context']['author_comments'],ensure_ascii=False)
+        self.assertIn('Actual author note.',comments);self.assertNotIn('Example only.',comments)
+
     def test_explicit_reference_usages_skip_comments_and_verbatim(self):
         source='\\citep[see]{one, two}\n% \\cite{two}\n\\begin{verbatim}\n\\cite{two}\n\\end{verbatim}\n\\cref{fig:a,fig:b}\n'
         (self.root/'uses.tex').write_text(source,encoding='utf-8')

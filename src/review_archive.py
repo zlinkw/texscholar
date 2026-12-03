@@ -238,16 +238,23 @@ def export_sources(repo, destination, extras=(), selected=None):
     if not any(Path(name).suffix.lower() == '.tex' for name in names):
         raise Conflict('Clean export requires at least one TeX source')
     originals = {name: plain_file(root, name).read_bytes() for name in sorted(names)}
+    def excerpt_source(name):
+        if any(part.casefold() in EXCLUDED for part in PurePosixPath(safe_name(name)).parts):
+            raise Conflict('Clean export cannot read excerpts from review state, Git data or build caches')
+        if name not in originals:
+            originals[name] = plain_file(root, name).read_bytes()
+        return originals[name].decode('utf-8-sig')
     files = {}
     has_excerpts = False
-    for name, raw in originals.items():
+    for name in sorted(names):
+        raw = originals[name]
         if Path(name).suffix.lower() == '.tex':
             text = raw.decode('utf-8-sig')
             if re.search(r'(?m)^% CODEX-REVIEW-DATA ', text):
                 raise Conflict('Clean export requires legacy embedded review state to be migrated first: ' + name)
             try:
                 index(text)
-                excerpts = resolve(text, lambda path: originals[path].decode('utf-8-sig'))
+                excerpts = resolve(text, excerpt_source)
             except ValueError as error:
                 raise Conflict('Clean export blocked by invalid block markers in ' + name + ': ' + str(error)) from error
             if excerpts:

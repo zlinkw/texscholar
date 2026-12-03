@@ -763,6 +763,22 @@ class NativeReview(unittest.TestCase):
             export_sources(self.root, invalid)
         self.assertFalse(invalid.exists())
 
+    def test_selected_export_expands_unselected_source_without_exporting_it(self):
+        from review_archive import export_sources
+        block='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        source=self.root/'excerpt-source.tex'; reply=self.root/'standalone-reply.tex'; style=self.root/'texscholar-excerpt.sty'
+        source.write_text('Private outside.\n% TS-BLOCK-BEGIN id='+block+' kind=paragraph\nSelected excerpt.\n% TS-BLOCK-END id='+block+'\nMore private.\n',encoding='utf-8')
+        reply.write_text('\\documentclass{article}\n\\TSExcerpt{excerpt-source.tex}{'+block+'}\n',encoding='utf-8')
+        style.write_text('%% support\n',encoding='utf-8')
+        before={p:p.read_bytes() for p in (source,reply,style)}
+        dest=self.root.parent/(self.root.name+'-reply-only')
+        result=export_sources(self.root,dest,selected=['standalone-reply.tex','texscholar-excerpt.sty'])
+        self.assertEqual(result['files'],['standalone-reply.tex','texscholar-excerpt.sty'])
+        output=(dest/'standalone-reply.tex').read_text(encoding='utf-8')
+        self.assertIn('Selected excerpt.',output); self.assertNotIn('Private outside.',output);self.assertNotIn('More private.',output)
+        self.assertFalse((dest/'excerpt-source.tex').exists())
+        self.assertEqual(before,{p:p.read_bytes() for p in before})
+
     def test_selected_export_and_private_snapshot_restore(self):
         from review_archive import export_sources, list_sources, restore
         self.install_sidecar(dict(self.review().state, schema=3))
