@@ -10,7 +10,8 @@ test('actual MCP process reports its version; absent, outdated and exited report
     const version = require('./mcp_version');
     const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'mcp-runtime-'));
     const registrations = path.join(root, 'registrations'); await fs.mkdir(registrations);
-    assert.equal((await version.inspect(root)).state, 'unknown');
+    const initial=await version.inspect(root,undefined,{available:true,clients:[{pid:process.pid,client:'vscode'}]});
+    assert.equal(initial.state, 'unknown');assert.match(initial.reason,/首次请求核验/);assert.doesNotMatch(initial.reason,/重启/);
     const child = cp.spawn(process.env.LOCAL_LATEX_PYTHON, ['-X', 'utf8', path.join(__dirname, 'mcp_server.py'), '--registrations', registrations], {windowsHide: true});
     const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
     let stderr = ''; child.stderr.on('data', data => {stderr += data;});
@@ -22,7 +23,7 @@ test('actual MCP process reports its version; absent, outdated and exited report
         const peers = {available: true, clients: [{pid: child.pid, client: 'vscode'}, {pid: child.pid + 1, client: 'desktop'}]};
         const mixed = await version.inspect(root, undefined, peers);
         assert.equal(mixed.state, 'unknown', 'a current IDE process cannot certify an independent desktop connection');
-        assert(mixed.reason.includes('仅重启 VS Code')); assert.equal(mixed.desktop, true);
+        assert.match(mixed.reason, /不要求仅因连接数量重启/); assert.equal(mixed.desktop, true);
         assert.equal((await version.inspect(root, undefined, {available: true, clients: [peers.clients[0]]})).state, 'matched');
         assert.equal((await version.inspect(root, undefined, {available: false, reason: 'unavailable fixture'})).state, 'unknown');
 

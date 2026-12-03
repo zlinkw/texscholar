@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AX-B5：关闭未保存的个人要求或论文背景编辑器时，保留含类别、启用状态、来源和范围等字段的可编辑草稿，不自动写回资料；尚无 MCP 版本报告时提示等待首次请求，不提供重启动作，真实版本不匹配仍按连接方向提示。AX-B5-check1 两项资料编辑器测试 exit 0；check2 的版本测试因断言误把“不要求重启”当作重启建议而 exit 1，修正断言后 check3 真实 MCP 进程测试 exit 0。
+
+AX-B5-ui2 与 ui5 在独立 Insiders 私有桌面真实修改新建及已有个人要求和论文背景并关闭，草稿显示修改后的结构字段；ui5 原始已保存条目经 AX-B5-mcp2 真实隔离 stdio 读回，内容与 revision 均未变。ui2 的新建草稿经 AX-B5-mcp1 读回确认未自动保存。AX-B5-ui4 在真实界面检查首次请求前状态，随后向独立实际 MCP 进程发送 initialize、tools/list 和 read_personal_prompts，再检查到匹配版本；host、observer、MCP 均 exit 0。界面宿主与观察器均 exit 0，Default 前景不变，私有桌面关闭；翻译关闭并阻断，业务 Python 证明 FakeHost、专属项目和非默认端点。ui1 因关闭按钮选择器错误失败；ui3 因测试观察器重复发送请求失败；真实日志保留。全部证据位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B5-*。
+
+AX-B4 已普通提交、推送、fetch，源码提交 `9ebbdcfc1d9b00963e74dd0397b90024fe7ec9b3`，与 origin/master 一致。
+
 AX-B4：引用检查在调用 checkcites 前核对明确 Bib 来源，包括零条结果；编译记录中的本地依赖缺失时提示重新编译。注释和行内逐字示例的环境开头仅在格式器输入中遮蔽，原文逐行保留，活动逐字区仍受保护；旧状态块前紧邻范围的显示和手动修复按半开区间定位。AX-B4-check4 六项受影响 Node 检查 exit 0，包括实际 tex-fmt 和源码行内容；check2、check3 真实 exit 1，揭示格式器自身也把注释和行内逐字示例当作环境，修正后通过。AX-B4-mcp1 实际隔离 stdio 原样复用 B3 界面证据附件，exit 0，FakeHost 与私有端点证据保留。
 
 AX-B4-ui5 独立 Insiders 实际文献入口分别显示过期 Bib、缺失本地章节、有效快照零条；有效夹具经 pdflatex／bibtex／pdflatex／pdflatex 实际编译各 exit 0，checkcites 真实调用，缺失章节预造而未删除。AX-B4-ui9 真实编辑器选中状态块前完整一行及换行，点击修复并执行真实隔离后端；回读 inspect 确认源位置 41–60 的原文，结束恰为状态块起点。两次 host／observer exit 0，Default 前景不变、私有桌面关闭，翻译关闭并阻断。ui1 因未关闭测试宿主自动编译改变夹具而失败；ui2／ui3 因文件切换后快捷键焦点错误失败；ui6 因 Windows 夹具换行错误失败；ui7 未完成初始化后关闭；ui8 切换工作台后观察器的旧 CDP 会话失效，均保留，不改签。证据在 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B4-*；Stable 更新进程仍在，独立 Stable 复核待自然完成。

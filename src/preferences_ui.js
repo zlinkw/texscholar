@@ -55,7 +55,11 @@ async function openPreferences(vscode, options) {
     const panel=vscode.window.createWebviewPanel('texscholarPreferences',personal?'个人论文要求':'论文背景 · '+folder.name,vscode.ViewColumn.One,{enableScripts:true});
     const refresh=()=>{panel.webview.html=html(data,personal);};refresh();
     panel.onDidDispose(async()=>{if(draft?.text?.trim()){
-        const text=[draft.text,draft.source && '来源位置：'+draft.source,draft.scope && '适用范围：'+draft.scope].filter(Boolean).join('\n\n');
+        const fields=personal
+            ? ['类别：'+PERSONAL[draft.category], '启用：'+(draft.enabled?'是':'否')]
+            : ['类别：'+BACKGROUND[draft.kind], '信息来源：'+({author:'作者明确说明',source:'可核对的来源',unconfirmed:'待确认或证据不足'})[draft.evidence],
+                '来源位置：'+(draft.source || '（未填写）'), '适用范围：'+(draft.scope || '本论文')];
+        const text=['未保存的资料草稿',...fields,'内容：\n'+draft.text].join('\n\n');
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({content:text,language:'plaintext'}));
     }});
     panel.webview.onDidReceiveMessage(async message=>{

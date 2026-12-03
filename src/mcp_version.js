@@ -15,7 +15,7 @@ async function inspect(storage, alive = processAlive, inventory) {
         if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('MCP 运行版本记录不是普通文件。');
         report = JSON.parse(await fs.readFile(file, 'utf8'));
     } catch (error) {
-        if (error.code === 'ENOENT') return describe({state: 'unknown', expected: VERSION, reason: '尚无运行服务的版本报告，旧版服务需先重启一次。'}, inventory);
+        if (error.code === 'ENOENT') return describe({state: 'unknown', expected: VERSION, reason: '尚无运行服务的版本报告，等待首次请求核验。'}, inventory);
         throw error;
     }
     const reports = report.instances || [report];
@@ -33,14 +33,14 @@ async function inspect(storage, alive = processAlive, inventory) {
     let reason = state === 'mismatch' ? `${wrong.length} 条连接报告的版本或启动位置不一致。`
         : state === 'unknown' ? missing.length ? `${missing.length} 条连接尚未报告版本；等待其首次请求核验，不要求仅因连接数量重启。` : '尚无当前活动连接的有效报告，等待首次请求核验。' : undefined;
     if (inventory?.available === false) reason = [reason, inventory.reason].filter(Boolean).join(' ');
-    if (desktop) reason += ' 涉及 Codex 桌面端连接；若实际会话返回旧版本，应在桌面应用中重启该 MCP。仅重启 VS Code 不会重启桌面端连接。';
+    if (desktop && state === 'mismatch') reason += ' 涉及 Codex 桌面端连接；应在桌面应用中重启该 MCP。仅重启 VS Code 不会重启桌面端连接。';
     return {state, expected: VERSION, actual: selected?.version, pid: selected?.pid, reason, desktop,
         verified: current.length - missing.length, clients: current.map(({report, ...client}) => ({...client, version: report?.version}))};
 }
 function describe(status, inventory) {
     if (!inventory) return status;
     return {...status, clients: inventory.clients || [], desktop: (inventory.clients || []).some(item => item.client === 'desktop'),
-        reason: [status.reason, inventory.reason, '等待活动连接首次报告，连接数量本身不表示需要重启。'].filter(Boolean).join(' ')};
+        reason: [status.reason, inventory.reason].filter(Boolean).join(' ')};
 }
 function publish(status) {for (const listener of listeners) listener(status);}
 function subscribe(listener) {listeners.add(listener); return {dispose() {listeners.delete(listener);}};}

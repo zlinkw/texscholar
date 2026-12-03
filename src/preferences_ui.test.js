@@ -12,6 +12,16 @@ test('multiline preference edits save the same profile and return to the list',a
     await listener({type:'save',index:0,entry:{category:'response',text:'第一行\n新增一行',enabled:false}});
     assert.equal(calls[1].input.profile_id,'profile');assert.equal(calls[1].input.revision,1);
     assert.deepEqual(data.entries,[{category:'response',text:'第一行\n新增一行',enabled:false}]);assert.match(rendered,/新增一行/);
-    await listener({type:'draft',entry:{text:'尚未保存\n草稿'}});await dispose();assert.equal(recovered,'尚未保存\n草稿');
+    await listener({type:'draft',entry:{category:'review',text:'尚未保存\n草稿',enabled:false}});await dispose();
+    assert.match(recovered,/类别：审核习惯/);assert.match(recovered,/启用：否/);assert.match(recovered,/尚未保存\n草稿/);
     assert(!html({entries:[{category:'other',text:'</script><script>bad()',enabled:true}]},true).includes('</script><script>bad()'));
+});
+
+test('closing a background draft preserves its edited structure without saving',async()=>{
+    let listener,dispose,recovered,writes=0;
+    const panel={onDidDispose(fn){dispose=fn;},webview:{set html(value){},onDidReceiveMessage(fn){listener=fn;}}};
+    const vscode={ViewColumn:{One:1},workspace:{openTextDocument:async input=>input},window:{createWebviewPanel:()=>panel,showTextDocument:async doc=>{recovered=doc.content;}}};
+    await openPreferences(vscode,{folder:{name:'fixture'},personal:false,invoke:async action=>{if(action==='write')writes++;return {entries:[]};}});
+    await listener({type:'draft',entry:{kind:'method',text:'内容原文',evidence:'source',source:'figure 2',scope:'方法部分'}});await dispose();
+    assert.match(recovered,/类别：方法与术语/);assert.match(recovered,/信息来源：可核对的来源/);assert.match(recovered,/来源位置：figure 2/);assert.match(recovered,/适用范围：方法部分/);assert.match(recovered,/内容原文/);assert.equal(writes,0);
 });

@@ -212,10 +212,11 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
         const signature = JSON.stringify([status.expected, status.state, status.actual, status.pid, status.clients]);
         if (status.state === 'matched') {
             if (explicit) vscode.window.showInformationMessage('已报告的 ' + status.verified + ' 条活动 MCP 连接版本均与插件一致：' + status.expected + '。论文会话仍会在调用时核对版本。');
-        } else if (explicit || status.state === 'mismatch' && context.globalState.get('mcpVersionNotice') !== signature) {
+        } else if (status.state === 'unknown') {
+            if (explicit) vscode.window.showInformationMessage(`TeXScholar ${status.expected} 的 MCP 运行版本待核验。${status.reason}`);
+        } else if (explicit || context.globalState.get('mcpVersionNotice') !== signature) {
             await context.globalState.update('mcpVersionNotice', signature);
-            const message = status.state === 'mismatch' ? `TeXScholar 已更新到 ${status.expected}，最近报告的 MCP 仍为 ${status.actual}。${status.reason || ''}`
-                : `TeXScholar ${status.expected} 的 MCP 运行版本待核验。${status.reason}`;
+            const message = `TeXScholar 已更新到 ${status.expected}，最近报告的 MCP 仍为 ${status.actual}。${status.reason || ''}`;
             const actions = status.desktop ? ['查看桌面端重启步骤', '重新检查'] : ['保存文件，准备完整重启', '保存文件并重载 VS Code', '重新检查'];
             Promise.resolve(vscode.window.showWarningMessage(message + ' 请等待当前 AI 操作结束并保留未发送输入。', ...actions)).then(async choice => {
                 if (choice === '查看桌面端重启步骤') {
