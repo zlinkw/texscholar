@@ -832,6 +832,61 @@ test('saved source waits for a dirty sidecar and resumes on its save event', asy
     stateDoc.isDirty = false; await f.savedDocument(stateDoc); assert.equal(count,1);
 });
 
+test('saved source retries a competing writer without another event and uses the latest save', async () => {
+    const f = hostFixture({sidecar:true}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
+    let calls=0, resolveDone; const done=new Promise(resolve=>{resolveDone=resolve;});
+    f.syncHook=async (_,input)=>{calls++; if(calls===1) throw Error('{"error":"另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。"}'); resolveDone(input); return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' First.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    f.value=f.original+' Latest.';fs.writeFileSync(f.file,f.value,'utf8');
+    const input=await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(Error('no automatic retry')),2000))]);
+    assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
+    assert.equal(calls,2);assert(!f.notices.some(n=>n.includes('自动同步未完成')));
+});
+
+test('competing writer retry coalesces a second save', async () => {
+    const f=hostFixture({sidecar:true}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0, resolveDone; const done=new Promise(resolve=>{resolveDone=resolve;});
+    f.syncHook=async (_,input)=>{if(++calls===1) throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。'); resolveDone(input); return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' First.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    f.value=f.original+' Second.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    const input=await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(Error('no automatic retry')),2000))]);
+    assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex')); assert.equal(calls,2);
+});
+
+test('competing writer retry does not apply to a changed batch', async () => {
+    const f=hostFixture({sidecar:true}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0, observed; const readNew=new Promise(resolve=>{observed=resolve;});
+    f.syncHook=async ()=>{calls++; throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');};
+    f.value=f.original+' First.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    f.cardsTransform=packet=>{packet.session='new-batch'; observed(); return packet;};
+    await Promise.race([readNew,new Promise((_,reject)=>setTimeout(()=>reject(Error('no retry read')),2000))]);
+    await new Promise(resolve=>setTimeout(resolve,350));
+    assert.equal(calls,1); assert(!f.notices.some(n=>n.includes('自动同步未完成')));
+});
+
+test('competing writer retry does not apply after switching projects', async () => {
+    const f=hostFixture({sidecar:true}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0; f.syncHook=async ()=>{calls++; throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');};
+    f.value=f.original+' First.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    const other=path.join(f.root,'other'); fs.mkdirSync(other); fs.mkdirSync(path.join(other,'.codex-review'));
+    fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}','utf8');
+    fs.writeFileSync(path.join(other,'paper.tex'),f.original,'utf8');
+    await f.ui.refresh({repo:other,owner:'.codex-review/state.json'});
+    await new Promise(resolve=>setTimeout(resolve,350)); assert.equal(calls,1);
+});
+
+test('automatic synchronization reports non-lock errors', async () => {
+    const f=hostFixture({sidecar:true}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0; f.syncHook=async ()=>{calls++; throw Error('Permission denied');};
+    f.value=f.original+' Saved.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    assert.equal(calls,1); assert(f.notices.some(n=>n.includes('自动同步未完成') && n.includes('Permission denied')));
+});
+
 test('a second saved source during reconciliation is handled after the first', async () => {
     const f = hostFixture(); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});

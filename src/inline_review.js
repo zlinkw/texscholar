@@ -212,7 +212,7 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('源文件或选区已变化，请重新选择后再修复。');
         return target.editor;
     }
-    let watchedScope, watcher, stateWatcher, autoRefresh, renderedOwnerHash, refreshChain = Promise.resolve();
+    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const synchronizedVersions = new Map();
@@ -532,6 +532,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function clearScope(message) {
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;
+        clearTimeout(retryTimer); retryTimer=undefined;
         watcher?.dispose();stateWatcher?.dispose();watchedScope=undefined;
         for(const item of evidenceWatchers.values())item.dispose();evidenceWatchers.clear();
         changedFiles.clear();reviewFiles.clear();deferredFiles.clear();records.clear();
@@ -543,6 +544,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function requestRefresh(file) {
         if (relevantFile(file)) changedFiles.add(file);
+        if (retryTimer) return Promise.resolve();
         return flushRefresh();
     }
     async function changedSinceRender(files) {
@@ -567,9 +569,10 @@ function createInlineReview(vscode, context, execute = run) {
         }
         return false;
     }
-    async function synchronizeSaved(c, files) {
+    async function synchronizeSaved(c, files, scope, session) {
         if (c.owner !== '.codex-review/state.json') return;
         const state = await backend(c, ['cards']);
+        if (watchedScope !== scope || batch !== session || state.session !== session) return {stale:true};
         const sources = {};
         for (const [rel, text] of Object.entries(state.sources)) {
             const file = path.join(c.repo, rel);
@@ -581,18 +584,22 @@ function createInlineReview(vscode, context, execute = run) {
         if (!Object.keys(sources).length) return;
         const owner = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && sameFile(d.uri.fsPath, path.join(c.repo, c.owner)));
         if (owner?.isDirty) return {sources:{}, deferred:Object.keys(sources)};
+        if (watchedScope !== scope || batch !== session) return {stale:true};
         const result = await backend(c, ['sync-saved'], {sources}, state.sha256);
         if (result.changed) for (const item of result.items) synchronizedVersions.set(item.id, item.version);
         for (const item of result.conflicts) synchronizationConflicts.set(item.id, item.message);
         return {sources, deferred:[]};
     }
-    function flushRefresh(force = false) {
-        if (busy || autoRefresh || !changedFiles.size) return autoRefresh || Promise.resolve();
+    function flushRefresh(force = false, expectedSession) {
+        if (busy || autoRefresh || retryTimer || !changedFiles.size) return autoRefresh || Promise.resolve();
         autoRefresh = (async () => {
             const processed = new Map();
             while (changedFiles.size && !busy) {
                 const files = [...changedFiles]; changedFiles.clear();
+                const scope = watchedScope, session = expectedSession ?? batch;
+                expectedSession = undefined;
                 try {
+                    if (!scope || batch !== session) break;
                     if (files.some(file => sameFile(file, path.join(watchedScope.repo, watchedScope.owner))))
                         for (const file of deferredFiles) if (!files.some(p => sameFile(p, file))) files.push(file);
                     let changed = force || await changedSinceRender(files);
@@ -603,6 +610,7 @@ function createInlineReview(vscode, context, execute = run) {
                         if (crypto.createHash('sha256').update(text, 'utf8').digest('hex') !== previous) {changed = true; break;}
                     }
                     if (busy) {for (const file of files) changedFiles.add(file); break;}
+                    if (watchedScope !== scope || batch !== session) break;
                     if (changed) {
                         force = false;
                         const sourceFiles = files.filter(file => !sameFile(file, path.join(watchedScope.repo, watchedScope.owner)));
@@ -612,9 +620,11 @@ function createInlineReview(vscode, context, execute = run) {
                         const coordinatingScope = {...watchedScope};
                         workbench.coordinating(coordinatingScope, true);
                         try {
-                            const {sources = {}, deferred = []} = await synchronizeSaved(watchedScope, files) || {};
+                            const {sources = {}, deferred = [], stale = false} = await synchronizeSaved(scope, files, scope, session) || {};
+                            if (watchedScope !== scope || batch !== session) continue;
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
-                            await refresh(watchedScope, false, true);
+                            await refresh(scope, false, true);
+                            if (stale || watchedScope !== scope || batch !== session) continue;
                             for (const rel of deferred) deferredFiles.add(path.join(watchedScope.repo, rel));
                             for (const [rel, revision] of Object.entries(sources || {})) {
                                 const file = path.join(watchedScope.repo, rel);
@@ -625,18 +635,27 @@ function createInlineReview(vscode, context, execute = run) {
                         finally {busy = false; workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
+                    if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
+                        for (const file of files) changedFiles.add(file);
+                        retryTimer = setTimeout(() => {
+                            retryTimer = undefined;
+                            if (watchedScope === scope && batch === session) void flushRefresh(true, session);
+                        }, 250);
+                        break;
+                    }
                     const superseded = changedFiles.size && /审核卡片读取期间原文发生变化|正文已再次变化|Concurrent source\/state modification|Stale\/missing --expect/.test(error.message);
                     if (!superseded) vscode.window.showErrorMessage('自动同步未完成：' + error.message);
                 }
             }
         })().catch(error => vscode.window.showErrorMessage(error.message)).finally(() => {
             autoRefresh = undefined;
-            if (changedFiles.size && !busy) return flushRefresh();
+            if (changedFiles.size && !busy && !retryTimer) return flushRefresh();
         });
         return autoRefresh;
     }
     function watchScope(c) {
         if (watchedScope && sameFile(watchedScope.repo, c.repo) && watchedScope.owner === c.owner) return;
+        clearTimeout(retryTimer); retryTimer=undefined;
         for (const item of evidenceWatchers.values()) item.dispose();
         evidenceWatchers.clear();
         watcher?.dispose(); stateWatcher?.dispose(); changedFiles.clear(); reviewFiles.clear(); deferredFiles.clear(); renderedOwnerHash = undefined; ownerAfterWrite = undefined;
@@ -706,6 +725,7 @@ function createInlineReview(vscode, context, execute = run) {
         for (const file of Object.keys(state.stage_sources || {})) reviewFiles.add(path.join(c.repo, file));
         for (const card of Object.values(state.cards)) for (const file of card.excerpt_files || []) reviewFiles.add(path.join(c.repo, file));
         if (batch && batch !== state.session) {
+            if (retryTimer) {clearTimeout(retryTimer); retryTimer=undefined; changedFiles.clear();}
             pdfMetadata.clear();
             previewChoices.clear(); workbenchPDFStatus.clear();
             records.clear();
@@ -1864,6 +1884,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (event.document.isDirty) {decorate(); return;}
         return requestRefresh(event.document.uri.fsPath);
     }));
+    context.subscriptions.push({dispose() {clearTimeout(retryTimer); retryTimer=undefined;}});
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => {
         if (document.uri.scheme === 'file') return requestRefresh(document.uri.fsPath);
     }));

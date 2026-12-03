@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AZ 自动同步争锁返修：保存事件遇到既有写锁时保留待同步文件，在释放 UI 忙状态后重新读取当前审核状态和已保存正文再试；合并等待期间的新保存，切换项目或批次时不重放旧请求，其他错误仍显示。未改变手工写入的争锁语义。AZ-red1 定向测试在修前因没有自动重试 exit 1；AZ-red2 用独立 Python 进程真实持锁，sync-saved exit 2，返回原始争锁信息。AZ-check1 的 12 项受影响定向检查 exit 0，覆盖无新事件、二次保存、项目/批次切换、脏缓冲和非锁错误。AZ-error1 用锁路径为目录构造真实权限错误，CLI exit 2、测试 exit 0，错误未误判为争锁；Windows msvcrt 的争锁本身也表现为 errno 13，原有锁实现未改动。
+
+AZ-ui3 在独立 Stable 私有桌面通过真实界面连续两次保存虚构正文，独立进程持有相同写锁，实际 sync-saved 首次 exit 2；释放后无需再保存或点击，实际调用 exit 0，保留最新正文并对边界变化返回“需人工核对”，未修改审核决定。host/observer exit 0，Default 前景未变、私有桌面关闭，截图已逐张查看；首次两次验收 AZ-ui1、AZ-ui2 因隐藏桌面快捷键未触发保存，observer exit 1，原记录保留；ui3 用菜单并以 Enter 激活保存。AZ-mcp2 对同项目真实隔离 stdio initialize、tools/list、read_context 按审核项及文件读取 exit 0，确认原版本保留、source_match 为 false、人工核对提示及最新正文；前后状态和正文无额外修改。AZ-mcp1 首次误断言按 ID 读取会包含整段最新正文而 exit 1，原响应保留。业务 Python 使用 FakeHost、专属虚构项目和非默认端点，翻译关闭并拦截。证据根 D:/latex-writing-checks/review-pdf-insertion-20261201/AZ-*。
+
 AY 修复最终复审通过，冻结源码 b632a7baa4e165d12eca826edaa861de345fc7c8。0.9.94 发行预核：目标输出、本地与远端标签均不存在，远端 master 同冻结源码；Release 查询 HTTP 404、exit 1。AY-delivery-checks 的版本与运行资源闭包、隔离真实 stdio 和七项发行工具检查均 exit 0。按授权准备一次构建和同包安装，保留既有真实失败，不重载或重启。
 
 AY 审核页返修：旧版已接收回复可能合法精简到无版本、无保留事实；读取候选时明确报告需要核对，问题阶段转为回复待更新，其他待审项仍可打开。已有 accepted_fact 继续按原锚点与原文核验，不猜测位置、不改变决定。AY-red1 对虚构旧记录实际执行 cards --reuse-diffs，原始 IndexError 及完整尾栈保留；AY-check1 首次因测试夹具未登记正文例外而 exit 1，修正夹具后 AY-check2 四项相关回归 exit 0。
