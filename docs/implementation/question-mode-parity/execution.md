@@ -1,5 +1,7 @@
 # 问题审核能力对照执行记录
 
+AY 修复最终复审通过，冻结源码 b632a7baa4e165d12eca826edaa861de345fc7c8。0.9.94 发行预核：目标输出、本地与远端标签均不存在，远端 master 同冻结源码；Release 查询 HTTP 404、exit 1。AY-delivery-checks 的版本与运行资源闭包、隔离真实 stdio 和七项发行工具检查均 exit 0。按授权准备一次构建和同包安装，保留既有真实失败，不重载或重启。
+
 AY 审核页返修：旧版已接收回复可能合法精简到无版本、无保留事实；读取候选时明确报告需要核对，问题阶段转为回复待更新，其他待审项仍可打开。已有 accepted_fact 继续按原锚点与原文核验，不猜测位置、不改变决定。AY-red1 对虚构旧记录实际执行 cards --reuse-diffs，原始 IndexError 及完整尾栈保留；AY-check1 首次因测试夹具未登记正文例外而 exit 1，修正夹具后 AY-check2 四项相关回归 exit 0。
 
 AY-ui1 使用隔离 Stable 1.149.0 和虚构项目实际打开审核页，实看待审方案及 Q3 准备更新回复；host/observer exit 0、Default 前景不变且私有桌面关闭。AY-cards1 真实 cards --reuse-diffs exit 0，核待审卡及需核对状态，正文和审核状态与打开前副本逐字节相同。AY-mcp1 实际隔离 stdio initialize、tools/list、read_context、list_review_questions、read_review_question 均 exit 0，旧回复仍为已接收且标记已精简；状态和正文未改变。业务子进程使用 FakeHost、专属虚构项目及私有端点，翻译关闭并阻断。证据位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AY-*；未触真实论文或活动宿主。
