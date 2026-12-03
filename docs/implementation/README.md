@@ -1,6 +1,6 @@
 # TeXScholar 实施索引
 
-BC1–BC6 及摘录兼容返修已通过总控最终复审，按授权发行 0.9.98；实际发布和安装结果以执行记录为准。[执行记录](question-mode-parity/execution.md)
+BC1–BC6 及摘录兼容返修通过总控最终复审，[0.9.98](https://github.com/zlinkw/texscholar/releases/tag/v0.9.98) 已正式发行并安装同一 VSIX。三个附件摘要与本地产物一致；活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 接收流程六项修复已通过复审，按授权发行 0.9.97；结果以实际发布及安装记录为准。[执行记录](question-mode-parity/execution.md)
 

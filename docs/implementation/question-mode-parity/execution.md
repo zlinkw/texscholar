@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+BC 发行完成：0.9.98 唯一构建源码 `b92e259be3df9a0597e7c3e27e3fe525b211d6c3`；资格检查、隔离 MCP 一项、发行工具七项及唯一 build.py 构建均 exit 0。附注 tag 对象 `cdfb4dc6decdcbf2eb02d4a062546412b3bd6fd6` 指向构建源码并记录 VSIX 和源码包 SHA256；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.98) 非草稿且非预发行，三个附件 API digest 与本地一致。VSIX `04f51bd214147b2dcd91d02eea60b06f88f1322230c283d3500c65d05a428d8f`，源码包 `9452ad72441ce7d94817e6d2ba3d7b233305154b4db8a0e8fe4b8aba73b9b7cb`，SHA256SUMS `5e4657fa98ca6b242febccbc5e2cd3441ccec2052d4c3265e739630bddb92720`。
+
+同一 VSIX 无 force 安装 exit 0；CLI、manifest 及 extensions.json 核实 `local-research.latex-writing-tools` 0.9.98、source=vsix、pinned。安装输出的 Node DEP0169 警告保留。实际命令、日志、退出码及元数据在 D:/latex-writing-checks/review-pdf-insertion-20261201/BC-delivery-*；未做包后冒烟，未重载或重启，活动宿主和 MCP 加载状态未知。
+
 BC 发行预核：BC1–BC6 及 BC-R1 总控最终复审通过，功能基线 3de5f611e16ea2c685b7e4173c55ac8149e15e7f；最新已发布并安装 0.9.97，本地及远端 v0.9.98 标签、目标输出目录不存在，Release API 返回预期 404、exit 1，远端 master 与基线一致。按授权准备一次构建、正式发行和同包安装，不重载或重启活动宿主及 MCP；实际结果另记。
 
 BC 现任唯一执行者 local/01a23cbb-2a04-77d0-9dcf-462b5984add0，接替已停写并释放租约的 local/01a23804-e344-78a2-a654-eab48b7e85df；自身 gpt-6.1-terra/high 实核 match/continue，旧聊天已结束并归档。完成 BC6 后统一交总控复审，复审前不发行安装。
