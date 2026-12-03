@@ -599,7 +599,8 @@ class Review:
         if not registered or registered['file'] != target:
             raise Conflict('请指定回复文件中已登记的固定块。')
         row = self.block_row(target_text, target, block_id)
-        if row['kind'] != registered['kind']:
+        from review_blocks import kind_matches
+        if not kind_matches(registered['kind'], row['kind']):
             raise Conflict('回复块类型与登记不一致。')
         start, end = spec.get('start'), spec.get('end')
         if type(start) is not int or type(end) is not int or not row['start'] <= start <= end <= row['end']:
@@ -644,7 +645,7 @@ class Review:
             if not source_block or source_block.get('file') != file:
                 raise Conflict('摘录来源不是已登记的正文块：' + str(identity))
             block = self.block_row(text, file, identity)
-            if block['kind'] != source_block['kind']:
+            if not kind_matches(source_block['kind'], block['kind']):
                 raise Conflict('摘录来源块类型与登记不一致：' + identity)
             if file == target and (max(start, block['start']) < min(end, block['end']) or
                                    start == end and block['start'] <= start <= block['end']):
@@ -770,7 +771,8 @@ class Review:
             if not block:
                 raise Conflict('审核项没有已登记的固定块；请明确修复，不会猜测位置。')
             row = self.block_row(text, edit['file'], block_id)
-            if block['file'] != edit['file'] or row['kind'] != block['kind']:
+            from review_blocks import kind_matches
+            if block['file'] != edit['file'] or not kind_matches(block['kind'], row['kind']):
                 raise Conflict('审核块文件或类型不一致：' + block_id)
             anchor = edit.get('anchor', {})
             if anchor.get('conflict'):
@@ -849,7 +851,7 @@ class Review:
         for file in self.state['rounds'][-1]['files']:
             if file != rel and row['id'] in index(self.read(file)):
                 raise Conflict('审核块 ID 已在其他文件使用。')
-        registration = {'file': rel, 'kind': row['kind']}
+        registration = {'file': rel, 'kind': spec['kind']}
         if 'questions' in spec:
             registration['questions'] = self.question_links(spec['questions'])
         self.state.setdefault('blocks', {})[row['id']] = registration
@@ -861,7 +863,7 @@ class Review:
             files = {file: (updated if file == rel else self.contents(projection, file)).encode('utf-8')
                      for file in self.state['rounds'][-1]['files']}
             self.state['auto_backup_projection'] = self.snapshot(files, 'accepted projection block marker')
-        return {rel: updated}, {'block_id': row['id'], 'file': rel, 'kind': row['kind'],
+        return {rel: updated}, {'block_id': row['id'], 'file': rel, 'kind': spec['kind'],
                                 'start': spec['start'], 'end': spec['end'], 'source_revision': spec['source_revision'],
                                 'before': text[spec['start']:spec['end']],
                                 'marked': updated[row['marker_start']:row['marker_end']]}
@@ -888,7 +890,7 @@ class Review:
         if '% TS-BLOCK-' in replacement or replacement and not replacement.endswith('\n'):
             raise Conflict('原文不能包含审核标记，且必须保留标记前的换行。')
         if row['kind'] not in ('slot', 'question'):
-            validator = validate_response_content if edit['kind'] == 'response' and edit.get('questions') else validate_review_group if edit.get('scope_policy') == 'group' or row['kind'] == 'group' else validate_review_unit
+            validator = validate_response_content if edit['kind'] == 'response' and edit.get('questions') else validate_review_group if edit.get('scope_policy') == 'group' or self.state['blocks'][block_id]['kind'] == 'group' else validate_review_unit
             validator(replacement)
         protect_excerpt_slots(text, row['start'], row['end'], replacement)
         if text[row['start']:row['end']] == replacement:
@@ -933,7 +935,8 @@ class Review:
             if len(hits) != 1 or hits[0][0] != rel:
                 raise Conflict('目标文件中没有唯一的完整块标记；不能猜测位置。')
             row = hits[0][1]
-            if row['kind'] != block['kind']:
+            from review_blocks import kind_matches
+            if not kind_matches(block['kind'], row['kind']):
                 raise Conflict('目标块类型与登记不一致。')
         previous = block['file']
         affected = [id_ for id_, edit in self.state['edits'].items() if edit.get('block_id') == block_id and edit['status'] in PENDING]
@@ -1626,7 +1629,8 @@ class Review:
             if not block or block['file'] != rel:
                 raise Conflict('必须指定该文件已登记的固定审核块。')
             row = self.block_row(text, rel, block_id)
-            if row['kind'] != block['kind']:
+            from review_blocks import kind_matches
+            if not kind_matches(block['kind'], row['kind']):
                 raise Conflict('审核块类型已变化：' + block_id)
             a, b = locate(text[row['start']:row['end']], before, left, right)
             a, b = a + row['start'], b + row['start']

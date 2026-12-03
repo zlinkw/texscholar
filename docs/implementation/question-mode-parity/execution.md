@@ -2,6 +2,12 @@
 
 BC 现任唯一执行者 local/01a23cbb-2a04-77d0-9dcf-462b5984add0，接替已停写并释放租约的 local/01a23804-e344-78a2-a654-eab48b7e85df；自身 gpt-6.1-terra/high 实核 match/continue，旧聊天已结束并归档。完成 BC6 后统一交总控复审，复审前不发行安装。
 
+BC-R1（返修计数 1，待总控复审）：总控发现既有摘录样式不识别物理 `kind=group`，会使同源其他块及组自身的引用编译失败；样式文件逐字节保护也使单纯升级样式不能兼容既有项目。新整组块沿用旧样式认识的 `kind=paragraph` 物理标记，逻辑 `group` 留在原块登记，审核项继续使用原范围和编号；块查找、恢复关联、MCP 上下文和摘录入口按登记核对，未更改样式或覆盖作者文件。
+
+BC-R1-red 以原版支持文件真实编译，邻段及整组引用分别 exit 1，均为 Damaged block marker；BC-R1-existing 在同一虚构项目先编译已有邻段引用、加入组标记后不改引用再编译、单独编译组引用，三次 exit 0，PDF 提取核邻段无组内容、组含两项且无邻段。BC-R1-check1 九项 exit 0，含组审核、摘录、回复与实际 PDF；check2 两项 exit 0，覆盖组重新关联及作者改过的支持文件拒绝覆盖。隔离真实 stdio mcp1 覆盖组预览/登记、三方案、同 ID 返修；mcp2 使用 ui1 原选区和块实际提交方案并同 ID 返修，均 exit 0。
+
+BC-R1-ui1 在私有 Stable 实际选择整组、预览并确认旧兼容标记；选区由 fixture 的 VS Code selection API 设置，非鼠标拖选。三张图已逐张实看，host/observer exit 0，默认桌面 HWND 前中后一致，私有桌面关闭。完整结果、原失败与日志保留在 D:/latex-writing-checks/review-pdf-insertion-20261201/BC-R1-*；未触及真实论文或运行性能测试。
+
 BC6 同步前首次 fetch 因 TLS unexpected EOF exit 1，未提交或推送；总控随后实核远端恢复，重新 fetch exit 0，HEAD、origin/master 和 FETCH_HEAD 均为 90131e9daad83d29806eb070bdcd3823976e5120，继续原功能批同步。
 
 BC6：正文默认单段，完整标准列表可整组，作者可明确选定连续正文或列表为固定组；整组共享一个编号和 A/B/C，保留分点批注、依赖及原编号返修，支持手改和整体决定。界面及问题页显示整组；独立公式、图表和相邻无关内容不自动合并。检查中发现仅因候选为列表可能把原本多段自动并组，现要求原文自身为完整列表、单审核单元或作者明确选组；保留关联回复原有范围。

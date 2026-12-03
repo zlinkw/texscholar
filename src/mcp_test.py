@@ -801,6 +801,32 @@ class MCP(unittest.TestCase):
                             'before':'Unchanged context after.', 'after':legacy})
         self.assertEqual(sidecar().raw, before)
 
+    def test_group_excerpt_uses_existing_support_and_keeps_logical_kind(self):
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        state='.codex-review/state.json'
+        def review(): return fixtures.Review(self.root,state,'missing-git')
+        main=self.root/'main.tex'; listing='\\begin{description}\n\\item[First] Fictional first.\n\\item[Second] Fictional second.\n\\end{description}\n'
+        main.write_text(main.read_text(encoding='utf-8').replace('Unchanged context after.',listing+'\nUnchanged context after.'),encoding='utf-8',newline='')
+        r=review(); text=r.read('main.tex'); start=text.index(listing); end=start+len(listing)
+        changed,group=r.prepare_block({'file':'main.tex','kind':'group','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
+        changed,reply=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        support=self.root/'texscholar-excerpt.sty'; shipped=Path(__file__).with_name('texscholar-excerpt.sty').read_bytes();support.write_bytes(shipped)
+        r=review();main_text=r.read('main.tex');reply_text=r.read('reply.tex');pos=reply_text.index('Thank you.')+len('Thank you.')
+        spec={'file':'reply.tex','block_id':reply['block_id'],'start':pos,'end':pos,'before':'','source_revision':r.source_digest(reply_text),'root_revision':r.source_digest(reply_text),'mode':'insert','sources':[{'file':'main.tex','block_id':group['block_id'],'source_revision':r.source_digest(main_text)}]}
+        roles={'status':'confirmed','files':[{'file':'main.tex','roles':['manuscript'],'root':'main.tex'},{'file':'reply.tex','roles':['response'],'root':'reply.tex'}]}
+        args={'project':str(self.root),'state':state,'expected_sha256':digest(r.raw),'spec':spec};server=self.server()
+        with patch('mcp_server.scan_roles',return_value=roles):
+            preview=server.call('prepare_excerpt',args); result=server.call('prepare_excerpt',{**args,'apply':True})
+        self.assertEqual(preview['sources'][0]['text'].replace('\r\n','\n'),listing);self.assertTrue(result['applied']);self.assertEqual(support.read_bytes(),shipped)
+        packet=server.call('read_context',{'project':str(self.root),'state':state,'files':['main.tex']})['context']
+        self.assertEqual(next(row for row in packet['blocks']['main.tex'] if row['id']==group['block_id'])['kind'],'group')
+        self.assertIn('kind=paragraph',main.read_text(encoding='utf-8'))
+        customized=shipped+b'\n% fictional customization\n';support.write_bytes(customized)
+        with self.assertRaisesRegex(Conflict,'内容不同'):
+            review().prepare_excerpt_support('reply.tex')
+        self.assertEqual(support.read_bytes(),customized)
+
     def test_excerpt_insert_uses_nested_document_root_and_guarded_resource(self):
         fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
         state = '.codex-review/state.json'

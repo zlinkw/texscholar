@@ -63,7 +63,9 @@ class NativeReview(unittest.TestCase):
         depblock=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
         dependency=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':depblock,'before':'Neighbor stays.','after':'Neighbor remains.'})['id']
         r=review();text=r.read('main.tex');start=text.index(first);end=start+len(first)
-        block=apply('prepare_block',{'file':'main.tex','kind':'group','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        prepared=apply('prepare_block',{'file':'main.tex','kind':'group','start':start,'end':end,'source_revision':r.source_digest(text)})
+        block=prepared['block_id'];self.assertEqual(prepared['kind'],'group');self.assertIn('kind=paragraph',prepared['marked']);self.assertEqual(review().state['blocks'][block]['kind'],'group')
+        r=review();rebound=apply('reassociate_block',{'file':'main.tex','block_id':block,'source_revision':r.source_digest(r.read('main.tex'))});self.assertEqual(rebound['block_id'],block)
         options=[{'label':label,'after':f'{label} first.\n\n{label} second.','reason':'choice '+label} for label in 'ABC']
         item=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block,'before':first.rstrip(),'options':options,'deps':[dependency]})
         id_=item['id'];r=review();self.assertEqual(r.state['edits'][id_]['scope_policy'],'group')

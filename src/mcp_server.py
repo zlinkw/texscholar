@@ -528,7 +528,7 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                 merged.append((start, end))
         result['sources'][file] = [{'start': start, 'end': end, 'text': read(file)[start:end]} for start, end in merged]
     if review.sidecar:
-        from review_blocks import index
+        from review_blocks import index, kind_matches
         from review_excerpts import references, resolve
         result['source_revisions'] = {file: review.source_digest(text) for file, text in texts.items()}
         result['blocks'], result['block_conflicts'] = {}, {}
@@ -539,8 +539,9 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                     registered = review.state.get('blocks', {}).get(row['id'])
                     if not registered:
                         continue
-                    if registered.get('file') != file or registered.get('kind') != row['kind']:
+                    if registered.get('file') != file or not kind_matches(registered.get('kind'), row['kind']):
                         raise Conflict('审核块文件或类型不一致：' + row['id'])
+                    row['kind'] = registered['kind']
                     if 'questions' in registered:
                         row['questions'] = review.question_links(registered['questions'])
                     if 'response_dependencies' in registered:

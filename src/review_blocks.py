@@ -6,6 +6,10 @@ from difflib import SequenceMatcher
 MARKER = re.compile(r'(?m)^% TS-BLOCK-(BEGIN|END) id=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?: kind=(paragraph|group|display|slot|question))?\r?$(?:\n|$)')
 
 
+def kind_matches(registered, marker):
+    return registered == marker or registered == 'group' and marker == 'paragraph'
+
+
 def index(text):
     """Return complete unique blocks; malformed or copied boundaries are conflicts."""
     blocks, stack = {}, []
@@ -124,7 +128,8 @@ def prepare(text, start, end, kind, block_id=None):
     if block_id in before:
         raise ValueError('审核块 ID 已存在。')
     eol = '\r\n' if '\r\n' in text else '\n'
-    begin = f'% TS-BLOCK-BEGIN id={block_id} kind={kind}' + eol
+    marker_kind = 'paragraph' if kind == 'group' else kind
+    begin = f'% TS-BLOCK-BEGIN id={block_id} kind={marker_kind}' + eol
     finish = f'% TS-BLOCK-END id={block_id}' + eol
     updated = text[:start] + begin + text[start:end] + finish + text[end:]
     prepared = index(updated)
