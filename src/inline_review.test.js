@@ -246,6 +246,15 @@ test('repair actions retain the explicitly selected editor across webview focus 
     assert.equal(f.backendCalls.filter(call=>call.args.includes('reassociate-block')).length,3,'switching away and back cannot commit the old preview');
 });
 
+test('legacy state boundary preserves the immediately preceding review range', () => {
+    const prefix='Original sentence.\n', state='% CODEX-REVIEW-STATE-BEGIN\n% private\n% CODEX-REVIEW-STATE-END\n';
+    const text=prefix+state+'Next sentence.\n';
+    const data={source:{text,start:0,end:prefix.length,side:'original'},original:prefix};
+    assert.deepEqual(locateDisplay(data,view(text)),{start:0,end:prefix.length});
+    const across={...data,source:{...data.source,end:text.length},original:text};
+    assert.equal(locateDisplay(across,view(text)),undefined);
+});
+
 test('workbench follows selected project without mixing matching item ids', async () => {
     const f=hostFixture({questionStore:true,initialMode:'question'});f.edit.questions=[{id:'Q1',file:'review.txt',quote:'A question'}];await f.ui.ready;const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
     fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));

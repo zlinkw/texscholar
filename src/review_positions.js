@@ -40,8 +40,8 @@ function locateDisplay(data, current, previous = view(data.source.text)) {
         if (matches.length !== 1) return;
         start = matches[0]; end = start + excerpt.length;
     }
-    const raw = offset => current.start !== undefined && offset >= current.start ? offset + current.end - current.start : offset;
-    const result = {start: raw(start), end: raw(end)};
+    const raw = (offset, endOfRange) => current.start !== undefined && (offset > current.start || offset === current.start && !endOfRange) ? offset + current.end - current.start : offset;
+    const result = {start: raw(start, false), end: raw(end, start !== end)};
     if (current.start !== undefined && (result.start === result.end ? result.start >= current.start && result.start < current.end : result.start < current.end && result.end > current.start)) return;
     return result;
 }

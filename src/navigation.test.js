@@ -136,4 +136,13 @@ test('citation checks reject changed or unsaved recorded dependencies and allow 
     await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,0); assert.match(errors.pop(),/未保存/);
     vscode.workspace.textDocuments[0].isDirty=false;
     await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,1); assert.equal(errors.length,0);
+    const bib=path.join(root,'refs.bib');
+    fs.writeFileSync(bib,'@article{x,title={Example}}\n');
+    fs.writeFileSync(aux,'\\citation{x}\n\\bibdata{refs}\n');
+    fs.utimesSync(aux,new Date(2000*1000),new Date(2000*1000));
+    fs.utimesSync(bib,new Date(3000*1000),new Date(3000*1000));
+    await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,1); assert.match(errors.pop(),/文献来源比/);
+    fs.utimesSync(bib,new Date(1000*1000),new Date(1000*1000));
+    fs.writeFileSync(path.join(root,'main.fls'), `PWD ${root}\nINPUT main.tex\nINPUT missing-section.tex\n`);
+    await handlers['localLatex.checkUnusedCitations'](); assert.equal(calls.length,1); assert.match(errors.pop(),/编译依赖已不存在/);
 });

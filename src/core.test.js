@@ -25,6 +25,13 @@ test('commented and literal sensitive commands do not block safe indentation', (
     assert.throws(() => core.conservativeIndent('\\% text \\catcode x\n', ''), /敏感/);
     assert.equal(core.conservativeIndent('\\\\catcode is literal text\n', ''), '\\\\catcode is literal text\n');
 });
+test('commented verbatim examples do not hide later indentation', async () => {
+    const original = '% \\begin{verbatim}\nText % \\begin{verbatim}\n\\verb|\\begin{verbatim}|\n\\begin{itemize}\n\\item Actual.\n\\end{itemize}\n';
+    const proposed = original.replace('\\item Actual.', '  \\item Actual.');
+    assert.equal(core.conservativeIndent(original, proposed), proposed);
+    const formatted = await core.formatText(original, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', process.env.LOCAL_LATEX_TEST_ROOT);
+    assert.equal(formatted, proposed);
+});
 test('formatter-added final newline does not add a newline to the source', () => {
     const original = '\\begin{itemize}\r\n\\item Text.\r\n\\end{itemize}';
     const proposed = '\\begin{itemize}\n  \\item Text.\n\\end{itemize}\n';

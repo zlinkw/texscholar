@@ -991,7 +991,7 @@ function createInlineReview(vscode, context, execute = run) {
         const text = editor.document.getText(), a = editor.document.offsetAt(editor.selection.start), b = editor.document.offsetAt(editor.selection.end);
         if (text.slice(a,b) !== data.original) throw new Error('所选原文与候选原文不完全相同；未修复。插入项需要空选区。');
         const view = positions.view(text);
-        if (!view || view.start !== undefined && (a < view.end && b >= view.start)) throw new Error('不能在审核运行状态块内定位。');
+        if (!view || view.start !== undefined && (a === b ? a >= view.start && a < view.end : a < view.end && b > view.start)) throw new Error('不能在审核运行状态块内定位。');
         const offset = x => view.end !== undefined && x >= view.end ? x - (view.end-view.start) : x;
         requireSourceSelection(target);
         await backend(c, ['relocate', '--id', c.id, '--version', c.version],

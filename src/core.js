@@ -115,7 +115,19 @@ function conservativeIndent(original, proposed) {
     const output = source.map((line, i) => {
         const body = line.replace(/\r?\n$/, '');
         const end = line.slice(body.length);
-        const begin = body.match(verbatim);
+        let begin;
+        if (!literal) for (let j = 0; j < body.length;) {
+            if (body[j] === '%') break;
+            if (body[j] === '\\') {
+                begin = verbatim.exec(body.slice(j));
+                if (begin && begin.index === 0) break;
+                begin = undefined;
+                const verb = /^\\verb\*?([^a-zA-Z\s])/.exec(body.slice(j));
+                if (verb) {const stop = body.indexOf(verb[1], j + verb[0].length); j = stop < 0 ? body.length : stop + 1; continue;}
+                if (body[j + 1] === '%' || body[j + 1] === '\\') {j += 2; continue;}
+            }
+            j++;
+        }
         if (literal || begin) {
             literal = literal || begin[1];
             if (body.includes('\\end{' + literal + '}')) literal = null;
@@ -134,7 +146,24 @@ function conservativeIndent(original, proposed) {
     return output;
 }
 async function formatText(text, formatter, cwd) {
-    const proposed = (await run(formatter, ['--stdin', '--nowrap', '--noconfig', '--tabsize', '2'], cwd, text)).toString('utf8');
+    // tex-fmt treats openers in comments and inline verbatim as active. Mask
+    // them only in its input; conservativeIndent always retains source text.
+    const input = lines(text).map(line => {
+        const mask = value => value.replace(/\\begin\{(verbatim\*?|[BL]?Verbatim\*?|SaveVerbatim|lstlisting|minted|alltt|comment|filecontents\*?|luacode\*?|pycode|pythoncode)\}/g, '\\example{$1}');
+        let result = '', last = 0;
+        for (let i = 0; i < line.length;) {
+            if (line[i] === '%') return result + line.slice(last, i) + mask(line.slice(i));
+            if (line[i] === '\\') {
+                const verb = /^\\verb\*?([^a-zA-Z\s])/.exec(line.slice(i));
+                if (verb) {const end = line.indexOf(verb[1], i + verb[0].length), stop = end < 0 ? line.length : end + 1;
+                    result += line.slice(last, i) + mask(line.slice(i, stop)); last = stop; i = stop; continue;}
+                if (line[i + 1] === '%' || line[i + 1] === '\\') {i += 2; continue;}
+            }
+            i++;
+        }
+        return result + line.slice(last);
+    }).join('');
+    const proposed = (await run(formatter, ['--stdin', '--nowrap', '--noconfig', '--tabsize', '2'], cwd, input)).toString('utf8');
     return conservativeIndent(text, proposed);
 }
 module.exports = {activeTex, conservativeIndent, formatText, environment};

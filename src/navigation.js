@@ -103,8 +103,14 @@ function activate(context) {
                     (process.platform === 'win32' ? path.resolve(doc.uri.fsPath).toLowerCase() === source.toLowerCase() : path.resolve(doc.uri.fsPath) === source)))
                     throw new Error('编译依赖有未保存的编辑，请先保存并重新编译：' + source);
                 let info;
-                try {info = await fs.stat(source);} catch (error) {if (error.code === 'ENOENT') continue; throw error;}
+                try {info = await fs.stat(source);} catch (error) {if (error.code === 'ENOENT') throw new Error('编译依赖已不存在，请核对文件并重新编译：' + source); throw error;}
                 if (info.mtimeMs > built.mtimeMs) throw new Error('编译依赖比 .aux 更新，请先重新编译：' + source);
+            }
+            const root=workspace || dir, bibs=await bibliographySources(file,aux,sources,workspace);
+            for(const relative of bibs){const source=path.resolve(root,relative);
+                if ((vscode.workspace.textDocuments || []).some(doc=>doc.uri.scheme==='file' && doc.isDirty && require('./tools').samePath(doc.uri.fsPath,source)))
+                    throw new Error('文献来源有未保存的编辑，请先保存并重新编译：'+relative);
+                if ((await fs.stat(source)).mtimeMs>built.mtimeMs)throw new Error('文献来源比 .aux 更新，请先重新编译：'+relative);
             }
             const raw = await run(vscode.workspace.getConfiguration('localLatex').get('checkcitesPath'), ['-u', aux], dir, [1]);
             if (!/^Unused references in your TeX document:\s*\d+/m.test(raw)) throw new Error(raw.trim() || 'checkcites 未返回有效报告，请检查编译产物和参考文献路径。');
@@ -112,12 +118,6 @@ function activate(context) {
             if (unused.length) {
                 const key=await vscode.window.showQuickPick(unused, {placeHolder: '选择文献键以定位；取消可仅查看列表，不删除'});
                 if(key) {
-                    const root=workspace || dir, bibs=await bibliographySources(file,aux,sources,workspace);
-                    for(const relative of bibs){const source=path.resolve(root,relative);
-                        if ((vscode.workspace.textDocuments || []).some(doc=>doc.uri.scheme==='file' && doc.isDirty && require('./tools').samePath(doc.uri.fsPath,source)))
-                            throw new Error('文献来源有未保存的编辑，请先保存并重新编译：'+relative);
-                        if ((await fs.stat(source)).mtimeMs>built.mtimeMs)throw new Error('文献来源比 .aux 更新，请先重新编译：'+relative);
-                    }
                     await openCitation(key,bibs,root);
                 }
             }

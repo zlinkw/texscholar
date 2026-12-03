@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+AX-B4：引用检查在调用 checkcites 前核对明确 Bib 来源，包括零条结果；编译记录中的本地依赖缺失时提示重新编译。注释和行内逐字示例的环境开头仅在格式器输入中遮蔽，原文逐行保留，活动逐字区仍受保护；旧状态块前紧邻范围的显示和手动修复按半开区间定位。AX-B4-check4 六项受影响 Node 检查 exit 0，包括实际 tex-fmt 和源码行内容；check2、check3 真实 exit 1，揭示格式器自身也把注释和行内逐字示例当作环境，修正后通过。AX-B4-mcp1 实际隔离 stdio 原样复用 B3 界面证据附件，exit 0，FakeHost 与私有端点证据保留。
+
+AX-B4-ui5 独立 Insiders 实际文献入口分别显示过期 Bib、缺失本地章节、有效快照零条；有效夹具经 pdflatex／bibtex／pdflatex／pdflatex 实际编译各 exit 0，checkcites 真实调用，缺失章节预造而未删除。AX-B4-ui9 真实编辑器选中状态块前完整一行及换行，点击修复并执行真实隔离后端；回读 inspect 确认源位置 41–60 的原文，结束恰为状态块起点。两次 host／observer exit 0，Default 前景不变、私有桌面关闭，翻译关闭并阻断。ui1 因未关闭测试宿主自动编译改变夹具而失败；ui2／ui3 因文件切换后快捷键焦点错误失败；ui6 因 Windows 夹具换行错误失败；ui7 未完成初始化后关闭；ui8 切换工作台后观察器的旧 CDP 会话失效，均保留，不改签。证据在 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B4-*；Stable 更新进程仍在，独立 Stable 复核待自然完成。
+
+AX-B3 已普通提交、推送、fetch，源码提交 `45d2890acb2cb5ce0d58fb827ea9b150ec5715ca`，与 origin/master 一致。
+
 AX-B3：文件角色扫描先识别真实注释和逐字区，不再让注释中的示例环境遮住活动 input；普通文本仅提及审核标记时可读取所选证据，真正状态块仍受保护。显式宏定义支持单记号替换体，忽略活动 endinput 后内容，标签键按行尾注释的 TeX 字面结果匹配。AX-B3-check1 的 11 项相关 Python 回归 exit 0；AX-B3-mcp1 真实隔离 stdio 核文件角色、单记号宏、endinput、注释标签和证据范围，exit 0。AX-B3-ui1 在独立 Insiders 实际选中普通 CSV 中的 42 并预览证据清单，附件原样交 AX-B3-mcp2 读回 42，host／observer／MCP exit 0，Default 前景不变、私有桌面关闭。业务子进程证明专属项目、FakeHost 及非默认端点，翻译关闭并拦截；证据见 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-B3-*。
 
 AX-B2 已普通提交、推送、fetch，源码提交 `40210f208ea525bd12e99f7b6883c8bf44dbb119`，与 origin/master 一致。
