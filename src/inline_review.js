@@ -9,6 +9,7 @@ const reviewStyle = require('./review_style');
 const OPEN = new Set(['pending', 'rework']);
 const EXCLUDE = '**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**';
 const TRANSLATORS = {google: 'Google', googleapi: 'Google（googleapis）', bing: 'Bing', deepl: 'DeepL 网页版', transmart: '腾讯 TranSmart'};
+class StaleReview extends Error {}
 
 function unresolvedFeedback(edit) {
     const candidates = [...(edit.requests || []).map(note => ({note, source:'requests'})), ...(edit.previous_feedback?.requests || []).map(note => ({note, source:'previous_feedback'}))];
@@ -212,9 +213,13 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('源文件或选区已变化，请重新选择后再修复。');
         return target.editor;
     }
-    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, renderedOwnerHash, refreshChain = Promise.resolve();
+    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, writeEpoch=0, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
+    const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
+    const completedDecisions = new Map();let decisionSequence=0;
+    const decisionKey=(c,session)=>JSON.stringify([c.repo,c.owner,session,c.id,c.version]);
+    const rememberDecisions=(items,session)=>{for(const item of items) completedDecisions.set(decisionKey(item,session),++decisionSequence);};
     const synchronizedVersions = new Map();
     const synchronizationConflicts = new Map();
     const shownPanels = new Set(), openedPDFs = new Set(), pdfMetadata = new Map();
@@ -265,6 +270,7 @@ function createInlineReview(vscode, context, execute = run) {
             '--state', c.owner, '--git', cfg.get('gitPath', 'git')];
         if (context.globalStorageUri?.fsPath) argv.push('--profile-storage', context.globalStorageUri.fsPath);
         if (expect) argv.push('--apply', '--expect', expect);
+        if (expect) writeEpoch++;
         const started = performance.now();
         const finishWriter = expect ? require('./backup').reviewWriter(c.repo) : undefined;
         let raw;
@@ -288,7 +294,7 @@ function createInlineReview(vscode, context, execute = run) {
         const data = await backend(c, ['inspect', '--id', c.id, '--source']);
         if (!OPEN.has(data.edit.status) || data.edit.versions.at(-1) !== c.version) {
             await refresh(c);
-            throw new Error('该项已有新版或审核决定，显示已自动更新。请核对后再次操作；未代为接收或覆盖。');
+            throw new StaleReview('该项已有新版或审核决定，显示已自动更新。请核对后再次操作；未代为接收或覆盖。');
         }
         if (requireMatch && !data.source_match) {
             const cause = data.conflict || '定位校验失败';
@@ -508,8 +514,8 @@ function createInlineReview(vscode, context, execute = run) {
             activeScope = {repo: scope.repo, owner: scope.owner};
             await refresh(activeScope, explicit);
             if (scope.owner === '.codex-review/state.json') {
-                for (const file of reviewFiles) changedFiles.add(file);
-                await flushRefresh(true);
+                for (const record of records.values()) if (!record.data.source_match)
+                    await queueSync(path.join(scope.repo,record.data.edit.file),true);
             }
             // Track external state-file changes without showing/moving its editor.
             await vscode.workspace.openTextDocument(uri(scope, scope.owner));
@@ -533,6 +539,8 @@ function createInlineReview(vscode, context, execute = run) {
     function clearScope(message) {
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
+        clearTimeout(syncTimer);syncTimer=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
+        completedDecisions.clear();
         watcher?.dispose();stateWatcher?.dispose();watchedScope=undefined;
         for(const item of evidenceWatchers.values())item.dispose();evidenceWatchers.clear();
         changedFiles.clear();reviewFiles.clear();deferredFiles.clear();records.clear();
@@ -542,10 +550,49 @@ function createInlineReview(vscode, context, execute = run) {
         return watchedScope && (sameFile(file, path.join(watchedScope.repo, watchedScope.owner))
             || [...reviewFiles].some(p => sameFile(file, p)));
     }
-    function requestRefresh(file) {
-        if (relevantFile(file)) changedFiles.add(file);
-        if (retryTimer) return Promise.resolve();
+    async function requestRefresh(file) {
+        if (relevantFile(file)) {
+            changedFiles.add(file);
+            if (!sameFile(file,path.join(watchedScope.repo,watchedScope.owner))) {
+                try {await queueSync(file);}
+                catch(error) {vscode.window.showErrorMessage('自动同步未完成：' + error.message);}
+            }
+        }
+        if (busy) {void flushRefresh();return;}
         return flushRefresh();
+    }
+    async function queueSync(file,force=false) {
+        if (!watchedScope || watchedScope.owner !== '.codex-review/state.json') return;
+        const currentScope=watchedScope, currentSession=batch;
+        let revision;
+        try {const text=(await fs.readFile(file,'utf8')).replace(/^\uFEFF/,'');revision=crypto.createHash('sha256').update(text,'utf8').digest('hex');}
+        catch(error) {if(error.code!=='ENOENT') throw error;revision=null;}
+        if (watchedScope!==currentScope || batch!==currentSession) return;
+        const seenKey=[...seenSources.keys()].find(path=>sameFile(path,file)) || file;
+        if (!force && seenSources.has(seenKey) && seenSources.get(seenKey)===revision) return;
+        seenSources.set(seenKey,revision);
+        if (![...pendingSync].some(path=>sameFile(path,file))) pendingSync.add(file);
+        if (syncTimer) return;
+        const scope=watchedScope, session=batch;
+        syncTimer=setTimeout(async()=>{
+            syncTimer=undefined;
+            const files=[...pendingSync];pendingSync.clear();
+            if (watchedScope!==scope || batch!==session) return;
+            try {
+                for (const file of files) {
+                    try {
+                        const text=(await fs.readFile(file,'utf8')).replace(/^\uFEFF/,'');
+                        if (watchedScope!==scope || batch!==session) return;
+                        if (![...pendingSync].some(path=>sameFile(path,file))) dueSync.set(file,crypto.createHash('sha256').update(text,'utf8').digest('hex'));
+                    }
+                    catch(error) {if(error.code!=='ENOENT') throw error;}
+                }
+                if (watchedScope!==scope || batch!==session) return;
+                for (const file of files) changedFiles.add(file);
+                await flushRefresh(true,session);
+            } catch(error) {vscode.window.showErrorMessage('自动同步未完成：'+error.message);}
+        },300000);
+        syncTimer.unref?.();
     }
     async function changedSinceRender(files) {
         for (const file of files) {
@@ -569,7 +616,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
         return false;
     }
-    async function synchronizeSaved(c, files, scope, session) {
+    async function synchronizeSaved(c, files, scope, session, revisions) {
         if (c.owner !== '.codex-review/state.json') return;
         const state = await backend(c, ['cards']);
         if (watchedScope !== scope || batch !== session || state.session !== session) return {stale:true};
@@ -577,9 +624,13 @@ function createInlineReview(vscode, context, execute = run) {
         for (const [rel, text] of Object.entries(state.sources)) {
             const file = path.join(c.repo, rel);
             if (!files.some(p => sameFile(p, file))) continue;
+            if ([...pendingSync].some(path=>sameFile(path,file))) continue;
             const doc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && sameFile(d.uri.fsPath, file));
             if (doc && (doc.isDirty || doc.getText() !== text)) continue;
-            sources[rel] = crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+            const revision=crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+            const dueKey=[...revisions.keys()].find(path=>sameFile(path,file));
+            if (dueKey===undefined || revisions.get(dueKey)!==revision) continue;
+            sources[rel] = revision;
         }
         if (!Object.keys(sources).length) return;
         const owner = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && sameFile(d.uri.fsPath, path.join(c.repo, c.owner)));
@@ -591,8 +642,8 @@ function createInlineReview(vscode, context, execute = run) {
         return {sources, deferred:[]};
     }
     function flushRefresh(force = false, expectedSession, invalidated = retryInvalidated || new Map()) {
-        if (busy || autoRefresh || retryTimer || !changedFiles.size) return autoRefresh || Promise.resolve();
-        retryInvalidated = undefined;
+        if (busy || autoRefresh || !changedFiles.size) return autoRefresh || Promise.resolve();
+        if (!retryTimer) retryInvalidated = undefined;
         autoRefresh = (async () => {
             const processed = new Map();
             while (changedFiles.size && !busy) {
@@ -603,7 +654,7 @@ function createInlineReview(vscode, context, execute = run) {
                     if (!scope || batch !== session) break;
                     if (files.some(file => sameFile(file, path.join(watchedScope.repo, watchedScope.owner))))
                         for (const file of deferredFiles) if (!files.some(p => sameFile(p, file))) files.push(file);
-                    let changed = force || await changedSinceRender(files);
+                    let changed = force || files.some(file=>[...dueSync.keys()].some(path=>sameFile(path,file))) || await changedSinceRender(files);
                     if (!changed) for (const file of files) {
                         const previous = processed.get(file);
                         if (previous === undefined) continue;
@@ -626,12 +677,16 @@ function createInlineReview(vscode, context, execute = run) {
                             }
                             if (invalidate) pdfIntents.set('source|' + watchedScope.repo, crypto.randomUUID());
                         }
+                        const dueFiles=retryTimer ? [] : [...dueSync.keys()].filter(file=>files.some(path=>sameFile(path,file)));
+                        if (!dueFiles.length) {await refresh(scope, false, true);continue;}
                         busy = true;
                         const coordinatingScope = {...watchedScope};
                         workbench.coordinating(coordinatingScope, true);
                         try {
-                            const {sources = {}, deferred = [], stale = false} = await synchronizeSaved(scope, files, scope, session) || {};
+                            const revisions=new Map(dueFiles.map(file=>[file,dueSync.get(file)]));
+                            const {sources = {}, deferred = [], stale = false} = dueFiles.length ? await synchronizeSaved(scope, dueFiles, scope, session, revisions) || {} : {};
                             if (watchedScope !== scope || batch !== session) continue;
+                            for (const file of dueFiles) if (dueSync.get(file)===revisions.get(file) && !deferred.some(rel=>sameFile(file,path.join(scope.repo,rel)))) dueSync.delete(file);
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
                             await refresh(scope, false, true);
                             if (stale || watchedScope !== scope || batch !== session) continue;
@@ -650,7 +705,10 @@ function createInlineReview(vscode, context, execute = run) {
                         retryInvalidated = invalidated;
                         retryTimer = setTimeout(() => {
                             retryTimer = undefined;
-                            if (watchedScope === scope && batch === session) void flushRefresh(true, session, invalidated);
+                            if (watchedScope === scope && batch === session) {
+                                for (const file of dueSync.keys()) changedFiles.add(file);
+                                void flushRefresh(true, session, invalidated);
+                            }
                         }, 250);
                         break;
                     }
@@ -667,6 +725,8 @@ function createInlineReview(vscode, context, execute = run) {
     function watchScope(c) {
         if (watchedScope && sameFile(watchedScope.repo, c.repo) && watchedScope.owner === c.owner) return;
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
+        clearTimeout(syncTimer);syncTimer=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
+        completedDecisions.clear();
         for (const item of evidenceWatchers.values()) item.dispose();
         evidenceWatchers.clear();
         watcher?.dispose(); stateWatcher?.dispose(); changedFiles.clear(); reviewFiles.clear(); deferredFiles.clear(); renderedOwnerHash = undefined; ownerAfterWrite = undefined;
@@ -704,6 +764,13 @@ function createInlineReview(vscode, context, execute = run) {
     async function renderRefresh(c, explicitPanel = false, automatic = false, packet) {
         const started = performance.now();
         watchScope(c);
+        const epoch=writeEpoch, scope=watchedScope;
+        const stale=()=>{
+            if (watchedScope===scope) {
+                changedFiles.add(path.join(scope.repo,scope.owner));
+                queueMicrotask(()=>void flushRefresh());
+            }
+        };
         const oldRecords = new Map([...records].filter(([,record])=>sameFile(record.c.repo,c.repo) && record.c.owner===c.owner));
         if (packet) {
             const owner = await fs.readFile(path.join(c.repo, c.owner));
@@ -724,24 +791,7 @@ function createInlineReview(vscode, context, execute = run) {
             data.changes = previous.changes;
             delete data.diff_reused;
         }
-        watchEvidence(c, state);
-        latestReviewState = state; latestReviewScope = {repo:c.repo, owner:c.owner}; questionLocations = new Map();
-        workbench.observeSession(c, state.session);
-        require('./backup').restoreAutomaticStatus(c.repo, state.auto_backup);
-        workbench.backupStatus?.(require('./backup').automaticStatus(c.repo));
-        reviewFiles.clear(); deferredFiles.clear();
-        for (const edit of Object.values(state.edits)) if (OPEN.has(edit.status)) reviewFiles.add(path.join(c.repo, edit.file));
-        for (const edit of Object.values(state.edits)) if (edit.questions?.length) reviewFiles.add(path.join(c.repo, edit.file));
-        for (const stage of state.question_stages || []) reviewFiles.add(path.join(c.repo, stage.question.file));
-        for (const file of Object.keys(state.stage_sources || {})) reviewFiles.add(path.join(c.repo, file));
-        for (const card of Object.values(state.cards)) for (const file of card.excerpt_files || []) reviewFiles.add(path.join(c.repo, file));
-        if (batch && batch !== state.session) {
-            if (retryTimer || retryInvalidated) {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined; changedFiles.clear();}
-            pdfMetadata.clear();
-            previewChoices.clear(); workbenchPDFStatus.clear();
-            records.clear();
-        }
-        batch = state.session;
+        if (writeEpoch!==epoch || watchedScope!==scope) return stale();
         const documents = new Map(), documentViews = new Map();
         const blocked = new Set();
         for (const [file, text] of Object.entries(state.sources)) {
@@ -751,8 +801,35 @@ function createInlineReview(vscode, context, execute = run) {
             // State comments can reach disk before VS Code synchronizes its
             // buffer. They must not hold back a new, read-only candidate.
             if (doc.isDirty || doc.getText() !== text && (!view || view.body !== positions.view(text)?.body)) {
-                blocked.add(file); deferredFiles.add(path.join(c.repo, file));
+                blocked.add(file);
             }
+        }
+        for (const data of Object.values(state.cards)) if (OPEN.has(data.edit.status) && data.source_match && !documents.has(data.edit.file))
+            documents.set(data.edit.file, await vscode.workspace.openTextDocument(uri(c, data.edit.file)));
+        if (writeEpoch!==epoch || watchedScope!==scope) return stale();
+        watchEvidence(c, state);
+        latestReviewState = state; latestReviewScope = {repo:c.repo, owner:c.owner}; questionLocations = new Map();
+        workbench.observeSession(c, state.session);
+        require('./backup').restoreAutomaticStatus(c.repo, state.auto_backup);
+        workbench.backupStatus?.(require('./backup').automaticStatus(c.repo));
+        reviewFiles.clear(); deferredFiles.clear();
+        for (const file of blocked) deferredFiles.add(path.join(c.repo,file));
+        for (const edit of Object.values(state.edits)) if (OPEN.has(edit.status)) reviewFiles.add(path.join(c.repo, edit.file));
+        for (const edit of Object.values(state.edits)) if (edit.questions?.length) reviewFiles.add(path.join(c.repo, edit.file));
+        for (const stage of state.question_stages || []) reviewFiles.add(path.join(c.repo, stage.question.file));
+        for (const file of Object.keys(state.stage_sources || {})) reviewFiles.add(path.join(c.repo, file));
+        for (const card of Object.values(state.cards)) for (const file of card.excerpt_files || []) reviewFiles.add(path.join(c.repo, file));
+        if (batch && batch !== state.session) {
+            if (retryTimer || retryInvalidated) {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined; changedFiles.clear();}
+            clearTimeout(syncTimer);syncTimer=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
+            completedDecisions.clear();
+            pdfMetadata.clear(); previewChoices.clear(); workbenchPDFStatus.clear(); records.clear();
+        }
+        batch = state.session;
+        for (const [file,text] of Object.entries(state.sources)) {
+            const absolute=path.join(c.repo,file);
+            if (![...seenSources.keys()].some(item=>sameFile(item,absolute)))
+                seenSources.set(absolute,crypto.createHash('sha256').update(text,'utf8').digest('hex'));
         }
         records.clear();
         for (const [id, record] of oldRecords) if (blocked.has(record.data.edit.file) && state.cards[id]) records.set(id, record);
@@ -768,7 +845,6 @@ function createInlineReview(vscode, context, execute = run) {
                 continue;
             }
             data.source.text = state.sources[edit.file];
-            if (!documents.has(edit.file)) documents.set(edit.file, await vscode.workspace.openTextDocument(uri(c, edit.file)));
             const doc = documents.get(edit.file);
             if (blocked.has(edit.file) || doc.isDirty) continue;
             const span = doc.getText() !== data.source.text && positions.locateDisplay(data, documentViews.get(edit.file));
@@ -879,6 +955,7 @@ function createInlineReview(vscode, context, execute = run) {
         const ticket = !c.workbench && workbench.captureAdvance(c);
         const option = c.option || (data.explicit_options && data.options.length === 1 ? data.options[0].label : undefined);
         const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
+        rememberDecisions([c],session);
         await invalidateReviewPDF([c], session, true);
         vscode.window.showInformationMessage(`${c.id} 已接收并保存；Git 备份已在后台排队，未决批注保留。`);
         scheduleBackup(c);
@@ -893,6 +970,7 @@ function createInlineReview(vscode, context, execute = run) {
         const ticket = !c.workbench && workbench.captureAdvance(c);
         cleanBuffers(c, data.edit.file);
         const result = await backend(c, ['decide', '--reject', c.id, '--version', c.version, '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
+        rememberDecisions([c],session);
         await invalidateReviewPDF([c], session);
         if (result.cards_error) vscode.window.showErrorMessage('拒绝已保存，但刷新卡片失败：' + result.cards_error);
         await refresh(c, false, false, result.cards_packet);
@@ -931,6 +1009,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (verifyScope) {verifyScope(); workbench.assertBatchSafe();}
         workbench.assertAcceptable(items);
         const result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);
+        rememberDecisions(items.filter(item=>result.accepted.includes(item.id)),session);
         await invalidateReviewPDF(items, session, true);
         vscode.window.showInformationMessage('已接收并保存 ' + result.accepted.join(', ') + '；后台备份已排队。');
         scheduleBackup(c);
@@ -991,6 +1070,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
         const result = await backend(c, ['review-batch', '--return-cards'],
             {action, session, items:items.map(({id,version})=>({id,version})), reuse:reusableVersions(c)}, state.sha256);
+        if (action==='reject') rememberDecisions(items,session);
         await invalidateReviewPDF(items, session);
         if (result.cards_error) vscode.window.showErrorMessage('操作已保存，但刷新卡片失败：' + result.cards_error);
         try {await refresh(c, false, false, result.cards_packet);}
@@ -1217,6 +1297,7 @@ function createInlineReview(vscode, context, execute = run) {
             await backend(c, ['save-block-source', '--id', c.id, '--version', c.version],
                 {block_id: displayed.id, source_revision: displayed.source_revision, text}, data.sha256);
             changedFiles.add(path.join(c.repo, data.edit.file));
+            await queueSync(path.join(c.repo, data.edit.file));
         }),
         manualRebase: (c, displayed, selection) => exclusive(async () => {
             const data = await readCurrent(c, false);
@@ -1352,6 +1433,9 @@ function createInlineReview(vscode, context, execute = run) {
         if (activeScope && sameFile(root, activeScope.repo)) workbench.backupStatus?.(value);
     }));
     async function openWorkbench(arg) {
+        const session=batch, key=arg?.repo && arg.version ? decisionKey(arg,session) : undefined;
+        const openedAt=key ? completedDecisions.get(key) || 0 : 0;
+        const superseded=()=>!!key && session===batch && (completedDecisions.get(key)||0)>openedAt;
         const requested=arg?.repo && vscode.workspace.workspaceFolders?.find(folder=>sameFile(folder.uri.fsPath,arg.repo));
         if (arg?.repo && !requested) throw new Error('论文项目已关闭，请重新选择。');
         if (await enableReview(true,requested) === false) return;
@@ -1363,10 +1447,16 @@ function createInlineReview(vscode, context, execute = run) {
             return vscode.window.showInformationMessage('没有待审候选。可先把插件三方案规则交给 AI 创建候选。');
         }
         trusted(c);
-        if (arg?.repo && arg.version) await readCurrent(c, false);
-        if (arg?.option) previewChoices.set(choiceKey(c), {version: c.version, option: arg.option});
-        workbench.setRecords(new Map(orderedRecords().map(r => [r.c.id, r])));
-        await workbench.show(c);
+        try {
+            if (arg?.repo && arg.version) await readCurrent(c, false);
+            if (superseded()) return;
+            if (arg?.option) previewChoices.set(choiceKey(c), {version: c.version, option: arg.option});
+            workbench.setRecords(new Map(orderedRecords().map(r => [r.c.id, r])));
+            await workbench.show(c,undefined,false,false,superseded);
+        } catch(error) {
+            if (error instanceof StaleReview && superseded()) return;
+            throw error;
+        }
     }
     function pdfStatus(c, text, option = selectedOption(c)) {
         workbenchPDFStatus.set(choiceKey(c), {version: c.version, option, text});
@@ -1895,7 +1985,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (event.document.isDirty) {decorate(); return;}
         return requestRefresh(event.document.uri.fsPath);
     }));
-    context.subscriptions.push({dispose() {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;}});
+    context.subscriptions.push({dispose() {clearTimeout(retryTimer);clearTimeout(syncTimer);retryTimer=retryInvalidated=syncTimer=undefined;}});
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => {
         if (document.uri.scheme === 'file') return requestRefresh(document.uri.fsPath);
     }));

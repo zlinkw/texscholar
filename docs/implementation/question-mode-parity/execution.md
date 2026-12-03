@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+BA 五分钟合并同步：首次需要同步的已保存变更启动固定 300000 ms 窗口，窗口内合并文件，手工决定和只读刷新即时进行；到期按已保存版本同步，锁争用接续，后续窗口、项目和批次不串写。只读刷新不阻塞独立决定；同项随后已完成决定时取消旧显示请求，其余陈旧写入及真实错误仍显示。BA-check6 对受影响 inline 定向 33 项及 workbench 71 项检查均 exit 0；覆盖窗口边界、多文件、第二窗口、争锁、切换、手工操作、PDF 失效及显示竞态。单独试跑新增测试时未设置 LOCAL_LATEX_TEST_ROOT 导致 exit 1，随后在 check6 正确设置通过。
+
+BA-ui6 独立 Stable 私有桌面真实快速接收 2、3 和批量接收 4、5，连续两次保存第 1 项正文；五分钟到期后一次实际 sync-saved changed=true，第 1 项保持待审并合并最新内容。界面未出现旧显示误提示，host/observer exit 0，Default 前中后前景相同且私有桌面关闭；截图逐张查看。BA-mcp4 用该虚构项目实际隔离 stdio initialize、tools/list、read_context、read_candidate_version exit 0，读回最新正文及方案，状态与源文件读前后相同。业务 Python 使用 FakeHost、专属项目、私有端点，翻译关闭并阻断。ui6 之后仅补充源文件排队读取失败的可见报错并有定向测试；BA-ui7 使用该最终源码，但运行中 OpenInputDesktop 返回错误 5，随后观察器首次交互超时、外层 exit 1，最终源码实界面复测未完成，原因未知，私有宿主与观察器均已退出。
+
+BA-ui2 曾在快速连续点击时出现已完成接收的旧显示误提示，现已修复；其 Default 前景前后变化，原因未知。BA-ui4 因界面选择器执行早于列表就绪失败；BA-ui5 host/observer exit 0，但 Default 前景前后变化导致外层 exit 1，原因未知。原始证据保存在 D:/latex-writing-checks/review-pdf-insertion-20261201/BA-*。BA-check1 误运行完整 inline 测试，其中含既有 100 项性能测试，99 项 exit 0；违反本轮不运行性能测试约束，已向用户及总控披露，未更改测试阈值。
+
+总控逐文件核实 ui6 与最终源码正常路径一致、最终定向回归及 MCP 结果后，批准复用 ui6 并通过 BA 功能复审；按授权准备下一正式版本。
+
 0.9.95 发行预核：目标目录、本地及远端标签均不存在，远端 master 同功能冻结源码 ca186d05dbf760ca626922349124a16fd2dca0c5；Release 查询 HTTP 404、exit 1。AZ-delivery-checks 的版本及运行资源闭包、隔离真实 stdio 和七项发行工具检查均 exit 0。沿用已通过的功能和界面验收，按授权准备一次构建与同包安装，不重载活动宿主。
 
 AZ 最终界面复核：AZ-final-ui1 独立 Stable 真实界面两次保存并释放独立进程写锁后，无进一步操作，真实 sync-saved changed=true；审核列表自行从“原文位置待核对”恢复为“待审”，显示最新正文与候选装饰。三张截图逐张实看，host、observer、holder 均 exit 0，Default 前景未变且私有桌面关闭。功能冻结源码 ca186d05dbf760ca626922349124a16fd2dca0c5，按授权准备 0.9.95 发行。

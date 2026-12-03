@@ -7,6 +7,10 @@ const path = require('node:path');
 const {createInlineReview, markedWords, displayText, summary, deletionPreview} = require('./inline_review');
 const disposable = () => ({dispose() {}});
 const fileWatcher = () => ({dispose() {}, onDidChange: disposable, onDidCreate: disposable, onDidDelete: disposable});
+async function waitUntil(predicate) {
+    for(let i=0;i<1000 && !predicate();i++) await new Promise(resolve=>setImmediate(resolve));
+    assert(predicate());
+}
 const {view, locateDisplay} = require('./review_positions');
 
 test('one PDF queue coalesces pending document updates and preserves running work and errors', async () => {
@@ -94,7 +98,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             if (cardsHook) await cardsHook();
             return snapshot;
         }
-        if (args.includes('inspect')) return JSON.stringify(inspectHook ? inspectHook(cwd,args) : allCards[args[args.indexOf('--id') + 1]]);
+        if (args.includes('inspect')) return JSON.stringify(inspectHook ? await inspectHook(cwd,args) : allCards[args[args.indexOf('--id') + 1]]);
         if (args.includes('feedback')) {const request={...input,id:'note-'+(edit.requests.length+1),version:input.version,status:'open'}; edit.requests.push(request); return JSON.stringify({card: data, request, owner_text: 'fixture owner'});}
         if (args.at(-1)==='status') {const result=JSON.stringify({session:statusSession,sha256:'fixture',edits:Object.fromEntries(Object.entries(allCards).map(([id,item])=>[id,item.edit]))}); if (statusHook) await statusHook(); return result;}
         if (args.includes('feedback-context')) {
@@ -111,8 +115,9 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         }
         if (args.includes('decide-batch')) return JSON.stringify(await batchHook(args,input));
         if (args.includes('review-batch')) return JSON.stringify(await batchHook(args,input));
-        if (args.includes('decide')) {edit.status = args.includes('--accept') ? 'accepted' : 'rejected';
-            if (edit.status === 'accepted') value = value.replace(data.original, data.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
+        if (args.includes('decide')) {const action=args.includes('--accept')?'--accept':'--reject', target=allCards[args[args.indexOf(action)+1]] || data;
+            target.edit.status = action === '--accept' ? 'accepted' : 'rejected';
+            if (target.edit.status === 'accepted') value = value.replace(target.original, target.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
             return '{}';}
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
             const fixtureResult = pdfHook && await pdfHook(args);
@@ -790,7 +795,8 @@ test('related review shows pending items and excludes completed history', async 
     await command(c);assert.equal(f.ui.workbench.active.id,'2');
 });
 
-test('workbench source save reconciles before replacing the rendered snapshot', async () => {
+test('workbench source save remains immediate and reconciles at the window deadline', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture({sidecar:true}); await f.ui.ready;
     f.data.block={id:'block-1',text:'First sentence.',source_revision:'r1'};
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
@@ -799,28 +805,34 @@ test('workbench source save reconciles before replacing the rendered snapshot', 
     f.syncHook=async ()=>{f.data.version='v2';f.edit.versions.push('v2');f.data.original='Manual sentence.';f.data.block={id:'block-1',text:'Manual sentence.',source_revision:'r2'};return {changed:true,items:[{id:'1',version:'v2'}],conflicts:[]};};
     const beforeSave=f.backendCalls.length;
     await f.receive({type:'saveSource',instance:'page',id:'1',version:'v1',value:'Manual sentence.'});
+    assert(!f.backendCalls.slice(beforeSave).some(call=>call.args.includes('sync-saved')));
+    t.mock.timers.tick(300000);await waitUntil(()=>f.edit.versions.includes('v2'));
+    await waitUntil(()=>f.packets.filter(m=>m.type==='content').at(-1)?.c.version==='v2');
     const operations=f.backendCalls.slice(beforeSave).map(call=>call.args.find(arg=>['save-block-source','sync-saved','cards'].includes(arg))).filter(Boolean);
     assert(operations.indexOf('sync-saved')>operations.indexOf('save-block-source'), JSON.stringify({c, operations, notices:f.notices, packets:f.packets.slice(-3)}));
     assert.equal(f.packets.filter(m=>m.type==='content').at(-1).c.version,'v2');
     assert.equal(f.edit.status,'pending');
 });
 
-test('saved fixed-block sources synchronize once while dirty buffers wait', async () => {
+test('saved fixed-block sources synchronize once while dirty buffers wait', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture(); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
     let count = 0;
     f.syncHook = async (_, input) => {count++; assert.deepEqual(Object.keys(input.sources), ['paper.tex']); return {changed:false, items:[], conflicts:[]};};
     f.value = f.original + ' Saved.'; fs.writeFileSync(f.file, f.value, 'utf8');
     await Promise.all([f.saved(), f.texChanged()]);
+    t.mock.timers.tick(300000);await waitUntil(()=>count===1);
     assert.equal(count, 1);
     await f.texChanged(); assert.equal(count, 1);
     f.document.isDirty = true; f.value += ' Unsaved.';
     await f.texChanged(); assert.equal(count, 1);
     f.document.isDirty = false; fs.writeFileSync(f.file, f.value, 'utf8');
-    await f.saved(); assert.equal(count, 2);
+    await f.saved(); t.mock.timers.tick(300000);await waitUntil(()=>count===2);assert.equal(count, 2);
 });
 
-test('saved source waits for a dirty sidecar and resumes on its save event', async () => {
+test('saved source waits for a dirty sidecar and resumes on its save event', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture(); await f.ui.ready;
     const owner = path.join(f.root,'.codex-review','state.json'); fs.mkdirSync(path.dirname(owner)); fs.writeFileSync(owner,'state','utf8');
     const stateDoc = {uri:{scheme:'file',fsPath:owner},isDirty:true,getText:()=> 'state'};
@@ -828,66 +840,259 @@ test('saved source waits for a dirty sidecar and resumes on its save event', asy
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
     let count = 0; f.syncHook = async () => {count++; return {changed:false,items:[],conflicts:[]};};
     f.value = f.original + ' Saved.'; fs.writeFileSync(f.file,f.value,'utf8');
-    await f.saved(); assert.equal(count,0);
-    stateDoc.isDirty = false; await f.savedDocument(stateDoc); assert.equal(count,1);
+    await f.saved();t.mock.timers.tick(300000);await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('cards')));assert.equal(count,0);
+    await new Promise(resolve=>setImmediate(resolve));stateDoc.isDirty = false; await f.savedDocument(stateDoc);await waitUntil(()=>count===1);assert.equal(count,1);
 });
 
-test('saved source retries a competing writer without another event and uses the latest save', async () => {
+test('saved source waits for a fixed five minute window even after an early render', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0, resolveDone;const done=new Promise(resolve=>{resolveDone=resolve;});
+    f.syncHook=async(_,input)=>{calls++;resolveDone(input);return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' first';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    t.mock.timers.tick(299999);
+    f.value=f.original+' latest';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    assert.equal(calls,0);t.mock.timers.tick(1);
+    const input=await done;
+    assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
+    assert.equal(calls,1);for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('an unchanged file event does not start the five minute window', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let count=0,finished;const done=new Promise(resolve=>finished=resolve);
+    f.syncHook=async()=>{count++;finished();return {changed:false,items:[],conflicts:[]};};
+    await f.texChanged();t.mock.timers.tick(299999);
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    t.mock.timers.tick(1);await new Promise(resolve=>setImmediate(resolve));assert.equal(count,0);
+    t.mock.timers.tick(299999);await done;assert.equal(count,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('fixed window merges files and keeps a later save in its own window', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;
+    const second=path.join(f.root,'other.tex');let other='Other original.';fs.writeFileSync(second,other,'utf8');
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.file='other.tex';f.allCards['2'].source.text=other;
+    const otherDoc={uri:{scheme:'file',fsPath:second},isDirty:false,getText:()=>other};f.vscode.workspace.textDocuments.push(otherDoc);
+    f.cardsTransform=packet=>{packet.sources['other.tex']=other;return packet;};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const inputs=[];let started,release,secondDone;
+    const running=new Promise(r=>started=r),done=new Promise(r=>secondDone=r);
+    f.syncHook=async(_,input)=>{inputs.push(input);if(inputs.length===1){started();await new Promise(r=>release=r);}else secondDone();return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' first';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    t.mock.timers.tick(1000);other='Other changed.';fs.writeFileSync(second,other,'utf8');await f.savedDocument(otherDoc);
+    t.mock.timers.tick(299000);await running;
+    assert.deepEqual(Object.keys(inputs[0].sources).sort(),['other.tex','paper.tex']);
+    f.value=f.original+' later';fs.writeFileSync(f.file,f.value,'utf8');const later=f.saved();release();await later;
+    t.mock.timers.tick(299999);await new Promise(r=>setImmediate(r));assert.equal(inputs.length,1);
+    t.mock.timers.tick(1);await done;assert.equal(inputs[1].sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('an expired window resumes after a competing writer without another five minute wait', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0, locked, completed;const first=new Promise(r=>locked=r),done=new Promise(r=>completed=r);
+    f.syncHook=async()=>{calls++;if(calls===1){locked();throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');}completed();return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    t.mock.timers.tick(300000);await first;await new Promise(r=>setImmediate(r));
+    t.mock.timers.tick(250);await done;assert.equal(calls,2);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('switching batch cancels a pending synchronization window', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let calls=0;f.syncHook=async()=>{calls++;return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    f.cardsTransform=packet=>({...packet,session:'new-batch'});await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    t.mock.timers.tick(300000);await new Promise(r=>setImmediate(r));assert.equal(calls,0);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a read-only refresh does not block an independent acceptance or restore stale cards', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const other=path.join(f.root,'other.tex');fs.writeFileSync(other,f.original,'utf8');
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.file='other.tex';
+    const doc={uri:{scheme:'file',fsPath:other},isDirty:false,getText:()=>f.original,positionAt:x=>x,offsetAt:x=>x};
+    f.vscode.workspace.textDocuments.push(doc);f.vscode.workspace.openTextDocument=async uri=>uri.fsPath===other?doc:f.document;
+    f.cardsTransform=packet=>{packet.sources['other.tex']=f.original;return packet;};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const selected={...f.ui.records.get('2').c,option:'A'};
+    let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.cardsHook=async()=>{started();await gate;};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');const pending=f.saved();await running;
+    const decision=f.handlers.get('localLatex.inlineAccept')(selected);
+    await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide') && call.args.includes('--accept')));
+    assert.equal(f.allCards['2'].edit.status,'accepted');assert(!f.notices.some(n=>n.includes('当前审核操作尚未结束')));
+    f.cardsHook=undefined;release();await Promise.all([pending,decision]);
+    assert(!f.ui.records.has('2'));for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a failed concurrent write does not discard an interrupted read-only refresh', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let started,release,reads=0;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.cardsHook=async()=>{if(++reads===1){started();await gate;}};
+    f.batchHook=async()=>{throw Error('fixture write failed');};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');const pending=f.saved();await running;
+    f.ui.reviewList.selection=[f.rows()[0].children.find(x=>x.reviewTarget?.id==='2')];
+    const manual=f.handlers.get('localLatex.reviewListReject')();await waitUntil(()=>f.notices.some(n=>n.includes('fixture write failed')));
+    release();await Promise.all([pending,manual]);await waitUntil(()=>f.ui.records.get('1')?.data.source.text===f.value);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const blockedRead of [1,2]) test(`a later exact acceptance cancels display read ${blockedRead} without a stale warning`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children[0],c=row.command.arguments[0];f.ui.reviewList.selection=[row];
+    let reads=0,started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.inspectHook=async()=>{if(++reads===blockedRead){started();await gate;}return f.data;};
+    const opening=f.ui.open(c);await running;
+    f.batchHook=async()=>{f.edit.status='accepted';return {accepted:['1']};};
+    const decision=f.handlers.get('localLatex.reviewListAccept')();await waitUntil(()=>f.edit.status==='accepted');
+    release();await Promise.all([opening,decision]);
+    assert.equal(f.edit.status,'accepted');assert.equal(f.panels,0);
+    assert(!f.notices.some(n=>n.includes('该项已有新版或审核决定')));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('an externally stale display still reports its error', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children[0].command.arguments[0];f.inspectHook=()=>({...f.data,edit:{...f.edit,status:'accepted'}});
+    await assert.rejects(f.ui.open(c),/该项已有新版或审核决定/);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a later decision does not hide an unrelated display read failure', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children[0],c=row.command.arguments[0];f.ui.reviewList.selection=[row];
+    let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.inspectHook=async()=>{started();await gate;throw Error('fixture read failed');};
+    const opening=f.ui.open(c);await running;
+    f.batchHook=async()=>{f.edit.status='accepted';return {accepted:['1']};};
+    const decision=f.handlers.get('localLatex.reviewListAccept')();await waitUntil(()=>f.edit.status==='accepted');
+    release();await assert.rejects(opening,/fixture read failed/);await decision;
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('an expired window waits for a manual operation and then synchronizes', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    let started,release,synced;const running=new Promise(r=>started=r),done=new Promise(r=>synced=r);
+    f.batchHook=async()=>{started();await new Promise(r=>release=r);f.allCards['2'].edit.status='rejected';return {};};
+    f.syncHook=async()=>{synced();return {changed:false,items:[],conflicts:[]};};
+    const row=f.rows()[0].children.find(x=>x.reviewTarget?.id==='2');f.ui.reviewList.selection=[row];
+    const manual=f.handlers.get('localLatex.reviewListReject')();await running;
+    t.mock.timers.tick(300000);await new Promise(r=>setImmediate(r));
+    assert(!f.backendCalls.some(call=>call.args.includes('sync-saved')));
+    release();await manual;await done;for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a second expired window is not lost while an older synchronization is running', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const inputs=[];let started,release,finished;const running=new Promise(r=>started=r),done=new Promise(r=>finished=r);
+    f.syncHook=async(_,input)=>{inputs.push(input);if(inputs.length===1){started();await new Promise(r=>release=r);}else finished();return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' First.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();t.mock.timers.tick(300000);await running;
+    f.value=f.original+' Second.';fs.writeFileSync(f.file,f.value,'utf8');const later=f.saved();await later;
+    t.mock.timers.tick(300000);await new Promise(r=>setImmediate(r));release();await later;await done;
+    assert.equal(inputs.length,2);assert.equal(inputs[1].sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('saved source retries a competing writer without another event and uses the latest save', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture({sidecar:true}); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
     let calls=0, resolveDone; const done=new Promise(resolve=>{resolveDone=resolve;});
     f.syncHook=async (_,input)=>{calls++; if(calls===1) throw Error('{"error":"另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。"}'); resolveDone(input); return {changed:false,items:[],conflicts:[]};};
     f.value=f.original+' First.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
     f.value=f.original+' Latest.';fs.writeFileSync(f.file,f.value,'utf8');
-    const input=await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(Error('no automatic retry')),2000))]);
+    t.mock.timers.tick(300000);await waitUntil(()=>calls===1);await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(250);
+    const input=await done;
     assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
     assert.equal(calls,2);assert(!f.notices.some(n=>n.includes('自动同步未完成')));
 });
 
-test('competing writer retry coalesces a second save', async () => {
+test('competing writer preserves a second save for its own window', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true}); await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     let calls=0, resolveDone; const done=new Promise(resolve=>{resolveDone=resolve;});
     f.syncHook=async (_,input)=>{if(++calls===1) throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。'); resolveDone(input); return {changed:false,items:[],conflicts:[]};};
     f.value=f.original+' First.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    t.mock.timers.tick(300000);await waitUntil(()=>calls===1);await new Promise(resolve=>setImmediate(resolve));
     f.value=f.original+' Second.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
-    const input=await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(Error('no automatic retry')),2000))]);
+    t.mock.timers.tick(250);await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
+    t.mock.timers.tick(299750);const input=await done;
     assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex')); assert.equal(calls,2);
 });
 
-test('competing writer retry does not apply to a changed batch', async () => {
+test('competing writer retry does not apply to a changed batch', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true}); await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     let calls=0, observed; const readNew=new Promise(resolve=>{observed=resolve;});
     f.syncHook=async ()=>{calls++; throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');};
     f.value=f.original+' First.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    t.mock.timers.tick(300000);await waitUntil(()=>calls===1);await new Promise(resolve=>setImmediate(resolve));
     f.cardsTransform=packet=>{packet.session='new-batch'; observed(); return packet;};
-    await Promise.race([readNew,new Promise((_,reject)=>setTimeout(()=>reject(Error('no retry read')),2000))]);
-    await new Promise(resolve=>setTimeout(resolve,350));
+    t.mock.timers.tick(250);await readNew;await new Promise(resolve=>setImmediate(resolve));
     assert.equal(calls,1); assert(!f.notices.some(n=>n.includes('自动同步未完成')));
 });
 
-test('competing writer retry does not apply after switching projects', async () => {
+test('competing writer retry does not apply after switching projects', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true}); await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     let calls=0; f.syncHook=async ()=>{calls++; throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');};
     f.value=f.original+' First.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    t.mock.timers.tick(300000);await waitUntil(()=>calls===1);await new Promise(resolve=>setImmediate(resolve));
     const other=path.join(f.root,'other'); fs.mkdirSync(other); fs.mkdirSync(path.join(other,'.codex-review'));
     fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}','utf8');
     fs.writeFileSync(path.join(other,'paper.tex'),f.original,'utf8');
     await f.ui.refresh({repo:other,owner:'.codex-review/state.json'});
-    await new Promise(resolve=>setTimeout(resolve,350)); assert.equal(calls,1);
+    t.mock.timers.tick(350);await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
 });
 
-test('automatic synchronization reports non-lock errors', async () => {
+test('automatic synchronization reports non-lock errors', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true}); await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     let calls=0; f.syncHook=async ()=>{calls++; throw Error('Permission denied');};
     f.value=f.original+' Saved.'; fs.writeFileSync(f.file,f.value,'utf8'); await f.saved();
+    t.mock.timers.tick(300000);await waitUntil(()=>f.notices.some(n=>n.includes('Permission denied')));
     assert.equal(calls,1); assert(f.notices.some(n=>n.includes('自动同步未完成') && n.includes('Permission denied')));
 });
 
-for (const saveAgain of [false, true]) test(`formal PDF ${saveAgain ? 'is invalidated by a new save' : 'survives retry of the same save'}`, async () => {
+test('automatic synchronization reports source read errors while queuing', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true}); await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const promises=require('node:fs/promises'), read=promises.readFile;
+    t.mock.method(promises,'readFile',async (...args)=>{
+        if (args[0]===f.file) throw Object.assign(new Error('source read denied'),{code:'EACCES'});
+        return read(...args);
+    });
+    await f.saved();
+    assert(f.notices.some(n=>n.includes('自动同步未完成') && n.includes('source read denied')));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const saveAgain of [false, true]) test(`formal PDF ${saveAgain ? 'is invalidated by a new save' : 'survives retry of the same save'}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false}); await f.ui.ready;
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const c=f.ui.records.get('1').c; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
@@ -895,17 +1100,19 @@ for (const saveAgain of [false, true]) test(`formal PDF ${saveAgain ? 'is invali
     const retry=new Promise(resolve=>{retrySeen=resolve;}), done=new Promise(resolve=>{synced=resolve;});
     f.syncHook=async()=>{if(!allow){if(++calls===2) retrySeen(); throw Error('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。');} synced();return {changed:false,items:[],conflicts:[]};};
     f.value=f.original+' First.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    t.mock.timers.tick(300000);await waitUntil(()=>calls===1);await new Promise(resolve=>setImmediate(resolve));
     let started,release;const running=new Promise(resolve=>{started=resolve;}),gate=new Promise(resolve=>{release=resolve;});
     f.pdfHook=async()=>{started();await gate;};
     await f.receive({type:'sourcePDF',id:c.id,version:c.version,option:'A'});await running;
     if(saveAgain){f.value=f.original+' Second.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();}
-    await Promise.race([retry,new Promise((_,reject)=>setTimeout(()=>reject(Error('no retry')),2000))]);
+    t.mock.timers.tick(250);if(!saveAgain) await retry; else await new Promise(resolve=>setImmediate(resolve));
     release();await f.ui.whenPDFIdle();
     assert.equal(f.packets.some(p=>p.type==='pdfStatus' && p.message==='正式 PDF 最新；不含未接收候选'),!saveAgain);
-    allow=true;await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(Error('no recovery')),2000))]);
+    allow=true;t.mock.timers.tick(saveAgain?299750:250);await done;
 });
 
-test('a second saved source during reconciliation is handled after the first', async () => {
+test('a second saved source during reconciliation is handled after the first', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture(); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
     let release, started; const ready = new Promise(resolve => {started = resolve;}); const inputs = [];
@@ -915,13 +1122,14 @@ test('a second saved source during reconciliation is handled after the first', a
         return {changed:false, items:[], conflicts:[]};
     };
     f.value = f.original + ' First.'; fs.writeFileSync(f.file, f.value, 'utf8');
-    const first = f.saved(); await ready;
+    const first = f.saved();await first;t.mock.timers.tick(300000);await ready;
     f.value = f.original + ' Second.'; fs.writeFileSync(f.file, f.value, 'utf8');
-    const second = f.saved(); release(); await Promise.all([first, second]);
+    const second = f.saved(); release(); await second;t.mock.timers.tick(300000);await waitUntil(()=>inputs.length===2);
     assert.equal(inputs.length, 2); assert.notEqual(inputs[0], inputs[1]);
 });
 
-test('a delayed save event still reconciles a source rendered during earlier work', async () => {
+test('a delayed save event still reconciles a source rendered during earlier work', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture(); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
     let release, started; const ready = new Promise(resolve => {started = resolve;}); const inputs = [];
@@ -931,10 +1139,10 @@ test('a delayed save event still reconciles a source rendered during earlier wor
         return {changed:false, items:[], conflicts:[]};
     };
     f.value = f.original + ' First.'; fs.writeFileSync(f.file, f.value, 'utf8');
-    const first = f.saved(); await ready;
+    const first = f.saved();await first;t.mock.timers.tick(300000);await ready;
     f.value = f.original + ' Second.'; fs.writeFileSync(f.file, f.value, 'utf8');
     release(); await first; assert.equal(inputs.length, 1);
-    await f.saved(); assert.equal(inputs.length, 2); assert.notEqual(inputs[0], inputs[1]);
+    await f.saved();t.mock.timers.tick(300000);await waitUntil(()=>inputs.length===2);assert.notEqual(inputs[0], inputs[1]);
 });
 
 test('manual rebase previews exact current selection and applies only after confirmation', async () => {

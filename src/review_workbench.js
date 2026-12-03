@@ -610,18 +610,19 @@ function createWorkbench(vscode, context, services) {
             if (ownLock) {handling = false; post({type: 'busy', action: false});}
         }
     }
-    async function show(c, restore, advance = false, switchApproved = false) {
+    async function show(c, restore, advance = false, switchApproved = false, superseded = () => false) {
         pendingCardAction = undefined;
         const request = ++showRequest;
+        if (superseded()) return;
         if (!closedScope && active && key(active) === key(c) && panel && !restore) {pendingQuestion = pendingAdaptation = undefined; panel.reveal(); sendContent(false); await services.activeChanged?.(active); return;}
         if (!switchApproved && !await allowSwitch()) {if (active) await services.activeChanged?.(active); return;}
         pendingQuestion = pendingAdaptation = pendingSelection = undefined;
         const data = await (advance && services.readNext ? services.readNext(c) : services.read(c));
-        if (request !== showRequest) return;
+        if (request !== showRequest || superseded()) return;
         if (data.id !== undefined && data.id !== c.id || data.version !== undefined && data.version !== c.version) throw new Error('读取卡片身份不一致；未切换或接收。');
         const session = services.session?.(c);
         if (session && context.workspaceState) await updateDrafts(c, session);
-        if (request !== showRequest || session && services.session(c) !== session) return;
+        if (request !== showRequest || superseded() || session && services.session(c) !== session) return;
         const scope = selectionScope(c, session);
         if (batchScope !== scope) {batchScope = scope; batchItems = [];}
         const wasPhase=phaseOnly; phaseOnly=false;
