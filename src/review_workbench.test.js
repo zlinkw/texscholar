@@ -10,11 +10,12 @@ test('batch eligibility excludes deferred, conflicting and unready items', () =>
 test('batch result check is read only and ignores a different project', async () => {
     let receive, checks=0, writes=0;const messages=[];
     const c={repo:'/fixture',owner:'state',id:'1',version:'v1'};
-    const data={id:'1',version:'v1',original:'old',source_match:true,edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'new',changes:[]}]};
+    const data={id:'1',version:'v1',original:'old',source_match:true,edit:{file:'main.tex',kind:'manuscript',scope_policy:'group',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'new',changes:[]}]};
     const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
     const services={session:()=> 's',read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],
         checkLastBatch:async scope=>{checks++;assert.equal(scope.repo,c.repo);return [{id:'1',version:'v1',option:'A',result:'仍待审'}];},acceptBatch:async()=>{writes++;}};
     const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    assert.equal(messages.findLast(m=>m.type==='content').data.edit.scope_policy,'group');
     await receive({type:'checkLastBatch',instance:'page',repo:'/other',owner:'state'});assert.equal(checks,0);
     await receive({type:'checkLastBatch',instance:'page',repo:'/fixture',owner:'state'});assert.equal(checks,1);assert.equal(writes,0);
     assert.equal(messages.findLast(m=>m.type==='batchCheck').rows[0].result,'仍待审');

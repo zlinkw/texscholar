@@ -68,7 +68,7 @@ function questionRows(state, checked = {}, locations = new Map()) {
         const locationKey = JSON.stringify([id, prior?.left, prior?.right]);
         if (!locations.has(locationKey)) locations.set(locationKey, reviewLocation(state, edit, source, prior));
         const location = locations.get(locationKey);
-        grouped.get(key).entries.push({id, kind:edit.kind, file:edit.file, status:edit.status, version:edit.versions.at(-1), versions:edit.versions, archived:!!edit.checkpoint && !edit.versions.length, generation:edit.generation,
+        grouped.get(key).entries.push({id, kind:edit.kind, scope_policy:edit.scope_policy, file:edit.file, status:edit.status, version:edit.versions.at(-1), versions:edit.versions, archived:!!edit.checkpoint && !edit.versions.length, generation:edit.generation,
             conflict:source ? source.source_match === false : undefined, freshness:edit.freshness, deps:edit.deps, readiness:edit.response_readiness, location,
             requests:unresolvedFeedback(edit).map(row => row.note), questions:edit.questions || []});
     }
@@ -1956,7 +1956,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (text !== (await fs.readFile(editor.document.uri.fsPath, 'utf8')).replace(/^\uFEFF/, ''))
             throw new Error('编辑区与磁盘尚未同步；请先核对。');
         const selected = await vscode.window.showQuickPick([
-            {label: '自然段', kind: 'paragraph'}, {label: '公式或图表', kind: 'display'}, {label: '插入槽', kind: 'slot'},
+            {label: '自然段', kind: 'paragraph'}, {label: '整组审核：选中的连续多段或列表', kind: 'group'}, {label: '公式或图表', kind: 'display'}, {label: '插入槽', kind: 'slot'},
             {label: '审稿问题容器', kind: 'question'}],
             {placeHolder: '选择审核块类型；选区应覆盖完整独立行'});
         if (!selected) return;

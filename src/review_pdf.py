@@ -1053,8 +1053,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         rel = Path(edit['file'])
         item = inputs['items'][id__]['payload']
         if rel in render_scope:
-            whole_response = edit['kind'] == 'response' and any(
-                re.search(r'\n[ \t\r]*\n|\\par\b', visible_tex(value))
+            whole_response = edit.get('scope_policy') == 'group' or edit['kind'] == 'response' and any(
+                re.search(r'\n[ \t\r]*\n|\\par\b|\\begin\{(?:itemize|enumerate|description)\}', visible_tex(value))
                 for value in [item['before'], item['after'], *[o['after'] for o in item.get('comparison_options', [])]])
             grouped.setdefault(rel, []).append({'id': id__, 'start': start, 'end': end, 'item': item,
                                                'deferred': edit.get('deferred', False), 'whole_response': whole_response})

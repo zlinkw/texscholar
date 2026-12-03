@@ -332,6 +332,60 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_grouped_list_insertion_in_actual_pdf(self):
+        from unittest.mock import patch
+        from source_review import Review,digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review():return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');point=text.index('Unchanged context after.')
+        changed,block=r.prepare_block({'file':'main.tex','kind':'slot','start':point,'end':point,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        listed='\\begin{enumerate}\n\\item Inserted first.\n\\item Inserted second.\n\\end{enumerate}\n'
+        r=review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'','after':listed});r.persist(changed,digest(r.raw))
+        r=review();version=r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',self.root/'main.tex',item['id'],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for value in ('1.','2.','Inserted first.','Inserted second.','Unchanged context after.'):
+            self.assertIn(value,text)
+        print('GROUPED_INSERTION_PDF',result['pdf'])
+
+    def test_explicit_multi_paragraph_group_in_actual_pdf(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review():return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');old='The model is strong and fast.';start=text.index(old);end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        after='\\textbf{Short heading.}\nFirst grouped paragraph.\n\nSecond grouped paragraph.'
+        r=review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':old,'after':after,'review_scope':'group'});r.persist(changed,digest(r.raw))
+        r=review();version=r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',self.root/'main.tex',item['id'],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for value in ('Short heading.','First grouped paragraph.','Second grouped paragraph.','Unchanged context after.'):
+            self.assertIn(value,text)
+        print('GROUPED_PROSE_PDF',result['pdf'])
+
+    def test_grouped_list_keeps_numbering_and_neighbor_in_actual_pdf(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        listed='\\begin{enumerate}\n\\item First point.\n\\item Second point.\n\\end{enumerate}\n'
+        main=self.root/'main.tex';main.write_text('\\documentclass{article}\n\\begin{document}\nBefore.\n\n'+listed+'\nNeighbor stays.\n\\end{document}\n',encoding='utf-8',newline='')
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review():return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');start=text.index(listed);end=start+len(listed)
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        r=review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':listed.rstrip(),
+            'after':listed.rstrip().replace('First point.','Revised first point.').replace('Second point.','Revised second point.')});r.persist(changed,digest(r.raw))
+        r=review();version=r.state['edits'][item['id']]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',main,item['id'],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for value in ('1.','2.','Revised first point.','Revised second point.','Neighbor stays.'):
+            self.assertIn(value,text)
+        self.assertEqual(text.count('Neighbor stays.'),1)
+        print('GROUPED_LIST_PDF',result['pdf'])
+
     def test_complete_response_pdf_preserves_three_paragraph_headings(self):
         from unittest.mock import patch
         from source_review import Review, digest

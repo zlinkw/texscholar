@@ -74,6 +74,7 @@ FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change
     ['option','change_index','kind','change_old','change_new','file','start','end','quote','source_revision'])
 SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'response']},
         'block_id': STRING,
+        'review_scope': {'type':'string', 'enum':['group'], 'description':'Only for an author-requested exact group: all selected paragraphs/list are one decision; otherwise omit. Complete standard lists are recognized automatically.'},
         'intent': schema({'goal': STRING, 'preserve': STRING}, ['goal', 'preserve']),
         'before': STRING, 'left': STRING, 'right': STRING, 'location': {**STRING, 'description': '默认中文的简短位置标题；仅保留必要符号、编号和专有名词英文。'}, 'location_zh': STRING,
         'options': {'type': 'array', 'items': OPTION, 'minItems': 1, 'maxItems': 3},
@@ -100,7 +101,7 @@ TOOLS = [
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
      schema({**WRITE, 'round': STRING, 'files': {'type': 'array', 'items': STRING}, 'submission': STRING}, ['project', 'state', 'expected_sha256', 'round', 'files']), False),
     ('prepare_block', 'For an authorized writing task with an unambiguous location, preview and check safe block boundaries, then apply using the returned block_id and unchanged source/state revisions without asking for confirmation per block. Ask for the specific location if ambiguous. Marking a block does not accept a candidate.',
-     schema({**WRITE, 'spec': schema({'file': STRING, 'kind': {'type': 'string', 'enum': ['paragraph', 'display', 'slot', 'question']},
+     schema({**WRITE, 'spec': schema({'file': STRING, 'kind': {'type': 'string', 'enum': ['paragraph', 'group', 'display', 'slot', 'question']},
          'start': {'type': 'integer'}, 'end': {'type': 'integer'}, 'source_revision': STRING, 'block_id': STRING,
          'questions': {'type': 'array', 'items': QUESTION}},
          ['file', 'kind', 'start', 'end', 'source_revision'])}, ['project', 'state', 'expected_sha256', 'spec']), False),

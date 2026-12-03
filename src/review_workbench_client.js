@@ -710,7 +710,7 @@ function renderQuestionMode() {
             const card=document.createElement('article'), title=document.createElement('h4');
             card.dataset.questionTarget=entry.id; card.dataset.questionVersion=entry.version;
             const activeDraft=questionEntryDraft(entry);
-            title.textContent=entry.id + ' · ' + entry.file + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.freshness === 'needs-recheck' ? ' · 依赖已变化，需复核' + (entry.deps?.length ? ' · 关联 ' + entry.deps.join('、') : '') : '') + (entry.readiness ? ' · ' + (entry.readiness.ready ? '回复可审核' : entry.readiness.reason + ' ' + (entry.readiness.blockers || []).join(',')) : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
+            title.textContent=entry.id + ' · ' + entry.file + (entry.scope_policy === 'group' ? ' · 整组审核' : '') + (entry.version ? ' · 版本 ' + entry.version.slice(0,8) : '') + (entry.location ? ' · ' + (entry.location.heading || '') : '') + (entry.conflict ? ' · 定位冲突' : '') + (entry.card?.postponed ? ' · 暂缓' : '') + (entry.freshness === 'needs-recheck' ? ' · 依赖已变化，需复核' + (entry.deps?.length ? ' · 关联 ' + entry.deps.join('、') : '') : '') + (entry.readiness ? ' · ' + (entry.readiness.ready ? '回复可审核' : entry.readiness.reason + ' ' + (entry.readiness.blockers || []).join(',')) : '') + (entry.status==='rework' ? ' · 返修' : '') + (activeDraft ? ' · 未保存草稿，变化标记待保存后重算' : '') + (entry.openRequests ? ' · 有待处理批注' : '') + (!entry.card ? ' · 已处理或历史不可用' : '');
             if (entry.version) title.title='完整版本：'+entry.version;
             card.appendChild(title);
             if (entry.archived) {const note=document.createElement('p');note.textContent='该已完结项的候选已精简；保留的依赖身份不含可查看的历史正文。';card.appendChild(note);}
@@ -1667,7 +1667,7 @@ window.addEventListener('message', ({data: message}) => {
         $('syncBlock').hidden = !data.block || message.source_match !== false || !!data.excerpt_conflict;
         $('repairBlock').hidden = current.owner !== '.codex-review/state.json' || !data.edit.block_id || message.source_match !== false || !!data.excerpt_conflict;
         renderNotes(data.edit.requests || []); draftWarning(); dirty(); return;}
-    if (message.type === 'titles') {data.edit.location = message.location; $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + ' · ' + (message.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length); renderDirectory(message.directory); return;}
+    if (message.type === 'titles') {data.edit.location = message.location; $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (message.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length); renderDirectory(message.directory); return;}
     if (message.type === 'titleStatus') {$('titleStatus').textContent = message.message; return;}
     if (message.type === 'batchCheck') {
         $('batchCheck').textContent = message.error ? '核对失败：' + message.error : message.rows.length ?
@@ -1743,7 +1743,7 @@ window.addEventListener('message', ({data: message}) => {
         $('mathMode').setAttribute('aria-pressed', String(sourceMode));
         preview = message.preview; unavailable = conflict = transactionBlocked = false; $('latest')?.remove();
         style(message.style); $('empty').hidden = true; $('review').hidden = false;
-        $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + ' · ' + (data.edit.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length);
+        $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (data.edit.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length);
         pdfStatus(message.pdfStatus);$('syncStatus').textContent=message.syncStatus || '';
         $('locationConflict').hidden = data.source_match !== false;
         $('locationConflict').textContent = data.source_match === false ? '正文或审核块需核对：' + data.conflict + '。候选和批注仍保留。' : '';

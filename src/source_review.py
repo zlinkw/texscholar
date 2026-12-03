@@ -196,8 +196,7 @@ def change_scope(before, after, changes):
     return counts
 
 
-def validate_review_unit(text):
-    """A new decision cannot combine separate paragraphs or prose and TeX displays."""
+def review_visible(text):
     lines = []
     for line in text.splitlines():
         comment_only = False
@@ -214,8 +213,47 @@ def validate_review_unit(text):
                 break
         if not comment_only:
             lines.append(line)
-    visible = '\n'.join(lines).strip()
+    return '\n'.join(lines).strip()
+
+
+def complete_review_list(text):
+    visible = review_visible(text)
+    match = re.match(r'^\\begin\{(itemize|enumerate|description)\}', visible)
+    if not match or not visible.endswith('\\end{' + match[1] + '}'):
+        return False
+    try:
+        validate_review_group(text)
+    except Conflict:
+        return False
+    # The matching outer environment must cover the entire selection.
+    stack = []
+    for token in re.finditer(r'\\(begin|end)\{([^{}]+)\}', visible):
+        if token[1] == 'begin': stack.append(token[2])
+        elif not stack or stack.pop() != token[2]: return False
+        if not stack and token.end() != len(visible): return False
+    return not stack
+
+
+def validate_review_group(text):
+    """Validate one explicitly selected prose/list group without independent displays."""
+    visible = review_visible(text)
+    if re.search(r'\\\[|\\\]|\$\$', visible) or any(
+            token[2] not in {'itemize', 'enumerate', 'description'}
+            for token in re.finditer(r'\\(begin|end)\{([^{}]+)\}', visible)):
+        raise Conflict('整组审核只能包含连续正文或标准列表；公式、图表等独立内容请单独审核。')
+    from review_blocks import safe_boundaries
+    try:
+        safe_boundaries(text)
+    except ValueError as error:
+        raise Conflict('整组审核的 LaTeX 结构不完整：' + str(error)) from error
+
+
+def validate_review_unit(text):
+    """A new decision normally contains one paragraph or one complete display/list."""
+    visible = review_visible(text)
     if not visible:
+        return
+    if complete_review_list(text):
         return
     stack, whole_environment = [], False
     tokens = list(re.finditer(r'\\(begin|end)\{([^{}]+)\}', visible))
@@ -237,7 +275,7 @@ def validate_review_unit(text):
     if whole_environment or whole_display:
         return
     if re.search(r'\n[ \t]*\n', visible) or re.search(r'\\(?:begin|end)\{|\\par\b|\\\[|\\\]|\$\$', visible):
-        raise Conflict('修订范围过大：请按相邻修改位置分组，最多一个自然段；公式、图注、表注或其他独立格式必须单独编号，不能与前后正文打包。原文和已发编号未改变。')
+        raise Conflict('修订范围过大：普通审核最多一个自然段；作者明确选定的连续多段可使用整组审核。公式、图注、表注或其他独立格式必须单独编号，不能与前后正文打包。原文和已发编号未改变。')
 
 
 def validate_response_content(text):
@@ -795,7 +833,7 @@ class Review:
             raise Conflict('审核块边界必须是整数。')
         if spec['kind'] not in ('slot', 'question'):
             try:
-                validate_review_unit(text[spec['start']:spec['end']])
+                (validate_review_group if spec['kind'] == 'group' else validate_review_unit)(text[spec['start']:spec['end']])
             except Conflict:
                 roles = roles() if callable(roles) else roles
                 entry = next((item for item in (roles or {}).get('files', []) if item['file'] == rel), None)
@@ -850,7 +888,7 @@ class Review:
         if '% TS-BLOCK-' in replacement or replacement and not replacement.endswith('\n'):
             raise Conflict('原文不能包含审核标记，且必须保留标记前的换行。')
         if row['kind'] not in ('slot', 'question'):
-            validator = validate_response_content if edit['kind'] == 'response' and edit.get('questions') else validate_review_unit
+            validator = validate_response_content if edit['kind'] == 'response' and edit.get('questions') else validate_review_group if edit.get('scope_policy') == 'group' or row['kind'] == 'group' else validate_review_unit
             validator(replacement)
         protect_excerpt_slots(text, row['start'], row['end'], replacement)
         if text[row['start']:row['end']] == replacement:
@@ -886,7 +924,7 @@ class Review:
             if block['kind'] not in ('slot', 'question'):
                 related = [edit for edit in self.state['edits'].values() if edit.get('block_id') == block_id and edit['status'] in PENDING]
                 response = related and all(edit['kind'] == 'response' and edit.get('questions') for edit in related)
-                (validate_response_content if response else validate_review_unit)(texts[rel][start:end])
+                (validate_response_content if response else validate_review_group if block['kind'] == 'group' else validate_review_unit)(texts[rel][start:end])
             try:
                 updated[rel], row = prepare(texts[rel],start,end,block['kind'],block_id)
             except ValueError as error:
@@ -1642,7 +1680,22 @@ class Review:
             raise Conflict("No content change")
         if rework and options and options == old.get('options') and manual_anchor is None and spec.get('fact_evidence', old.get('fact_evidence', [])) == old.get('fact_evidence', []):
             raise Conflict('No content change')
-        if self.storage == 'files' and (not rework or edit.get('scope_policy') == 'single-unit'):
+        requested_scope = spec.get('review_scope')
+        if requested_scope not in (None, 'group'):
+            raise Conflict('review_scope 只能显式指定 group。')
+        block_identity = edit.get('block_id') if rework else spec.get('block_id')
+        block_kind = self.state.get('blocks', {}).get(block_identity, {}).get('kind')
+        group_scope = (requested_scope == 'group' or rework and edit.get('scope_policy') == 'group' or block_kind == 'group'
+                       or complete_review_list(original))
+        if not group_scope and (edit['kind'] if rework else spec['kind']) == 'manuscript' and any(
+                complete_review_list(value) for value in ([o['after'] for o in options] if options else [after])):
+            validate_review_unit(original)
+            group_scope = True
+        if group_scope and self.sidecar and block_kind == 'group':
+            row = self.block_row(text, rel, block_identity)
+            if original.strip() != text[row['start']:row['end']].strip():
+                raise Conflict('整组审核范围须覆盖作者选择的整个固定块；未保存候选。')
+        if self.storage == 'files' and (not rework or edit.get('scope_policy') in ('single-unit', 'group')):
             kind = edit['kind'] if rework else spec['kind']
             linked = questions if questions is not None else edit.get('questions', []) if rework else []
             response_scope = kind == 'response' and self.sidecar and bool(linked)
@@ -1652,10 +1705,10 @@ class Review:
             if response_scope and registered_questions and any(q not in registered_questions for q in linked):
                 raise Conflict('回复候选的问题关联超出已登记的固定范围。')
             if not response_scope or not rework and not registered_questions:
-                validate_review_unit(original)
+                (validate_review_group if group_scope and kind == 'manuscript' else validate_review_unit)(original)
             elif response_scope:
                 validate_response_content(original)
-            validate_candidate = validate_response_content if response_scope else validate_review_unit
+            validate_candidate = validate_response_content if response_scope else validate_review_group if group_scope and kind == 'manuscript' else validate_review_unit
             if options:
                 for i, option in enumerate(options):
                     try:
@@ -1743,10 +1796,12 @@ class Review:
             if self.sidecar:
                 edit['block_id'] = block_id
             if self.storage == 'files':
-                edit['scope_policy'] = 'single-unit'
+                edit['scope_policy'] = 'group' if group_scope and spec['kind'] == 'manuscript' else 'single-unit'
             if deferred:
                 edit["deferred"] = True
             edits[id_] = edit
+        if rework and group_scope and edit['kind'] == 'manuscript' and edit.get('scope_policy') == 'single-unit':
+            edit['scope_policy'] = 'group'
         item = {"before": original, "after": after, "left": text[max(0, a - max(120,len(left))):a], "right": text[b:b + max(120,len(right))]}
         if options:
             item['options'] = options

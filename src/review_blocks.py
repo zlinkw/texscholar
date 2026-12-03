@@ -3,7 +3,7 @@ import re
 import uuid
 from difflib import SequenceMatcher
 
-MARKER = re.compile(r'(?m)^% TS-BLOCK-(BEGIN|END) id=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?: kind=(paragraph|display|slot|question))?\r?$(?:\n|$)')
+MARKER = re.compile(r'(?m)^% TS-BLOCK-(BEGIN|END) id=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?: kind=(paragraph|group|display|slot|question))?\r?$(?:\n|$)')
 
 
 def index(text):
@@ -110,7 +110,7 @@ def safe_boundaries(text):
 
 def prepare(text, start, end, kind, block_id=None):
     """Preview a pair around exact complete lines; callers apply under source CAS."""
-    if kind not in {'paragraph', 'display', 'slot', 'question'} or type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(text):
+    if kind not in {'paragraph', 'group', 'display', 'slot', 'question'} or type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(text):
         raise ValueError('审核块范围或类型无效。')
     if kind != 'slot' and start == end:
         raise ValueError('只有插入槽可以为空。')

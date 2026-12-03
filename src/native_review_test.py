@@ -30,6 +30,56 @@ class WriterLockErrors(unittest.TestCase):
 
 
 class NativeReview(unittest.TestCase):
+    def test_list_replacement_and_slot_are_atomic_and_plain_multiparagraph_is_explicit(self):
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review():return Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+        r=review();text=r.read('main.tex');old='The model is strong and fast.';start=text.index(old);end=text.index('\n',start)+1
+        block=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        spec={'file':'main.tex','kind':'manuscript','block_id':block,'before':old,'after':'First paragraph.\n\nSecond paragraph.'}
+        with self.assertRaises(Conflict):apply('propose',spec)
+        listed='\\begin{itemize}\n\\item First new point.\n\\item Second new point.\n\\end{itemize}'
+        item=apply('propose',{**spec,'after':listed});r=review();self.assertEqual(r.state['edits'][item['id']]['scope_policy'],'group')
+        apply('decide',[],[item['id']],{item['id']:r.state['edits'][item['id']]['versions'][-1]})
+        self.assertIn(old,review().read('main.tex'))
+        r=review();text=r.read('main.tex');point=text.index('Unchanged context after.')
+        slot=apply('prepare_block',{'file':'main.tex','kind':'slot','start':point,'end':point,'source_revision':r.source_digest(text)})['block_id']
+        item=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':slot,'before':'','after':listed+'\n'})
+        r=review();self.assertEqual(r.state['edits'][item['id']]['scope_policy'],'group')
+        apply('decide',[item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]})
+        self.assertIn(listed+'\nUnchanged context after.',review().read('main.tex').replace('\r\n','\n').replace('% TS-BLOCK-END id='+slot+'\n',''))
+
+    def test_explicit_group_and_complete_list_keep_one_id_and_decision(self):
+        source=self.root/'main.tex'
+        first='First fictional paragraph.\n\nSecond fictional paragraph.\n'
+        listing='\\begin{enumerate}\n\\item First point.\n\\item Second point.\n\\end{enumerate}\n'
+        source.write_text('\\documentclass{article}\n\\begin{document}\n'+first+'\n'+listing+'\nNeighbor stays.\n\\end{document}\n',encoding='utf-8',newline='')
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+        r=review();text=r.read('main.tex');start=text.index('Neighbor stays.');end=start+len('Neighbor stays.\n')
+        depblock=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        dependency=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':depblock,'before':'Neighbor stays.','after':'Neighbor remains.'})['id']
+        r=review();text=r.read('main.tex');start=text.index(first);end=start+len(first)
+        block=apply('prepare_block',{'file':'main.tex','kind':'group','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        options=[{'label':label,'after':f'{label} first.\n\n{label} second.','reason':'choice '+label} for label in 'ABC']
+        item=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block,'before':first.rstrip(),'options':options,'deps':[dependency]})
+        id_=item['id'];r=review();self.assertEqual(r.state['edits'][id_]['scope_policy'],'group')
+        version=r.state['edits'][id_]['versions'][-1]; quote='B second.';a=options[1]['after'].index(quote)
+        apply('feedback',{'id':id_,'version':version,'side':'candidate','option':'B','start':a,'end':a+len(quote),'quote':quote,'text':'Keep this point.'})
+        revised=[{**o,'after':o['after']+' Revised.'} for o in options]
+        reworked=apply('propose',{'options':revised},id_);r=review();self.assertEqual(reworked['id'],id_);self.assertEqual(r.state['edits'][id_]['deps'],[dependency]);self.assertEqual(r.state['edits'][id_]['status'],'rework');self.assertEqual(len(r.state['edits'][id_]['previous_feedback']['requests']),1)
+        apply('decide',[id_],[],{id_:r.state['edits'][id_]['versions'][-1]},'B')
+        result=review().read('main.tex');self.assertIn('B first.\n\nB second. Revised.',result);self.assertIn('Neighbor stays.',result)
+        r=review();start=result.index(listing);end=start+len(listing)
+        block=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(result)})['block_id']
+        result=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block,'before':listing.rstrip(),'after':listing.rstrip().replace('First point.','Revised first point.')})
+        self.assertEqual(review().state['edits'][result['id']]['scope_policy'],'group')
+        with self.assertRaises(Conflict):
+            apply('propose',{'after':'Text.\n\\begin{equation}x=1\\end{equation}'},result['id'])
+
     def test_comment_lines_and_complete_amsmath_displays_in_review(self):
         from source_review import validate_review_unit
         cases=[('paragraph','First sentence.\n% author comment\nSecond sentence.\n'),
@@ -1836,6 +1886,12 @@ class NativeReview(unittest.TestCase):
     def test_new_review_units_refuse_multiple_paragraphs_or_mixed_equations(self):
         original = (self.root / 'main.tex').read_bytes()
         owner = (self.root / 'reply.tex').read_bytes()
+        text = self.review().read('main.tex')
+        combined = text[text.index('Unchanged context before.'):text.index('The model is strong and fast.') + len('The model is strong and fast.')]
+        with self.assertRaisesRegex(Conflict, '修订范围过大'):
+            self.apply('propose', {'file':'main.tex', 'kind':'manuscript',
+                                  'before':combined,
+                                  'after':'\\begin{itemize}\n\\item A point.\n\\end{itemize}'})
         bad_candidates = [
             'A revised sentence.\n\nAnother paragraph.',
             'A revised sentence.\n\\begin{equation}x=1\\end{equation}\nA following sentence.',
