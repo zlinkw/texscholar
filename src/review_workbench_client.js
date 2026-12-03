@@ -432,8 +432,31 @@ function filterDirectory() {
     markDirectoryCursor();
     $('directoryHint').textContent = found.length + ' 项；↑↓ 选择，Enter 打开，Esc 关闭。';
 }
+function insertionGroups() {
+    const groups=new Map(), stale=staleBatchSelections(batchSelection,directoryItems);
+    for (const selected of batchSelection.values()) {
+        const item=directoryItems.find(row=>row.id===selected.id);
+        if (!item?.insertion || stale.some(row=>row.id===selected.id)) continue;
+        const option=item.insertion.options.find(row=>row.label===selected.option);
+        if (!option) continue;
+        const key=JSON.stringify([item.file,item.insertion.position]);
+        if (!groups.has(key)) groups.set(key,{file:item.file,position:item.insertion.position,items:[]});
+        groups.get(key).items.push({selected,after:option.after});
+    }
+    return [...groups.values()].filter(group=>group.items.length>1);
+}
+function moveInsertion(id,delta) {
+    const group=insertionGroups().find(row=>row.items.some(item=>item.selected.id===id));
+    if (!group) return;
+    const index=group.items.findIndex(item=>item.selected.id===id), peer=group.items[index+delta];
+    if (!peer) return;
+    const rows=[...batchSelection.values()],a=rows.findIndex(row=>row.id===id),b=rows.findIndex(row=>row.id===peer.selected.id);
+    [rows[a],rows[b]]=[rows[b],rows[a]];batchSelection.clear();for(const row of rows)batchSelection.set(row.id,row);
+    saveBatchSelection();selectedCount();
+}
 function selectedCount() {
     const stale = staleBatchSelections(batchSelection, directoryItems);
+    const insertions=insertionGroups();
     for (const choice of $('directoryResults').querySelectorAll('select[data-directory-item]')) {
         const selected = batchSelection.get(choice.dataset.directoryItem);
         if (selected) choice.value = selected.option;
@@ -463,7 +486,17 @@ function selectedCount() {
         choice.addEventListener('change',()=>{batchSelection.set(selected.id,{...selected,option:choice.value});saveBatchSelection();selectedCount();});
         const remove=document.createElement('button');remove.className='secondary';remove.textContent='移除';remove.setAttribute('aria-label','移除已选 '+selected.id);
         remove.addEventListener('click',()=>{batchSelection.delete(selected.id);saveBatchSelection();filterDirectory();});
-        row.append(button,choice,remove);$('staleSelections').appendChild(row);
+        row.append(button,choice,remove);
+        const group=insertions.find(value=>value.items.some(item=>item.selected.id===selected.id));
+        if (group) {
+            const position=group.items.findIndex(item=>item.selected.id===selected.id);
+            for (const [delta,label] of [[-1,'上移'],[1,'下移']]) {
+                const move=document.createElement('button');move.className='secondary';move.textContent=label;move.setAttribute('aria-label',label+'插入项 '+selected.id);
+                move.disabled=position+delta<0 || position+delta>=group.items.length || !!waiting || coordinating;
+                move.addEventListener('click',()=>moveInsertion(selected.id,delta));row.appendChild(move);
+            }
+        }
+        $('staleSelections').appendChild(row);
     }
     const accept = document.querySelector('[data-action="acceptBatch"]');
     const previewFiles=new Map();
@@ -473,6 +506,13 @@ function selectedCount() {
         previewFiles.get(file).push(selected.id+' · 方案 '+selected.option+(item?.unheld_requests ? ' · 未暂留批注 '+item.unheld_requests+' 条将精简' : '')+(item?.pdf_associated ? ' · 已关联审核 PDF' : ' · 未关联审核 PDF'));
     }
     $('batchPreview').textContent=[...previewFiles].map(([file,rows])=>file+'\n  '+rows.join('\n  ')).join('\n') || '请先选择审核项。';
+    const insertionPreview=$('insertionPreview');insertionPreview.replaceChildren();
+    if (!insertions.length) insertionPreview.textContent='没有同位置的多个有效插入项。';
+    for (const group of insertions) {
+        const heading=document.createElement('small'),text=document.createElement('pre');
+        heading.textContent=group.file+' · 同一插入位置 · '+group.items.map(item=>item.selected.id+'('+item.selected.option+')').join(' → ')+'；实际接收仍会核对来源。';
+        text.textContent=group.items.map(item=>item.after).join('');insertionPreview.append(heading,text);
+    }
     accept.disabled = !batchSelection.size || !!stale.length || !!waiting || coordinating || unavailable || conflict;
     accept.title = !batchSelection.size ? '请先选择要接收的审核项及方案。' : stale.length ? '请定位并重新选择所有失效项，或明确取消选择。' : '接收所选项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     const inQuestion = questionItemIds();

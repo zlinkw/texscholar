@@ -37,6 +37,18 @@ test('select all persists and redraws once while preserving choices and eligibil
     }
 });
 
+test('same-point insertion ordering preserves other targets and exact selected text', () => {
+    const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const batchSelection=new Map([['1',{id:'1',version:'v1',option:'B'}],['x',{id:'x',version:'v1',option:'A'}],['2',{id:'2',version:'v1',option:'A'}]]);
+    const directoryItems=[{id:'1',version:'v1',file:'m.tex',insertion:{position:5,options:[{label:'B',after:'\\item First.\n'}]}},
+        {id:'x',version:'v1',file:'m.tex'}, {id:'2',version:'v1',file:'m.tex',insertion:{position:5,options:[{label:'A',after:'\\item Second.\n'}]}}];
+    let saves=0,renders=0;const context={batchSelection,directoryItems,staleBatchSelections:()=>[],saveBatchSelection:()=>saves++,selectedCount:()=>renders++};
+    const start=source.indexOf('function insertionGroups()'),end=source.indexOf('function selectedCount()',start);vm.runInNewContext(source.slice(start,end),context);
+    assert.equal(context.insertionGroups()[0].items.map(row=>row.after).join(''),'\\item First.\n\\item Second.\n');
+    context.moveInsertion('2',-1);assert.deepEqual([...batchSelection.keys()],['2','x','1']);assert.equal(saves,1);assert.equal(renders,1);
+    assert.equal(context.insertionGroups()[0].items.map(row=>row.after).join(''),'\\item Second.\n\\item First.\n');
+});
+
 test('question feedback scope combines identity, status, purpose and hold filters', () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     const q1={id:'Q1',file:'r.txt',quote:'first'},q2={id:'Q2',file:'r.txt',quote:'second'},k1=JSON.stringify([q1.id,q1.file,q1.quote]);

@@ -187,6 +187,11 @@ function markedWords(data, side, style = reviewStyle.defaults) {
     return result + visible(offset, text.length);
 }
 
+function insertionDetails(data) {
+    if (!data || !data.source_match || data.original !== '' || data.source?.side !== 'original' || data.source.start !== data.source.end) return;
+    return {position:data.source.start,options:data.options.map(option=>({label:option.label,after:option.after}))};
+}
+
 function createInlineReview(vscode, context, execute = run) {
     const records = new Map();
     const diagnostics = vscode.window.createOutputChannel?.('TeXScholar 接收与备份');
@@ -1331,7 +1336,7 @@ function createInlineReview(vscode, context, execute = run) {
         openQuestionEntry: async (c, id, version) => openRelatedItem({...c,id,version}),
         trace: value => diagnostics?.appendLine(JSON.stringify(value)),
         directory: () => Object.entries(latestReviewState?.edits || {}).map(([id, edit]) => ({id, file: edit.file, kind: edit.kind, status: edit.status,
-            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, freshness:edit.freshness, deps:edit.deps, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length, unheld_requests:unresolvedFeedback(edit).filter(row=>!row.note.held).length, pdf_associated:!!pdfNavigation({...activeScope,id},batch)})),
+            version: edit.versions.at(-1), source_match: edit.source_match, readiness:edit.response_readiness, freshness:edit.freshness, deps:edit.deps, options: records.get(id)?.data?.options?.map(o => o.label), manual_options: records.get(id)?.data?.options?.filter(o => o.manually_edited).map(o => o.label), option: selectedOption({...activeScope, id, version: edit.versions.at(-1)}), location: locationTitle(edit), summary: displayText(records.get(id)?.data?.options?.[0]?.after || '').replace(/\s+/g, ' ').slice(0, 140), questions: (edit.questions || []).map(q => q.id), requests: unresolvedFeedback(edit).length, unheld_requests:unresolvedFeedback(edit).filter(row=>!row.note.held).length, pdf_associated:!!pdfNavigation({...activeScope,id},batch), insertion:insertionDetails(records.get(id)?.data)})),
         pdfStatus: c => {
             const entry = workbenchPDFStatus.get(choiceKey(c));
             return entry && entry.version === c.version && entry.option === selectedOption(c) ? entry.text : 'PDF 尚未核对／待更新';
