@@ -437,6 +437,27 @@ class MCP(unittest.TestCase):
         r=review();changed,_=r.decide([new['id']],[],{new['id']:r.state['edits'][new['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
         r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束');self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
 
+    def test_compacted_reply_without_fact_keeps_pending_cards_and_requires_review(self):
+        (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
+        q={'id':'Q','file':'review.tex','quote':'Explain this.'}
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text),'questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();r.confirm_response_exception(q);r.persist({},digest(r.raw))
+        r=review();changed,reply=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Thank you.','after':'Accepted reply.','questions':[q]});r.persist(changed,digest(r.raw))
+        r=review();version=r.state['edits'][reply['id']]['versions'][-1];changed,_=r.decide([reply['id']],[],{reply['id']:version});r.persist(changed,digest(r.raw))
+        r=review();edit=r.state['edits'][reply['id']];edit['accepted_fact']={'version':version,'option':None,'after':'Accepted reply.'};edit['versions']=[]
+        r.persist({},digest(r.raw));r=review();self.assertTrue(r.locate_edit(r.read('reply.tex'),r.state['edits'][reply['id']]))
+        edit=r.state['edits'][reply['id']];edit.pop('accepted_fact');edit.pop('anchor');edit['checkpoint']='fixture-checkpoint';r.persist({},digest(r.raw))
+        r=review();text=r.read('main.tex');start=text.index('The model');end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
+        r=review();changed,pending=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'The model is strong and fast.','after':'A pending revision.'});r.persist(changed,digest(r.raw))
+        r=review();before=r.raw;sources={name:(self.root/name).read_bytes() for name in ('main.tex','reply.tex','review.tex')}
+        packet=r.cards({});stage=next(row for row in packet['question_stages'] if row['question']==q)
+        self.assertTrue(stage['needs_review']);self.assertEqual(stage['phase'],'回复待更新');self.assertIn(pending['id'],packet['cards'])
+        self.assertEqual(review().raw,before);self.assertEqual(sources,{name:(self.root/name).read_bytes() for name in sources})
+
     def test_author_checkpoint_compacts_accepted_question_without_losing_response_fact(self):
         from review_checkpoint import compact
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')

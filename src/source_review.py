@@ -1119,8 +1119,10 @@ class Review:
         return updated
 
     def payload(self, edit):
-        if not edit['versions'] and edit.get('accepted_fact'):
-            return {'after': edit['accepted_fact']['after']}
+        if not edit['versions'] and edit['status'] == 'accepted':
+            if edit.get('accepted_fact'):
+                return {'after': edit['accepted_fact']['after']}
+            raise Conflict('已接收的旧审核项缺少保留事实；请核对原文，不能猜测位置。')
         item = json.loads(self.contents(edit["versions"][-1], "span.json"))
         if edit.get('accepted_option'):
             item['after'] = self.option_effect(edit, item, edit['versions'][-1], edit['accepted_option'])

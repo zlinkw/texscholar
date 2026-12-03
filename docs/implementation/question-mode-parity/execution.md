@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+AY 审核页返修：旧版已接收回复可能合法精简到无版本、无保留事实；读取候选时明确报告需要核对，问题阶段转为回复待更新，其他待审项仍可打开。已有 accepted_fact 继续按原锚点与原文核验，不猜测位置、不改变决定。AY-red1 对虚构旧记录实际执行 cards --reuse-diffs，原始 IndexError 及完整尾栈保留；AY-check1 首次因测试夹具未登记正文例外而 exit 1，修正夹具后 AY-check2 四项相关回归 exit 0。
+
+AY-ui1 使用隔离 Stable 1.149.0 和虚构项目实际打开审核页，实看待审方案及 Q3 准备更新回复；host/observer exit 0、Default 前景不变且私有桌面关闭。AY-cards1 真实 cards --reuse-diffs exit 0，核待审卡及需核对状态，正文和审核状态与打开前副本逐字节相同。AY-mcp1 实际隔离 stdio initialize、tools/list、read_context、list_review_questions、read_review_question 均 exit 0，旧回复仍为已接收且标记已精简；状态和正文未改变。业务子进程使用 FakeHost、专属虚构项目及私有端点，翻译关闭并阻断。证据位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AY-*；未触真实论文或活动宿主。
+
 AX 五批及 R1 最终复审通过。Stable 更新进程自然退出后，独立副本核签有效、版本 1.149.0、commit fd90a6deb021003d28f232fd2199a70348aa3d28。AX-stable-ui1–5 在私有桌面分别核问题交接、资料草稿、章节、证据选区和文献快照；host/observer 均 exit 0，Default 前景不变且桌面关闭。ui1、ui3、ui4 的实际附件原样送隔离 stdio，分别读回 Q7、Grouped 和 CSV 42；ui2 的原资料经实际 stdio 回读内容与 revision 未变。四次 MCP exit 0、FakeHost 与非默认端点证明保留；ui5 实际编译四次 exit 0 并核过期 Bib、缺失依赖及有效零条。截图和日志位于 D:/latex-writing-checks/review-pdf-insertion-20261201/AX-stable-*。最初误查默认安装路径不存在，实际 Stable 位于 C:/Software/apps/Microsoft VS Code。
 
 AX 发行预核：0.9.93 输出目录、本地及远端标签均不存在，远端 master 同功能冻结源码 30eade00444c120c22123622d72bf3336283f6a5；Release 查询 HTTP 404、exit 1。AX-delivery-checks 的版本与运行资源闭包、实际隔离 stdio 目录及七项发行工具定向检查均 exit 0；检查使用 FakeHost 和私有端点，不运行会删除夹具的下载测试。按授权准备版本源码和一次构建；不改签 AX-B1-check1 虚构缓存误删及历史失败，不重载或重启。
