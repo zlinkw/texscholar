@@ -191,6 +191,23 @@ function createInlineReview(vscode, context, execute = run) {
     const records = new Map();
     const diagnostics = vscode.window.createOutputChannel?.('TeXScholar 接收与备份');
     if (diagnostics) context.subscriptions.push(diagnostics);
+    const acceptanceStatus = vscode.window.createStatusBarItem?.();
+    let acceptanceScope, acceptanceRows = [];
+    if (acceptanceStatus) {
+        acceptanceStatus.command='localLatex.reviewAcceptedDetails';
+        context.subscriptions.push(acceptanceStatus, vscode.commands.registerCommand('localLatex.reviewAcceptedDetails', () =>
+            vscode.window.showQuickPick(acceptanceRows.map(row=>({label:row.id+' · '+row.option,description:row.file})),
+                {title:'本批已接收并保存',placeHolder:'已保存的审核项；点击以关闭明细'})));
+    }
+    function acceptedNotice(c, session, rows) {
+        if (!acceptanceStatus) return;
+        const scope=JSON.stringify([c.repo,c.owner,session]);
+        if (scope!==acceptanceScope) {acceptanceScope=scope;acceptanceRows=[];}
+        acceptanceRows.push(...rows);
+        acceptanceStatus.text='$(check) 已接收 '+acceptanceRows.length+' 项';
+        acceptanceStatus.tooltip='已接收并保存；点击查看编号、方案和文件。Git 备份已在后台排队。';
+        acceptanceStatus.show();
+    }
     const style = () => reviewStyle.read(vscode.workspace.getConfiguration('localLatex'));
     let deleted = vscode.window.createTextEditorDecorationType({color: style().removedColor, textDecoration: style().strikeDeleted ? 'line-through' : 'none'});
     const protectedBlock = vscode.window.createTextEditorDecorationType({isWholeLine: true, borderWidth: '0 0 0 2px', borderStyle: 'solid', borderColor: new vscode.ThemeColor('editorWarning.foreground')});
@@ -956,7 +973,7 @@ function createInlineReview(vscode, context, execute = run) {
         const option = c.option || (data.explicit_options && data.options.length === 1 ? data.options[0].label : undefined);
         const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
         rememberDecisions([c],session);
-        vscode.window.showInformationMessage(`${c.id} 已接收并保存；Git 备份已在后台排队，暂留批注保留。`);
+        acceptedNotice(c,session,[{id:c.id,option:option || '唯一候选',file:data.edit.file}]);
         scheduleBackup(c);
         try {
             await invalidateReviewPDF([c], session, true);
@@ -1020,8 +1037,8 @@ function createInlineReview(vscode, context, execute = run) {
         workbench.assertAcceptable(items);
         const result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);
         rememberDecisions(items.filter(item=>result.accepted.includes(item.id)),session);
+        acceptedNotice(c,session,items.filter(item=>result.accepted.includes(item.id)).map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
         await invalidateReviewPDF(items, session, true);
-        vscode.window.showInformationMessage('已接收并保存 ' + result.accepted.join(', ') + '；后台备份已排队。');
         scheduleBackup(c);
         if (result.cards_error) vscode.window.showErrorMessage('接收已保存，但刷新卡片失败：' + result.cards_error);
         try {await refresh(c, false, false, result.cards_packet);}

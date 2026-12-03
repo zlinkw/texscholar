@@ -1365,7 +1365,13 @@ document.addEventListener('click', event => {
     if (type === 'questionFocus') {const q=data.edit.questions[Number(button.dataset.index)]; selectedQuestion=JSON.stringify([q.id,q.file,q.quote]); reviewMode='question'; renderQuestionMode(); send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false); return;}
     if (type === 'questionCard') {send(type,{session:currentSession,questionKey:button.dataset.questionKey,target:button.dataset.target,targetVersion:button.dataset.targetVersion,option,intent:button.dataset.intent});return;}
     if (type === 'evidence') {send(type,{index:Number(button.dataset.index),option,target:button.dataset.target,targetVersion:button.dataset.targetVersion},false);return;}
-    if (type === 'questionSelectAll') {for (const check of $('questionModeCards').querySelectorAll('input[data-question-item]:not(:disabled)')) if (!check.checked) {check.checked=true;check.dispatchEvent(new Event('change'));}return;}
+    if (type === 'questionSelectAll') {
+        for (const check of $('questionModeCards').querySelectorAll('input[data-question-item]:not(:disabled)')) if (!check.checked) {
+            const card=check.closest('article[data-question-target]');
+            batchSelection.set(card.dataset.questionTarget,{id:card.dataset.questionTarget,version:card.dataset.questionVersion,option:check.nextElementSibling.value});
+        }
+        saveBatchSelection();selectedCount();return;
+    }
     if (type === 'questionClear') {const ids=questionItemIds();for (const id of ids) batchSelection.delete(id);saveBatchSelection();selectedCount();return;}
     if (type === 'questionNotes') {$('notesScope').value='question';renderFeedbackManager();$('notesDialog').showModal();return;}
     if (type === 'questionAccept' || type === 'questionAcceptAll') {
@@ -1376,7 +1382,17 @@ document.addEventListener('click', event => {
     if (type === 'appearance') {style(appearance); $('appearanceDialog').showModal(); return;}
     if (type === 'followFont') {style({...appearance, fontFamily:''}); saveAppearance({values:{fontFamily:''}}); return;}
     if (type === 'resetAppearance') {saveAppearance({reset: true}); return;}
-    if (type === 'selectAll') {for (const row of $('directoryResults').children) {const input=row.querySelector('input'); if(input && !input.disabled && !input.checked) {input.checked=true; input.dispatchEvent(new Event('change'));}} return;}
+    if (type === 'selectAll') {
+        for (const row of $('directoryResults').children) {
+            const check=row.querySelector('input'), choice=row.querySelector('select[data-directory-item]');
+            if (check && choice && !check.disabled && !check.checked) {
+                const item=directoryItems.find(item=>item.id===choice.dataset.directoryItem);
+                batchSelection.set(item.id,{id:item.id,version:item.version,option:choice.value});
+                check.checked=true;
+            }
+        }
+        saveBatchSelection();selectedCount();return;
+    }
     if (type === 'clearSelection') {batchSelection.clear(); saveBatchSelection(); filterDirectory(); return;}
     if (type === 'acceptBatch') {send(type,{items:[...batchSelection.values()], session:currentSession}); return;}
     if (type === 'batchNote') {send(type,{items:[...batchSelection.values()].map(item => $('batchNoteScope').value === 'chosen' ? item : {id:item.id,version:item.version}),session:currentSession,text:$('batchNote').value,purpose:$('batchPurpose').value,scope:$('batchNoteScope').value}); return;}

@@ -7,6 +7,23 @@ test('batch eligibility excludes deferred, conflicting and unready items', () =>
     for (const item of [{postponed:true},{conflict:true},{source_match:false},{readiness:{ready:false}}]) assert.equal(batchEligible(item),false);
 });
 
+test('select all persists and redraws once while preserving choices and eligibility', () => {
+    const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    for (const type of ['selectAll','questionSelectAll']) {
+        const selection=new Map([['1',{id:'1',version:'v1',option:'C'}]]);let saves=0,renders=0;
+        const one={checked:true,disabled:false},two={checked:false,disabled:false},blocked={checked:false,disabled:true};
+        const choices=[{dataset:{directoryItem:'1'},value:'A'},{dataset:{directoryItem:'2'},value:'B'},{dataset:{directoryItem:'3'},value:'A'}];
+        const checks=[one,two,blocked];checks.forEach((check,i)=>{check.nextElementSibling=choices[i];check.closest=()=>({dataset:{questionTarget:String(i+1),questionVersion:'v'+(i+1)}});});
+        const rows=checks.map((check,i)=>({querySelector:selector=>selector==='input'?check:choices[i]}));
+        const context={type,batchSelection:selection,directoryItems:[1,2,3].map(i=>({id:String(i),version:'v'+i})),
+            saveBatchSelection:()=>saves++,selectedCount:()=>renders++,$:id=>id==='directoryResults'?{children:rows}:{querySelectorAll:()=>checks.filter(check=>!check.disabled)}};
+        const marker="    if (type === '"+type+"') {",start=source.indexOf(marker),end=source.indexOf('\n    if (type ===',start+marker.length);
+        vm.runInNewContext('(function(){'+source.slice(start,end)+'})()',context);
+        assert.deepEqual([...selection.values()].map(item=>[item.id,item.version,item.option]),[['1','v1','C'],['2','v2','B']]);
+        assert.equal(saves,1);assert.equal(renders,1);
+    }
+});
+
 test('question feedback scope combines identity, status, purpose and hold filters', () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     const q1={id:'Q1',file:'r.txt',quote:'first'},q2={id:'Q2',file:'r.txt',quote:'second'},k1=JSON.stringify([q1.id,q1.file,q1.quote]);

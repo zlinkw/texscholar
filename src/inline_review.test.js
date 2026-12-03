@@ -38,7 +38,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     fs.writeFileSync(file, value, 'utf8');
     if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
-    const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [];
+    const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [], acceptedStatus = {show() {}, dispose() {}};
     let receive, panelDispose, panels = 0, provider, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
@@ -61,7 +61,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         // Accessing native comments is a regression: old inline boxes must never be registered.
         get comments() {throw new Error('Retired native comments must not be created');},
         TextEditorRevealType: {InCenterIfOutsideViewport: 1}, ProgressLocation: {Notification: 15},
-        window: {activeTextEditor: editor, visibleTextEditors: [editor], tabGroups: {all: [pdfGroup], activeTabGroup: pdfGroup},
+        window: {activeTextEditor: editor, visibleTextEditors: [editor], tabGroups: {all: [pdfGroup], activeTabGroup: pdfGroup}, createStatusBarItem:()=>acceptedStatus,
             createTreeView(id, options) {provider = options.treeDataProvider; trees.push(id); return {dispose() {}, message: '', selection: [],
                 async reveal(item, options) {if(revealHook) await revealHook(item,provider); assert(provider.getParent(item)); reveals.push({item, options}); this.selection = [item];}};},
             createWebviewPanel() {panels++; return {visible: true, onDidChangeViewState: disposable, webview: {html: '', cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}), postMessage: m => packets.push(m), onDidReceiveMessage: f => {receive = f;}}, reveal() {}, onDidDispose(f) {panelDispose=f;}, dispose() {panelDispose?.();}};},
@@ -132,7 +132,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (initialMode) context.globalState.update('reviewMode',initialMode);
     if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
-    return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, ui,
+    return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, acceptedStatus, ui,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
@@ -185,6 +185,24 @@ test('single acceptance preserves the real precommit error without reporting a s
     assert.equal(f.edit.status,'pending');assert.equal(f.value,f.original);
     assert.match(JSON.stringify(f.packets),/fixture write failed/);assert.doesNotMatch(JSON.stringify(f.packets),/接收已保存/);
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('successful decisions accumulate one expandable saved summary with exact choices', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children.find(row=>row.reviewTarget?.id==='1').command.arguments[0];
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    await f.receive({type:'accept',id:'1',version:'v1',option:'B',instance:'page'});
+    f.batchHook=async()=>{f.allCards['2'].edit.status='accepted';return {accepted:['2']};};
+    f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];
+    await f.handlers.get('localLatex.reviewListAccept')();
+    assert.match(f.acceptedStatus.text,/已接收 2 项/);assert(!f.notices.some(message=>/已接收并保存/.test(message)));
+    let details;f.vscode.window.showQuickPick=async choices=>{details=choices;};
+    await f.handlers.get('localLatex.reviewAcceptedDetails')();
+    assert.deepEqual(details.map(row=>[row.label,row.description]),[['1 · B','paper.tex'],['2 · A','paper.tex']]);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
