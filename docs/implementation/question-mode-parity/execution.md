@@ -1,5 +1,9 @@
 # 问题审核能力对照执行记录
 
+BD 发行完成：0.9.99 唯一构建源码 `681d3e57c024ec31d2824dae596401f8732db4bc`，资格检查、真实隔离 MCP 初始化/工具列表/上下文读取、发行工具七项及唯一 build.py 构建均 exit 0。附注 tag 对象 `8fad69b39bb3d79d8dc391dc2c5353f661c2073a` 指向构建源码并记录两包 SHA256；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.99) 非草稿且非预发行，三个附件 API digest 与本地一致。VSIX `503356e88d855c4711d6e6e87b0c0c8787db2a4a9ba579c7cee28c9893bd0b86`，源码包 `7585f8f76e5c3076cda431c43cc687f68e7c502ae1bff3ae9d3b43f1bd245b69`，SHA256SUMS `6726e7889fcc1a90ca012cd4016be5a1273c96f10e7d74fa7bfbff71ffb5113b`。两包内新列表模块与 MCP 必要资源按实际源码逐项核对一致。
+
+同一 VSIX 无 force 安装 exit 0；CLI、manifest 和 extensions.json 确认 `local-research.latex-writing-tools` 0.9.99、source=vsix、pinned。安装输出的 Node DEP0169 警告保留。实际命令、日志、退出码和元数据在 D:/latex-writing-checks/review-pdf-insertion-20261201/BD-delivery-*；未做包后冒烟，未重载或重启，活动宿主及 MCP 加载状态未知。BD 首次默认管道误访问和其他真实失败继续保留于下文。
+
 BD 发行预核：功能基线 0634b7278b1d7b12842a204eedacbf8658e20c5b 通过最终复审；已安装及最新发行均为 0.9.98，0.9.99 的本地/远端标签与输出目录不存在，Release API 返回预期 404。按授权准备唯一构建、正式发行和同包安装；实际结果另记。
 
 BD-R1（返修计数 1，最终复审通过）：总控在 978f3a4 实测发现勾选 1、浏览 3、Ctrl 选 2 会错误包含 3，且旧版行事件及右键菜单可重新绑定同编号的新版本。已限定仅在尚无显式集合时将首次浏览作为 Ctrl 起点，复选框建立集合会清除该待选起点；界面事件、Shift 可见范围和右键均携带行的项目、状态、批次、编号及显示版本，过期身份不执行，等价版本刷新仍可用。定向测试覆盖两种选择顺序、取消、同候选别名、旧版复选框/打开/Ctrl/Shift 与真实处理器右键参数；相关 Node 测试 201 项 exit 0。
