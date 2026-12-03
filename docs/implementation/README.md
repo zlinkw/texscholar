@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BC1–BC6 及摘录兼容返修已通过总控最终复审，按授权发行 0.9.98；实际发布和安装结果以执行记录为准。[执行记录](question-mode-parity/execution.md)
+
 接收流程六项修复已通过复审，按授权发行 0.9.97；结果以实际发布及安装记录为准。[执行记录](question-mode-parity/execution.md)
 
 0.9.93 审核页打开错误已修复并通过最终复审，正在按授权发行 0.9.94。[修复记录](question-mode-parity/execution.md)
