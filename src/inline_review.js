@@ -474,7 +474,7 @@ function createInlineReview(vscode, context, execute = run) {
         return {repo, owner: path.relative(repo, owners[0]).split(path.sep).join('/')};
     }
     let fileRows = [], listBaseMessage = '';
-    let listSelection = Promise.resolve(), pendingListSelection, listRevealActive = false, listUpdatePending = false, listActiveSession, questionDirectoryTarget;
+    let listSelection = Promise.resolve(), pendingListSelection, listRevealActive = false, listUpdatePending = false, listActiveSession;
     const checkedReviewItems = new Map();
     const checkedKey = target => JSON.stringify([target.repo, target.owner, target.session, target.id, target.version]);
     const listProvider={getChildren:item=>item ? item.children || [] : fileRows,getParent:item=>item.parent};
@@ -497,23 +497,18 @@ function createInlineReview(vscode, context, execute = run) {
         const previousItems = new Map(fileRows.flatMap(row => row.children).map(row => [row.id, row]));
         const previousNotes = new Map(fileRows.flatMap(row => row.children).flatMap(row => row.children).map(row => [row.id, row]));
         const files = new Map();
-        const questionMode = workbench.mode === 'question';
         for (const record of orderedRecords()) {
             const {c, data} = record, file = data.edit.file;
-            const questions = latestReviewState ? questionRows(latestReviewState, {}, questionLocations)
-                .filter(row => row.entries.some(entry => entry.id === c.id)).map(row => row.question) : data.edit.questions || [];
-            const groups = questionMode ? (questions.length ? questions.map(q => ({key:JSON.stringify([q.id,q.file,q.quote]), label:q.id + ' · ' + q.file + ' · ' + q.quote.replace(/\s+/g,' ').slice(0,80), tooltip:q.quote})) : [{key:'__unbound__',label:'未绑定问题的修改'}]) : [{key:file,label:file}];
-            for (const entry of groups) {
+            const entry = {key:file,label:file};
             if (!files.has(entry.key)) {
-                const groupId = JSON.stringify([c.repo, c.owner, batch, questionMode ? 'question' : 'file', entry.key]);
+                const groupId = JSON.stringify([c.repo, c.owner, batch, 'file', entry.key]);
                 const group = previousFiles.get(groupId) || new vscode.TreeItem(entry.label, vscode.TreeItemCollapsibleState.Expanded);
                 group.id = groupId;
                 group.label = entry.label; group.tooltip = entry.tooltip;
-                if (questionMode) group.command = {command:'localLatex.reviewQuestionDirectory', title:'打开问题', arguments:[{repo:c.repo,owner:c.owner,session:batch,questionKey:entry.key}]};
                 group.children = []; files.set(entry.key, group);
             }
             const notes = unresolvedFeedback(data.edit).map(row => row.note);
-            const itemId = JSON.stringify(questionMode ? [c.repo,c.owner,batch,'question',entry.key,c.id] : [c.repo, c.owner, batch, c.id]), label = `${c.id} · ${locationTitle(data.edit) || file}`;
+            const itemId = JSON.stringify([c.repo, c.owner, batch, c.id]), label = `${c.id} · ${locationTitle(data.edit) || file}`;
             const collapse = notes.length ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None;
             const old = previousItems.get(itemId);
             const item = old?.parent === files.get(entry.key) && old.reviewTarget?.version === c.version ? old : new vscode.TreeItem(label, collapse);
@@ -522,7 +517,7 @@ function createInlineReview(vscode, context, execute = run) {
             const state = data.edit.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : data.response_readiness ? (data.response_readiness.ready ? '可审核' : data.response_readiness.reason) : notes.length || data.edit.status === 'rework' ? '返修' : '待审';
             item.description = (workbench.isPostponed(c) ? '已暂缓 · ' : '') + (record.displayConflict ? '原文位置待核对' : state) + (notes.length ? ` · ${notes.length} 条批注` : '');
             item.tooltip = `${c.id} · ${file} · 候选 v${data.edit.generation ?? data.edit.versions.length}` + (notes.some(note=>!note.held) ? '\n接收本项时仅暂留的批注保留，其余当前及上一轮批注将精简。' : '');
-            item.command = questionMode ? {command:'localLatex.reviewQuestionDirectory',title:'定位问题卡片',arguments:[{...c,session:batch,questionKey:entry.key}]} : {command: 'localLatex.reviewWorkbench', title: '打开论文审核页', arguments: [c]};
+            item.command = {command: 'localLatex.reviewListOpenItem', title: '打开论文审核页', arguments: [{...c,session:batch}]};
             item.parent = files.get(entry.key);
             item.children = notes.map((note, index) => {
                 const childId = JSON.stringify([itemId, 'note', note.id, note.version]), label = note.text.replace(/\s+/g, ' ');
@@ -537,20 +532,9 @@ function createInlineReview(vscode, context, execute = run) {
                 return child;
             });
             files.get(entry.key).children.push(item);
-            }
         }
         fileRows = [...files.values()];
-        for (const stage of latestReviewState?.question_stages || []) {
-            if (!latestReviewScope) continue;
-            const row = questionRows(latestReviewState).find(item => ['id','file','quote'].every(key => item.question[key] === stage.question[key]));
-            const item = new vscode.TreeItem(stage.question.id + ' · 查看问题', vscode.TreeItemCollapsibleState.None);
-            item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
-            item.tooltip = stage.question.quote;
-            item.command = {command:'localLatex.openReviewQuestion', title:item.label,
-                arguments:[{...latestReviewScope, session:batch, question:stage.question}]};
-            item.children = []; fileRows.push(item);
-        }
-        listBaseMessage = records.size ? `${records.size} 项待审 · ${questionMode ? '按问题查看关联修改' : '点击编号在同一审核页切换'}` : fileRows.length ? '可继续处理已就绪的问题。' : '暂无待审候选；请先让 AI 按插件规则生成。';
+        listBaseMessage = records.size ? `${records.size} 项待审 · 点击编号在同一审核页切换` : '暂无待审候选。';
         reviewList.setRows(fileRows);
         listCount();
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
@@ -562,12 +546,10 @@ function createInlineReview(vscode, context, execute = run) {
             const selected = pendingListSelection; pendingListSelection = undefined;
             if (!selected || selected.session !== batch) return;
             const target = selected.c;
-            const groups = workbench.mode === 'question' ? fileRows.filter(group => group.command?.arguments[0].questionKey === workbench.questionPosition) : fileRows;
-            const focused = questionDirectoryTarget?.session === batch && questionDirectoryTarget.questionKey === workbench.questionPosition ? questionDirectoryTarget : undefined;
-            const item = groups.flatMap(group => group.children).find(row => {
+            const item = fileRows.flatMap(group => group.children).find(row => {
                 const c = row.command.arguments[0];
-                return c.repo === target.repo && c.owner === target.owner && c.id === (focused ? focused.id : target.id);
-            }) || (workbench.mode === 'question' ? groups[0] : undefined);
+                return c.repo === target.repo && c.owner === target.owner && c.id === target.id;
+            });
             if (item && !checkedReviewItems.size && reviewList.selection.length <= 1 && reviewList.selection[0] !== item) {
                 listRevealActive = true;
                 try {await reviewList.reveal(item, {select: true, focus: false});}
@@ -1372,7 +1354,6 @@ function createInlineReview(vscode, context, execute = run) {
         saveToolbar: value => vscode.workspace.getConfiguration('localLatex').update('reviewToolbar', value, vscode.ConfigurationTarget.Global),
         style, read: c => readCurrent(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption, activeChanged: selectReviewItem,
         modeChanged: () => {
-            if (workbench.mode !== 'question' || questionDirectoryTarget?.session !== batch || questionDirectoryTarget?.questionKey !== workbench.questionPosition) questionDirectoryTarget = undefined;
             updateList();
         },
         session: c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined,
@@ -1931,6 +1912,17 @@ function createInlineReview(vscode, context, execute = run) {
         }
     });
     command('localLatex.reviewWorkbench', openWorkbench, true);
+    command('localLatex.reviewListOpenItem', async target => {
+        if (target.session !== batch) throw new Error('审核批次已变化，请重新选择。');
+        await openWorkbench(target);
+        const active = workbench.active;
+        if (!active || active.repo !== target.repo || active.owner !== target.owner || active.id !== target.id || active.version !== target.version) return;
+        if (workbench.mode === 'question') {
+            const rows = questionRows(latestReviewState, {}, questionLocations).filter(row => row.entries.some(entry => entry.id === target.id && entry.version === target.version));
+            const row = rows.find(value => value.key === workbench.questionPosition) || rows[0];
+            workbench.focusQuestion({...target, questionKey:row?.key || '__unbound__'});
+        }
+    }, true);
     command('localLatex.prepareResponseFromAssistant', async (repo, prepareOnly = false) => {
         workbench.assertReloadSafe();
         const folder = vscode.workspace.workspaceFolders.find(item => sameFile(item.uri.fsPath, repo));
@@ -1962,19 +1954,19 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.reviewListCollapseAll', () => reviewList.collapseAll());
     command('localLatex.reviewQuestionDirectory', async target => {
         if (!workbench.active || !sameFile(workbench.active.repo,target.repo) || workbench.active.owner!==target.owner) {
-            const group = fileRows.find(row => {
-                const value = row.command?.arguments[0];
-                return value && value.repo === target.repo && value.owner === target.owner &&
-                    value.session === target.session && value.questionKey === target.questionKey;
+            const rows = questionRows(latestReviewState || {}, {}, questionLocations);
+            const entries = target.questionKey === '__unbound__' ? orderedRecords().filter(record => !rows.some(row => row.entries.some(entry => entry.id === record.c.id))).map(record => record.c) :
+                rows.find(row => row.key === target.questionKey)?.entries || [];
+            const chosen = entries.find(entry => !target.id || entry.id === target.id && entry.version === target.version);
+            const item = fileRows.flatMap(row => row.children).find(row => {
+                const value = row.reviewTarget;
+                return chosen && value.repo === target.repo && value.owner === target.owner && value.session === target.session && value.id === chosen.id && value.version === chosen.version;
             });
-            const item = group?.children.find(row => !target.id ||
-                row.command.arguments[0].id === target.id && row.command.arguments[0].version === target.version);
             if (!item) throw new Error('问题或审核项已变化，请重新选择。');
             await openWorkbench(item.command.arguments[0]);
             if (!workbench.active || !sameFile(workbench.active.repo,target.repo) || workbench.active.owner!==target.owner) return;
         }
         workbench.focusQuestion(target);
-        questionDirectoryTarget = target;
     }, true);
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkReviewBeforeReload', () => workbench.assertReloadSafe()));
     command('localLatex.inlineReviewAt', c => open(c));

@@ -390,7 +390,7 @@ test('question view deduplicates one review item selected under two questions', 
     const f=hostFixture({questionStore:true,initialMode:'question',autoPDF:false});
     f.edit.questions=[{id:'Q1',file:'review.txt',quote:'First question'}, {id:'Q2',file:'review.txt',quote:'Second question'}];
     await f.ui.ready; const rows=f.rows().flatMap(group=>group.children||[]).filter(row=>row.reviewTarget);
-    assert.equal(rows.length,2); f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1])); f.batchHook=async()=>{throw Error('decision boundary');};
+    assert.equal(rows.length,1); f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1])); f.batchHook=async()=>{throw Error('decision boundary');};
     await f.handlers.get('localLatex.reviewListReject')();
     assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('review-batch')).input.items,[{id:'1',version:'v1'}]);
 });
@@ -459,7 +459,7 @@ test('workbench follows selected project without mixing matching item ids', asyn
     f.vscode.window.activeTextEditor=editorB;await f.handlers.get('localLatex.openReviewList')();
     assert.equal(f.ui.workbench.active.repo,other);assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
     const target=f.rows()[0].children[0].command.arguments[0];assert.equal(target.repo,other);
-    await f.handlers.get('localLatex.reviewQuestionDirectory')(target);assert.equal(f.ui.workbench.active.repo,other);
+    await f.handlers.get('localLatex.reviewListOpenItem')(target);assert.equal(f.ui.workbench.active.repo,other);
     assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
     f.vscode.window.activeTextEditor=f.editor;await f.ui.open();assert.equal(f.ui.workbench.active.repo,f.root);
     f.vscode.window.activeTextEditor=editorB;await f.ui.open({repo:f.root,owner:'reply.tex',id:'1',version:'v1'});assert.equal(f.ui.workbench.active.repo,f.root);
@@ -550,15 +550,15 @@ test('workbench reopens the empty review and preserves exact registered question
     assert.equal(f.packets.findLast(m=>m.type==='emptyContent').questions[0].question.id,'Q2');
 });
 
-test('directory shows unmatched question without offering invalid exception', async () => {
+test('empty directory hides unmatched questions', async () => {
     const f=hostFixture({questionStore:true});await f.ui.ready;
     const q={id:'Q1',file:'paper.tex',quote:'First sentence.'};f.edit.status='accepted';f.edit.questions=[q];
     let reason='关联问题待核对';f.cardsTransform=p=>({...p,question_stages:[{question:q,phase:'正文待处理',readiness:{ready:false,reason,blockers:[]}}]});
     await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    assert(f.rows().some(row=>row.command?.command==='localLatex.openReviewQuestion' && String(row.label).includes('查看问题')));
+    assert.equal(f.rows().length,0);
     assert(!f.rows().some(row=>row.command?.arguments?.[0]?.action==='exception'));
     reason='正文修改被拒绝';await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    assert(f.rows().some(row=>row.command?.command==='localLatex.openReviewQuestion' && String(row.label).includes('查看问题')));
+    assert.equal(f.rows().length,0);
 });
 
 test('question row opens the exact question in the normal review', async () => {
@@ -566,7 +566,7 @@ test('question row opens the exact question in the normal review', async () => {
     const q={id:'Q1',file:'paper.tex',quote:'First'};f.edit.questions=[q];
     f.cardsTransform=p=>({...p,question_stages:[{question:q,phase:'正文审核中',readiness:{ready:true,blockers:[]}}]});
     const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);
-    const target=f.rows().find(row=>row.command?.command==='localLatex.openReviewQuestion').command.arguments[0];
+    const target={...f.rows()[0].children[0].command.arguments[0],question:q};
     await f.handlers.get('localLatex.openReviewQuestion')(target);
     await f.receive({type:'ready',instance:'candidate'});
     const packet=f.packets.findLast(m=>m.type==='content');assert.equal(packet.c.id,'1');assert.equal(packet.mode,'question');assert.equal(packet.questionPosition,JSON.stringify([q.id,q.file,q.quote]));
@@ -758,7 +758,7 @@ test('question directory opens a cold workbench before focusing its exact item',
     const f=hostFixture({questionStore:true,initialMode:'question'});
     f.edit.questions=[{id:'R1',file:'one.txt',quote:'first'}];
     await f.ui.ready; await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    const target=f.rows()[0].children[0].command.arguments[0];
+    const target={...f.rows()[0].children[0].command.arguments[0],questionKey:JSON.stringify(['R1','one.txt','first'])};
     await f.handlers.get('localLatex.reviewQuestionDirectory')(target);
     assert(!f.notices.some(message=>message.includes('审核模式或批次已变化')), f.notices.join('\n'));
     assert.equal(f.panels,1);
@@ -773,18 +773,18 @@ test('question groups and remaining notes reopen the right question without acce
     await f.ui.ready; await f.ui.refresh({repo:f.root,owner:'reply.tex'});
     const group=f.rows()[0], item=group.children[0], note=item.children[0];
     assert.deepEqual(note.command.arguments,item.command.arguments);
-    const run=f.handlers.get('localLatex.reviewQuestionDirectory');
-    await run({...item.command.arguments[0],version:'stale'});
-    await run({...item.command.arguments[0],session:'old'});
-    await run({...item.command.arguments[0],repo:f.root+'-other'});
-    await run({...item.command.arguments[0],owner:'other.tex'});
-    await run({...item.command.arguments[0],questionKey:'missing'});
+    const run=f.handlers.get('localLatex.reviewQuestionDirectory'),target={...item.command.arguments[0],questionKey:JSON.stringify([q.id,q.file,q.quote])};
+    await run({...target,version:'stale'});
+    await run({...target,session:'old'});
+    await run({...target,repo:f.root+'-other'});
+    await run({...target,owner:'other.tex'});
+    await run({...target,questionKey:'missing'});
     assert.equal(f.panels,0); assert.equal(f.notices.length,5);
-    await run(group.command.arguments[0]); assert.equal(f.panels,1);
+    await run({...target,id:undefined,version:undefined}); assert.equal(f.panels,1);
     await f.receive({type:'ready',instance:'group'});
-    assert.deepEqual(f.packets.findLast(p=>p.type==='focusQuestion'),{type:'focusQuestion',session:'batch',questionKey:group.command.arguments[0].questionKey,target:undefined,version:undefined});
+    assert.deepEqual(f.packets.findLast(p=>p.type==='focusQuestion'),{type:'focusQuestion',session:'batch',questionKey:target.questionKey,target:undefined,version:undefined});
     f.closePanel();
-    await run(note.command.arguments[0]); assert.equal(f.panels,2);
+    await run(target); assert.equal(f.panels,2);
     await f.receive({type:'ready',instance:'reopened'});
     assert.equal(f.packets.findLast(p=>p.type==='focusQuestion').target,'1');
     assert.equal(f.edit.requests[0].text,'剩余批注');
@@ -795,7 +795,7 @@ test('newer explicit navigation supersedes a cold directory focus before the pag
     f.edit.questions=[{id:'R1',file:'q.txt',quote:'first'}];
     f.allCards['2']={...structuredClone(f.data),edit:{...structuredClone(f.edit),questions:[{id:'R2',file:'q.txt',quote:'second'}]}};
     await f.ui.ready; await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    const one=f.rows()[0].children[0].command.arguments[0], two=f.rows()[1].children[0].command.arguments[0];
+    const items=f.rows()[0].children, one={...items[0].command.arguments[0],questionKey:JSON.stringify(['R1','q.txt','first'])}, two=items[1].command.arguments[0];
     await f.handlers.get('localLatex.reviewQuestionDirectory')(one);
     await f.ui.open(two);
     await f.receive({type:'ready',instance:'latest'});
@@ -808,7 +808,7 @@ test('latest directory click wins while the page is opening', async () => {
     f.edit.questions=[{id:'R1',file:'q.txt',quote:'first'}];
     f.allCards['2']={...structuredClone(f.data),edit:{...structuredClone(f.edit),questions:[{id:'R2',file:'q.txt',quote:'second'}]}};
     await f.ui.ready; await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    const one=f.rows()[0].children[0].command.arguments[0], two=f.rows()[1].children[0].command.arguments[0];
+    const items=f.rows()[0].children, one={...items[0].command.arguments[0],questionKey:JSON.stringify(['R1','q.txt','first'])}, two={...items[1].command.arguments[0],questionKey:JSON.stringify(['R2','q.txt','second'])};
     const run=f.handlers.get('localLatex.reviewQuestionDirectory');
     await run(one); await run(two);
     await f.receive({type:'ready',instance:'latest-directory'});
@@ -816,7 +816,7 @@ test('latest directory click wins while the page is opening', async () => {
     assert.equal(f.packets.findLast(p=>p.type==='focusQuestion').questionKey,two.questionKey);
 });
 
-test('question directory groups exact identities, shared items and rejects stale navigation', async () => {
+test('bottom directory stays grouped by file in both modes and navigates exact shared items', async () => {
     const f = hostFixture({questionStore:true});
     const q1={id:'R1',file:'one.txt',quote:'first'}, q2={id:'R1',file:'two.txt',quote:'second'};
     f.edit.questions=[q1,q2];
@@ -827,14 +827,12 @@ test('question directory groups exact identities, shared items and rejects stale
     const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'directory'});
     const qkey=JSON.stringify([q1.id,q1.file,q1.quote]);
     await f.receive({type:'reviewMode',instance:'directory',repo:c.repo,owner:c.owner,id:c.id,version:c.version,mode:'question',questionKey:qkey,viewStyle:'full'});
-    const groups=f.rows();assert.equal(groups.length,3);
-    const first=groups.find(row=>row.command.arguments[0].questionKey===qkey),second=groups.find(row=>row.command.arguments[0].questionKey===JSON.stringify([q2.id,q2.file,q2.quote]));
-    assert.deepEqual(first.children.map(row=>row.command.arguments[0].id),['1','2']);
-    assert.deepEqual(second.children.map(row=>row.command.arguments[0].id),['1']);
-    assert.equal(groups.find(row=>row.command.arguments[0].questionKey==='__unbound__').children[0].command.arguments[0].id,'3');
-    await f.handlers.get('localLatex.reviewQuestionDirectory')(first.children[1].command.arguments[0]);
+    const groups=f.rows();assert.equal(groups.length,2);
+    assert.deepEqual(groups.flatMap(row=>row.children.map(item=>item.reviewTarget.id)).sort(),['1','2','3']);
+    const second=groups.flatMap(row=>row.children).find(item=>item.reviewTarget.id==='2');
+    await f.handlers.get('localLatex.reviewListOpenItem')(second.command.arguments[0]);
     assert.deepEqual(f.packets.findLast(p=>p.type==='focusQuestion'),{type:'focusQuestion',session:'batch',questionKey:qkey,target:'2',version:'v1'});
-    await f.handlers.get('localLatex.reviewQuestionDirectory')({...first.children[1].command.arguments[0],version:'old'});
+    await f.handlers.get('localLatex.reviewQuestionDirectory')({...second.command.arguments[0],questionKey:qkey,version:'old'});
     assert(f.notices.some(message=>message.includes('已变化')));
     await f.receive({type:'reviewMode',instance:'directory',repo:c.repo,owner:c.owner,id:c.id,version:c.version,mode:'paragraph',questionKey:qkey,viewStyle:'full'});
     assert(f.rows().every(row=>!row.command));
