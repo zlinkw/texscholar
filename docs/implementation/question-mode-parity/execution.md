@@ -2,6 +2,10 @@
 
 BI、BJ 与 BI-R1 集中复审通过。发行预核：功能基准 `09fbfba217fb09623b0fb684279ae8e3b57c91d7` 与远端一致，0.9.104 标签、Release 和输出目录不存在；最新正式发行及已安装版本为 0.9.103。按授权准备 0.9.104，实际结果以发行与安装记录为准。
 
+正式交付完成：唯一构建源码 `2c962fbff20af7c0f2fe96d01db4e7862c807f29`，`scripts/build.py` 正式运行一次 exit 0；两个包全部源码成员与该提交逐项比较一致，运行资源包含 Agent 交接、PDF 和 MCP，源码包包含新增两项测试，未收仓库根测试夹具。附注标签对象 `66690388b603621dd4c19a159af78041ef721c5c` 指向该源码并记录双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.104) 非草稿、非预发行，恰三附件 API 摘要与本地一致。VSIX SHA256 `c722119b211dae05a64a851a9ff38b4d7089a10ce8ca641ce3a53f582af95871`，源码包 `612ab7c1f84cc8282292f7c9a2261162e9d860f2b734048bd1f6193461ad7258`，SHA256SUMS `3337c113930610106e5a489b18febc2cadbd1589ded5b20ef36b813ecbbd6b33`。
+
+同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.104、source=vsix、pinned；安装出现 Node DEP0169 弃用警告。未做包后冒烟或重载、重启活动宿主和 MCP，加载状态未知。测试准备误建的三个仓库根目录仍未跟踪并原样保留；其他失败和实际验证范围见下文。发行日志位于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BI-delivery-*`。
+
 发行资格首次 `BI-delivery-checks` 的 MCP 进程 exit 0，但虚构项目缺少关联问题文件，read_context 返回错误，检查脚本 exit 1；补入另一虚构夹具的同名文件后以新目录 `BI-delivery-checks2` 重验，版本及运行资源闭包、真实隔离 MCP 初始化/工具列表/read_context、发行工具七项均 exit 0，原失败保留。初次尝试的 VS Code CLI 路径不存在，查明已安装路径后使用实际路径；未改用户配置。
 
 ### BJ 审核项批注交接与 Agent 文案
