@@ -684,7 +684,6 @@ function renderQuestionMode() {
         const option=document.createElement('option'); option.value=row.key;
         const duplicates = questionRows.filter(other => other.question.id === row.question.id && other.question.file === row.question.file);
         option.textContent=row.question.id + ' · ' + row.question.file + (duplicates.length > 1 ? ' · ' + row.question.quote : '');
-        option.title=row.question.quote;
         choice.appendChild(option);
     }
     const unbound=document.createElement('option'); unbound.value='__unbound__'; unbound.textContent='未绑定问题的修改'; choice.appendChild(unbound);

@@ -1,5 +1,12 @@
 # 问题审核能力对照执行记录
 
+### BE1 分栏动态选择器
+
+问题模式、问题阶段及暂存选择使用受当前面板约束的可滚动动态列表，保留完整条目、既有过滤和准确身份；长路径及文本换行，邻近菜单按面板宽度约束。其他插件自绘选择器为短固定枚举或短版本标识，宿主管理的 QuickPick 由 VS Code 控制。新运行资源列入打包清单。
+
+虚构项目私有 Stable 的 BE1-ui3、ui5 实测不同分栏及问题模式和阶段页展开、准确选择同文件同编号不同原文、键盘选择和 Escape，ui5 列表可滚动、位置处于面板内；各 host/observer exit 0、私有桌面关闭且默认桌面 HWND 前中后相同，截图逐张查看。ui1 因异步页面重建导致观察器 frame detached 失败；ui4 观察器把附加翻译按钮的文字误作正文一部分而断言失败，ui5 修正断言后通过；原日志及截图均保留。BE1-check1 的受影响 Node 测试 201 项通过、exit 0；真实日志和 UI 证据位于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BE1-*`。未调用真实 AI 或默认宿主，未测试性能、删除、构建或发行。
+
+
 BD 发行完成：0.9.99 唯一构建源码 `681d3e57c024ec31d2824dae596401f8732db4bc`，资格检查、真实隔离 MCP 初始化/工具列表/上下文读取、发行工具七项及唯一 build.py 构建均 exit 0。附注 tag 对象 `8fad69b39bb3d79d8dc391dc2c5353f661c2073a` 指向构建源码并记录两包 SHA256；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.99) 非草稿且非预发行，三个附件 API digest 与本地一致。VSIX `503356e88d855c4711d6e6e87b0c0c8787db2a4a9ba579c7cee28c9893bd0b86`，源码包 `7585f8f76e5c3076cda431c43cc687f68e7c502ae1bff3ae9d3b43f1bd245b69`，SHA256SUMS `6726e7889fcc1a90ca012cd4016be5a1273c96f10e7d74fa7bfbff71ffb5113b`。两包内新列表模块与 MCP 必要资源按实际源码逐项核对一致。
 
 同一 VSIX 无 force 安装 exit 0；CLI、manifest 和 extensions.json 确认 `local-research.latex-writing-tools` 0.9.99、source=vsix、pinned。安装输出的 Node DEP0169 警告保留。实际命令、日志、退出码和元数据在 D:/latex-writing-checks/review-pdf-insertion-20261201/BD-delivery-*；未做包后冒烟，未重载或重启，活动宿主及 MCP 加载状态未知。BD 首次默认管道误访问和其他真实失败继续保留于下文。
