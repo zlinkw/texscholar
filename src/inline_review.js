@@ -1526,7 +1526,7 @@ function createInlineReview(vscode, context, execute = run) {
         locate: async (c, option) => {
             const navigation = pdfNavigation(c, pdfSession(c));
             if (!navigation) throw new Error('当前项还没有审核 PDF，请先点击更新 PDF。');
-            await require('./pdf_navigation').locate(vscode, context, navigation, {...c, option});
+            await require('./pdf_navigation').locate(vscode, context, navigation, {...c, option}, await pdfAnchorCandidates(c));
         },
         source: async c => {
             const data = await readCurrent(c, false), doc = await vscode.workspace.openTextDocument(uri(c, data.edit.file));
@@ -1638,6 +1638,12 @@ function createInlineReview(vscode, context, execute = run) {
     function targetPDF(target) {
         const stem = path.basename(target.document, '.tex');
         return path.join(path.dirname(target.document), '.latex-build', 'review-diff', 'current', stem + (target.sourceOnly ? '-source.pdf' : '-review.pdf'));
+    }
+    async function pdfAnchorCandidates(c) {
+        const roles = await require('./document_roles').call(vscode, c.repo, 'scan', undefined, execute, context.globalStorageUri?.fsPath);
+        if (roles.status !== 'confirmed') return [];
+        const roots = [...new Set(roles.files.filter(row => row.root && row.roles.some(role => role === 'manuscript' || role === 'response')).map(row => row.root))];
+        return roots.flatMap(root => [false, true].map(sourceOnly => targetPDF({document:path.join(c.repo, root), sourceOnly})));
     }
     async function existingPDF(target) {
         const file = targetPDF(target), navigation = file.replace(/\.pdf$/i, '.json');
@@ -2207,7 +2213,7 @@ function createInlineReview(vscode, context, execute = run) {
         await current(c);
         const meta = pdfNavigation(c, pdfSession(c));
         if (!meta) throw new Error('尚无该文件的审核 PDF，请先用生成／更新按钮打开。');
-        await require('./pdf_navigation').locate(vscode, context, meta, c);
+        await require('./pdf_navigation').locate(vscode, context, meta, c, await pdfAnchorCandidates(c));
     });
     command('localLatex.inlineReopenPreview', reopenPreview, true);
     command('localLatex.openFloatingPDF', async arg => {

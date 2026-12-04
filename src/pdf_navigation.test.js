@@ -130,6 +130,49 @@ test('opening a PDF group stops before activating another tab when its scope cha
     await assert.rejects(openPDFGroup(vscode,['/fixture/a.pdf','/fixture/b.pdf'],()=>{if(++checks===2) throw Error('project changed');}),/project changed/);
     assert.deepEqual(calls.map(call=>call[1].fsPath),['/fixture/a.pdf']);
 });
+test('locating a closed PDF reuses a live sibling group without opening siblings', async () => {
+    const {openPDFGroup} = require('./pdf_navigation');
+    const group = {viewColumn:6,tabs:[]}, calls=[];
+    const sibling='/fixture/reply-review.pdf', target='/fixture/main-review.pdf';
+    group.tabs.push({input:{uri:{scheme:'file',fsPath:sibling}},group});
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>{calls.push(args);if(args[0]==='vscode.openWith') group.tabs.push({input:{uri:args[1]},group});}}};
+    await openPDFGroup(vscode,[target],()=>{},[target,sibling]);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0][1].fsPath,target);
+    assert.equal(calls[0][3].viewColumn,6);
+});
+test('simultaneous group and target openings serialize their live tab lookup', async () => {
+    const {openPDFGroup} = require('./pdf_navigation');
+    const group={viewColumn:6,tabs:[]}, calls=[];
+    const target='/fixture/main-review.pdf', sibling='/fixture/reply-review.pdf';
+    group.tabs.push({input:{uri:{scheme:'file',fsPath:sibling}},group});
+    let release; const gate=new Promise(resolve=>{release=resolve;});
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>{calls.push(args);if(calls.length===1) await gate;if(!group.tabs.some(t=>t.input.uri.fsPath===args[1].fsPath))group.tabs.push({input:{uri:args[1]},group});}}};
+    const first=openPDFGroup(vscode,[target],()=>{},[sibling]);
+    const second=openPDFGroup(vscode,[target],()=>{},[sibling]);
+    await new Promise(resolve=>setImmediate(resolve)); assert.equal(calls.length,1);
+    release();await Promise.all([first,second]);
+    assert.equal(group.tabs.filter(t=>t.input.uri.fsPath===target).length,1);
+    assert(calls.every(call=>call[3].viewColumn===6));
+});
+test('simultaneous first group and locate create only one floating group', async () => {
+    const fs=require('node:fs/promises'),path=require('node:path');
+    const {openPDFGroup}=require('./pdf_navigation');
+    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-open-race-'));
+    const target=path.join(root,'main-review.pdf'),sibling=path.join(root,'reply-review.pdf');
+    await Promise.all([fs.writeFile(target,'fixture'),fs.writeFile(sibling,'fixture')]);
+    const group={viewColumn:6,tabs:[]}, tabs={all:[group],activeTabGroup:group},calls=[];
+    let release,started; const gate=new Promise(resolve=>{release=resolve;}), entered=new Promise(resolve=>{started=resolve;});
+    const vscode={workspace:{isTrusted:true},ViewColumn:{Beside:2},Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:tabs},commands:{getCommands:async()=>['workbench.action.moveEditorToNewWindow'],executeCommand:async(...args)=>{
+        calls.push(args);
+        if(args[0]==='vscode.openWith') {if(calls.length===1){started();await gate;}let tab=group.tabs.find(t=>t.input.uri.fsPath===args[1].fsPath);if(!tab){tab={input:{uri:args[1]},group};group.tabs.push(tab);}group.activeTab=tab;}
+    }}};
+    const all=openPDFGroup(vscode,[target,sibling]), one=openPDFGroup(vscode,[target],()=>{},[target,sibling]);
+    await entered;assert.equal(calls.length,1);release();await Promise.all([all,one]);
+    assert.equal(calls.filter(c=>c[0]==='workbench.action.moveEditorToNewWindow').length,1);
+    assert.equal(group.tabs.filter(t=>t.input.uri.fsPath===target).length,1);
+    assert.equal(group.tabs.length,2);
+});
 test('navigation refuses stale PDF bytes and ignores old viewer registrations', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
     const {locate} = require('./pdf_navigation');

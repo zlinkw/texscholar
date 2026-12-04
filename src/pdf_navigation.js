@@ -7,6 +7,7 @@ const {environment, samePath} = require('./tools');
 const reviewPath = file => /[\\/]\.latex-build[\\/]review-diff[\\/]current[\\/][^\\/]+-review\.pdf$/i.test(file);
 const sourceRouters = new WeakMap();
 const sourceNavigationIdle = new WeakMap();
+const pdfGroupWrites = new WeakMap();
 const inside = (root, file) => {const rel = path.relative(root, file); return rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);};
 const registryPath = root => path.join(root, '.latex-build', 'texscholar-source-window.json');
 async function readJSON(file) {
@@ -53,10 +54,16 @@ async function openFloating(vscode, uri, detachExisting = false) {
     if (!active || !samePath(active.fsPath, uri.fsPath)) throw new Error('目标 PDF 尚未激活，未移动其他编辑器。');
     await vscode.commands.executeCommand(move);
 }
-async function openPDFGroup(vscode, files, check = () => {}) {
+function openPDFGroup(vscode, files, check = () => {}, anchors = files) {
+    const previous = pdfGroupWrites.get(vscode) || Promise.resolve();
+    const task = previous.then(() => openPDFGroupNow(vscode, files, check, anchors), () => openPDFGroupNow(vscode, files, check, anchors));
+    pdfGroupWrites.set(vscode, task);
+    return task.finally(() => {if (pdfGroupWrites.get(vscode) === task) pdfGroupWrites.delete(vscode);});
+}
+async function openPDFGroupNow(vscode, files, check, anchors) {
     const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs);
     const find = file => tabs().find(tab => tab.input?.uri && samePath(tab.input.uri.fsPath, file));
-    let anchor = files.map(find).find(Boolean);
+    let anchor = files.map(find).find(Boolean) || anchors.map(find).find(Boolean);
     for (const file of files) {
         check();
         const uri = vscode.Uri.file(file), existing = find(file);
@@ -94,7 +101,7 @@ function parseSync(text) {
         throw new Error('审核 PDF 的 SyncTeX 坐标无效。');
     return {...value, indicator: true};
 }
-async function locate(vscode, context, metaFile, c) {
+async function locate(vscode, context, metaFile, c, anchors = []) {
     const meta = JSON.parse(await fs.readFile(metaFile, 'utf8'));
     if (!reviewPath(meta.pdf) || meta.versions[c.id] !== c.version || !meta.targets[c.id] || (c.option && (meta.options?.[c.id] || 'A') !== c.option && !meta.option_targets?.[c.id]?.[c.option]))
         throw new Error('审核 PDF 未包含当前候选版本，请先生成／更新。');
@@ -105,7 +112,7 @@ async function locate(vscode, context, metaFile, c) {
     }
     if (crypto.createHash('sha256').update(await fs.readFile(meta.pdf)).digest('hex') !== meta.pdf_digest)
         throw new Error('审核 PDF 与定位元数据版本不一致，请重新生成／更新；未猜测位置。');
-    await openPDFGroup(vscode, [meta.pdf]);
+    await openPDFGroup(vscode, [meta.pdf], () => {}, anchors);
     const synctex = vscode.workspace.getConfiguration('latex-workshop').get('synctex.path', 'synctex');
     const stdout = await new Promise((resolve, reject) => cp.execFile(synctex,
         ['view', '-i', `${item.line}:0:${item.file}`, '-o', meta.compiled_pdf],
