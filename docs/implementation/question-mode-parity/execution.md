@@ -2,7 +2,11 @@
 
 ### BH 投稿修订标记粒度
 
-BH 通过总控最终复审。发行预核：远端 master 为功能提交 `1b78c8ecff7dbef4e03adbb86bc220611f4205f6`，0.9.103 本地及远端标签、Release 和输出目录不存在，最新发行及已安装版本为 0.9.102。发行和安装结果待实际完成后登记。
+BH 通过总控最终复审。发行预核：远端 master 为功能提交 `1b78c8ecff7dbef4e03adbb86bc220611f4205f6`，0.9.103 本地及远端标签、Release 和输出目录不存在，最新发行及已安装版本为 0.9.102。
+
+正式交付完成：唯一构建源码 `b0909ec2d9a8cce332017fb73ab7b11b7a3dc63e`；版本与运行资源闭包、真实隔离 MCP 初始化/工具列表/read_context、发行工具七项及唯一 build.py 构建均 exit 0。两份写作规则与相关运行模块在 VSIX 和源码包中与源码一致。附注 tag 对象 `7b27f35eaedaf901cea91521b14341ae21d6265b` 指向该源码并记录双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.103) 非草稿、非预发行，三附件 API 摘要与本地一致。VSIX SHA256 `835961a874a4dfcffeb43d3c65b79b9e2c39c6491fa1ae3d6874ef3611d0448e`，源码包 `376b6bd605645f9c2b523aad8c8a8375c127fb34e7fcd5b2e57d860571e1099e`，SHA256SUMS `1cfdabac1c96939ac0edf1b97415d43bf7f1e3ecb2179d6047c224c3930854f9`。
+
+同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.103、source=vsix、pinned；安装出现 Node DEP0169 弃用警告。日志及元数据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BH-delivery-*`。未做包后冒烟，未重载或重启活动宿主及 MCP，加载状态未知。
 
 核心 `get_instructions` 加载的候选规则及 writing 模块均明确既有宏、整段单标记、逐句换行、局部变化和模板宏边界；界面交接沿原有 get_instructions 协议读取，所有 propose、rework、批量 submit 共用该核心规则。区分作者启用的投稿修订标记与插件审核显示，未新增宏、解析器、自动合并或旧候选迁移。
 

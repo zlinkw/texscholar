@@ -1,6 +1,6 @@
 # TeXScholar 实施索引
 
-BH 投稿修订标记粒度通过最终复审，正在按授权发行 0.9.103；结果以[执行记录](question-mode-parity/execution.md)为准。
+BH 投稿修订标记粒度通过最终复审，[0.9.103](https://github.com/zlinkw/texscholar/releases/tag/v0.9.103) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BG 底部批注层级通过最终复审，[0.9.102](https://github.com/zlinkw/texscholar/releases/tag/v0.9.102) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
