@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BG 底部批注层级通过最终复审，正在按授权发行 0.9.102；结果以[执行记录](question-mode-parity/execution.md)为准。
+
 BF 底部待审目录已通过最终复审，[0.9.101](https://github.com/zlinkw/texscholar/releases/tag/v0.9.101) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BE1–BE3 与 BE-R1 已通过最终复审，[0.9.100](https://github.com/zlinkw/texscholar/releases/tag/v0.9.100) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主与 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
