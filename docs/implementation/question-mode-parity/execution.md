@@ -2,7 +2,11 @@
 
 ### BG 底部批注层级
 
-BG 通过总控最终复审。发行预核：远端 master 为功能提交 `1df897435a7938a3a205e0f6164dc5c7ea756ffe`，0.9.102 本地及远端标签、Release 和输出目录不存在，最新发行及已安装版本为 0.9.101。发行和安装结果待实际完成后登记。
+BG 通过总控最终复审。发行预核：远端 master 为功能提交 `1df897435a7938a3a205e0f6164dc5c7ea756ffe`，0.9.102 本地及远端标签、Release 和输出目录不存在，最新发行及已安装版本为 0.9.101。
+
+正式交付完成：唯一构建源码 `4303128b2b94a8d5c46c76351ab90deccec80346`；版本与运行资源闭包、真实隔离 MCP 初始化/工具列表/read_context、发行工具七项及唯一 build.py 构建均 exit 0。受影响运行模块与源码在 VSIX 和源码包中一致，相关测试包含于源码包。附注 tag 对象 `9b02fd8e7ded7ba0501b130ea067f206eea72be5` 指向该源码并记录双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.102) 非草稿、非预发行，三附件 API 摘要与本地一致。VSIX SHA256 `0a36a32b81ff3513bf37b665398bc4343f65d0e5e0f4d62d8272ef1e6a42bfb9`，源码包 `b346f4263eb415bf04397ba13392dec2d91089e1fcd94061ced09e0ce343ac5d`，SHA256SUMS `ccc715230c1086b4aadfeec503357c15d16952a6fd971faaf6caf0098a5148f1`。
+
+同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.102、source=vsix、pinned；安装出现 Node DEP0169 弃用警告。日志及元数据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BG-delivery-*`。未做包后冒烟，未重载或重启活动宿主及 MCP，加载状态未知。
 
 仅调整列表视图：批注文字相对审核项明显右移，使用 VS Code 主题色细树枝，末条在自身中线收住；无批注的候选不增加树枝。原有树行、复选框与导航事件保留。`node --test src/review_list_view.test.js` 三项通过、exit 0，覆盖已有 Ctrl/Shift、复选框混用和版本身份。
 
