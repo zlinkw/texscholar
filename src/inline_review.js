@@ -1559,7 +1559,8 @@ function createInlineReview(vscode, context, execute = run) {
             }
         },
         changeProvider: () => vscode.commands.executeCommand('localLatex.inlineTranslationSource', workbench.active),
-        reopen: c => reopenPreview(c),
+        reopen: c => openAllPDFs(c),
+        updateAll: c => updateAllPDFs(c),
         editNote: (c, note, text, previous, purpose, previousPurpose) => saveNote(c, {...note, purpose, request_id: note.id, previous_text: previous, previous_purpose:previousPurpose}, text),
         copy: () => vscode.commands.executeCommand('localLatex.copyReviewContract'),
         handoff: addRequests,
@@ -1615,6 +1616,127 @@ function createInlineReview(vscode, context, execute = run) {
         const roots = [];
         for (const file of files) if (/^\s*\\documentclass\b/m.test(await fs.readFile(file.fsPath, 'utf8'))) roots.push({label: path.relative(c.repo, file.fsPath), file: file.fsPath});
         return (roots.length === 1 ? roots[0] : await vscode.window.showQuickPick(roots, {placeHolder: '选择实际所属的可编译主文档'}))?.file;
+    }
+    const allPDFOpen = new Map(), allPDFUpdate = new Map();
+    async function allPDFTargets(c) {
+        trusted(c);
+        const roles = await require('./document_roles').call(vscode, c.repo, 'scan', undefined, execute, context.globalStorageUri?.fsPath);
+        if (roles.status !== 'confirmed') throw new Error('请先确认论文文件角色及编译入口。');
+        const relevant = roles.files.filter(row => row.roles.some(role => role === 'manuscript' || role === 'response'));
+        if (!relevant.length) throw new Error('已确认角色中没有正文或回复信。');
+        if (relevant.some(row => !row.root)) throw new Error('正文或回复信尚未指定编译入口，请先确认文件角色。');
+        for (const row of roles.files) cleanBuffers(c, row.file);
+        const roots = [...new Set(relevant.map(row => row.root))];
+        const rootFor = file => roles.files.find(row => row.file === file)?.root;
+        const targets = [];
+        for (const root of roots) {
+            const document = path.join(c.repo, root);
+            const matching = orderedRecords().filter(row => row.c.repo === c.repo && row.c.owner === c.owner && rootFor(row.data.edit.file) === root);
+            const selected = matching.find(row => row.c.id === c.id) || matching[0];
+            for (const sourceOnly of [false, true]) targets.push({document, sourceOnly, item: selected?.c});
+        }
+        return {targets, rootFor};
+    }
+    function targetPDF(target) {
+        const stem = path.basename(target.document, '.tex');
+        return path.join(path.dirname(target.document), '.latex-build', 'review-diff', 'current', stem + (target.sourceOnly ? '-source.pdf' : '-review.pdf'));
+    }
+    async function existingPDF(target) {
+        const file = targetPDF(target), navigation = file.replace(/\.pdf$/i, '.json');
+        try {
+            const meta = JSON.parse(await fs.readFile(navigation, 'utf8'));
+            if (!sameFile(meta.pdf, file) || !sameFile(meta.document, target.document)) return;
+            const raw = await fs.readFile(file);
+            if (crypto.createHash('sha256').update(raw).digest('hex') !== meta.pdf_digest) return;
+            return {pdf:file, navigation, versions:meta.versions || {}};
+        } catch (error) {if (error.code === 'ENOENT') return; throw error;}
+    }
+    async function rememberPDFResult(c, session, result) {
+        if (!result.navigation || !session) return;
+        const saved = {...context.workspaceState?.get('reviewPDFMeta', {})};
+        for (const id of result.shown_ids || Object.keys(result.versions || {})) {
+            const record = records.get(id);
+            const version = result.versions?.[id] || result.inputs?.items?.[id]?.version;
+            if (!record || !sameFile(record.c.repo, c.repo) || record.c.owner !== c.owner ||
+                record.c.version !== version || !OPEN.has(record.data.edit.status)) continue;
+            const key = pdfKey(c, session, id);
+            pdfMetadata.set(key, result.navigation); saved[key] = result.navigation;
+        }
+        if (context.workspaceState) await context.workspaceState.update('reviewPDFMeta', saved);
+    }
+    async function buildPDFTargets(c, targets) {
+        if (!targets.length) return [];
+        const session = pdfSession(c), cfg = config();
+        const reviewIntent = pdfIntents.get(c.repo), sourceIntent = pdfIntents.get('source|' + c.repo);
+        return schedulePDF('all|' + c.repo, async isCurrent => {
+            const valid = () => isCurrent() && pdfSession(c) === session && pdfIntents.get(c.repo) === reviewIntent && pdfIntents.get('source|' + c.repo) === sourceIntent;
+            if (!valid()) throw new Error('审核批次或决定已变化，请重新更新 PDF。');
+            const choices = Object.fromEntries(orderedRecords().filter(row => row.c.repo === c.repo && row.c.owner === c.owner)
+                .map(row => [row.c.id, {version:row.c.version, option:selectedOption(row.c)}]));
+            const jobs = targets.map(target => ({document:target.document, id:target.item?.id || '', version:target.item?.version || '', source_only:target.sourceOnly}));
+            pdfStatus(c, '正在更新 ' + jobs.length + ' 个 PDF 目标；可以继续审核');
+            const output = await execute(cfg.get('pythonPath', 'python'), ['-X','utf8',path.join(__dirname,'review_pdf.py'),
+                '--batch','--repo',c.repo,'--state',c.owner,'--git',cfg.get('gitPath','git'),
+                '--latexdiff',cfg.get('latexdiffPath'),'--latexmk',cfg.get('latexmkPath'),'--style',JSON.stringify(style())], c.repo, {jobs,choices});
+            const results = JSON.parse(output);
+            if (!valid()) throw new Error('PDF 构建期间审核批次或决定已变化，请重新核对。');
+            for (const row of results) if (row.result && !row.source_only) await rememberPDFResult(c, session, row.result);
+            return results;
+        });
+    }
+    async function performAllPDFs(c, update) {
+        const session = pdfSession(c), reviewIntent = pdfIntents.get(c.repo), sourceIntent = pdfIntents.get('source|' + c.repo);
+        const ensureCurrent = () => {
+            const active = workbench.active;
+            if (!active || !sameFile(active.repo, c.repo) || active.owner !== c.owner || pdfSession(c) !== session ||
+                pdfIntents.get(c.repo) !== reviewIntent || pdfIntents.get('source|' + c.repo) !== sourceIntent)
+                throw new Error('当前项目、审核批次或决定已变化，请重新打开或更新 PDF。');
+        };
+        const {targets,rootFor} = await allPDFTargets(c);
+        ensureCurrent();
+        const existing = await Promise.all(targets.map(existingPDF));
+        const needed = update ? targets : targets.filter((_,i) => !existing[i]);
+        const results = await buildPDFTargets(c, needed);
+        ensureCurrent();
+        const failures = results.filter(row => row.error);
+        const available = await Promise.all(targets.map(existingPDF));
+        ensureCurrent();
+        for (let i=0;i<targets.length;i++) if (available[i] && !targets[i].sourceOnly) {
+            ensureCurrent();
+            await rememberPDFResult(c, session, available[i]);
+        }
+        if (!update) {
+            ensureCurrent();
+            const current = records.get(workbench.active?.id);
+            const root = current && rootFor(current.data.edit.file);
+            const currentRoot = root && path.join(c.repo, root);
+            const ordered = targets.map((target,i) => ({target,pdf:available[i]?.pdf})).filter(row => row.pdf);
+            ordered.sort((a,b) => Number(!!currentRoot && !a.target.sourceOnly && sameFile(a.target.document,currentRoot)) - Number(!!currentRoot && !b.target.sourceOnly && sameFile(b.target.document,currentRoot)));
+            await require('./pdf_navigation').openPDFGroup(vscode, ordered.map(row => row.pdf), ensureCurrent);
+            ensureCurrent();
+            const active = records.get(workbench.active?.id);
+            const activeRoot = active && rootFor(active.data.edit.file);
+            const focused = activeRoot && ordered.find(row => !row.target.sourceOnly && sameFile(row.target.document,path.join(c.repo,activeRoot)));
+            if (focused && (!currentRoot || !sameFile(focused.target.document,currentRoot)))
+                await require('./pdf_navigation').openPDFGroup(vscode, [focused.pdf], ensureCurrent);
+        }
+        const message = targets.map((target,i) => {
+            const failure = failures.find(row => sameFile(row.document,target.document) && row.source_only === target.sourceOnly);
+            return path.relative(c.repo,target.document) + (target.sourceOnly ? ' 原版：' : ' 审核版：') + (failure ? '失败 ' + failure.error : available[i] ? (update ? '已更新' : '已打开') : '未生成');
+        }).join('；');
+        pdfStatus(c, message);
+        if (failures.length) throw new Error(message);
+        return message;
+    }
+    function openAllPDFs(c) {
+        const key = JSON.stringify([c.repo,c.owner]);
+        if (!allPDFOpen.has(key)) allPDFOpen.set(key, (allPDFUpdate.get(key) || Promise.resolve()).then(() => performAllPDFs(c, false)).finally(() => allPDFOpen.delete(key)));
+        return allPDFOpen.get(key);
+    }
+    function updateAllPDFs(c) {
+        const key = JSON.stringify([c.repo,c.owner]);
+        if (!allPDFUpdate.has(key)) allPDFUpdate.set(key, (allPDFOpen.get(key) || Promise.resolve()).then(() => performAllPDFs(c, true)).finally(() => allPDFUpdate.delete(key)));
+        return allPDFUpdate.get(key);
     }
     async function requestWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
         const session = pdfSession(c);

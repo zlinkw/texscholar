@@ -121,7 +121,16 @@ test('review navigation uses actual SyncTeX coordinates and recognizes only stab
     assert(!reviewPath('/paper/main.pdf'));
     assert(!reviewPath('/paper/.latex-build/review-diff/old.pdf'));
 });
-test('navigation refuses stale PDF bytes and untrusted callback addresses before launching any viewer', async () => {
+test('opening a PDF group stops before activating another tab when its scope changes', async () => {
+    const {openPDFGroup} = require('./pdf_navigation');
+    const group = {viewColumn:1,tabs:[]}, calls=[];
+    for (const file of ['/fixture/a.pdf','/fixture/b.pdf']) group.tabs.push({input:{uri:{scheme:'file',fsPath:file}},group});
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>calls.push(args)}};
+    let checks=0;
+    await assert.rejects(openPDFGroup(vscode,['/fixture/a.pdf','/fixture/b.pdf'],()=>{if(++checks===2) throw Error('project changed');}),/project changed/);
+    assert.deepEqual(calls.map(call=>call[1].fsPath),['/fixture/a.pdf']);
+});
+test('navigation refuses stale PDF bytes and ignores old viewer registrations', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
     const {locate} = require('./pdf_navigation');
     const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'navigation-'));
@@ -142,5 +151,7 @@ test('navigation refuses stale PDF bytes and untrusted callback addresses before
     metadata.pdf_digest = crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex');
     await fs.writeFile(metaFile, JSON.stringify(metadata), 'utf8');
     await fs.writeFile(metaFile.replace('.json', '.viewer.json'), JSON.stringify({pdf, viewer_uri: 'https://example.invalid/command'}), 'utf8');
-    await assert.rejects(locate(vscode, context, metaFile, c), /地址无效/);
+    vscode.window = {tabGroups: {all: []}};
+    vscode.Uri.file = () => {throw new Error('live tab lookup reached');};
+    await assert.rejects(locate(vscode, context, metaFile, c), /live tab lookup reached/);
 });

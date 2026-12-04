@@ -29,7 +29,7 @@ let comparison = 'original', draftFrame;
 const math = globalThis.TeXScholarMath;
 const instance = crypto.randomUUID();
 let rendering = false, stateFrame, restoration;
-const toolbarLabels = {previous:'上一项', next:'下一项', handoff:'批注 → Codex', source:'定位源文件', mathMode:'LaTeX 源码', reopen:'打开 PDF', locate:'定位 PDF', pdf:'更新审核 PDF', sourcePDF:'正式 PDF', translate:'翻译／重试', provider:'翻译来源', toggleChinese:'显示／收起中文', paperBackground:'当前论文背景', personalPrompts:'个人论文提示词', configuration:'检查配置', start:'AI 论文助手', checkUpdates:'检查插件更新', finish:'Git 备份', stashClose:'暂存并关闭'};
+const toolbarLabels = {previous:'上一项', next:'下一项', handoff:'批注 → Codex', source:'定位源文件', mathMode:'LaTeX 源码', reopen:'打开所有 PDF', locate:'定位 PDF', pdf:'更新所有 PDF', sourcePDF:'正式 PDF', translate:'翻译／重试', provider:'翻译来源', toggleChinese:'显示／收起中文', paperBackground:'当前论文背景', personalPrompts:'个人论文提示词', configuration:'检查配置', start:'AI 论文助手', checkUpdates:'检查插件更新', finish:'Git 备份', stashClose:'暂存并关闭'};
 const toolbarOrder = Object.keys(toolbarLabels), toolbarDefault = {order:toolbarOrder, visible:['previous','next']};
 const toolbarNodes = Object.fromEntries(toolbarOrder.map(id => [id, document.querySelector('header [data-action="' + id + '"]')]));
 let toolbar = toolbarDefault, toolbarDraft;

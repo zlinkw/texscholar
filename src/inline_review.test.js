@@ -57,7 +57,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [], acceptedStatus = {show() {}, dispose() {}};
-    let receive, panelDispose, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
+    let receive, panelDispose, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -107,7 +107,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         if (args.includes('save-block-source')) return JSON.stringify(await saveSourceHook(args,input));
         if (args.includes('sync-saved')) return JSON.stringify(await syncHook(args,input));
         if (args.includes('relocate') || args.includes('reassociate-block')) return JSON.stringify(await relocationHook(args,input));
-        if (args.some(x => String(x).endsWith('document_roles.py'))) return JSON.stringify({status: 'unconfirmed'});
+        if (args.some(x => String(x).endsWith('document_roles.py'))) return JSON.stringify(rolesHook ? await rolesHook() : {status: 'unconfirmed'});
         if (args.includes('cards')) {
             const packet = {session: 'batch', sha256: 'fresh', edits: Object.fromEntries(Object.entries(allCards).map(([id, item]) => [id, item.edit])),
                 cards: Object.fromEntries(Object.entries(allCards).filter(([, item]) => ['pending', 'rework'].includes(item.edit.status))), sources: {[path.basename(file)]: sourceValue ?? value}};
@@ -137,6 +137,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             if (target.edit.status === 'accepted') value = value.replace(target.original, target.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
             return '{}';}
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
+            if (args.includes('--batch') && batchPDFHook) return JSON.stringify(await batchPDFHook(args,input));
             const fixtureResult = pdfHook && await pdfHook(args);
             const navigation = path.join(root, 'review.json'), pdf = path.join(root, 'review.pdf');
             fs.writeFileSync(navigation, JSON.stringify({document: file}), 'utf8'); fs.writeFileSync(pdf, 'viewer fixture', 'utf8');
@@ -153,7 +154,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     const reveal=ui.reviewList.reveal;
     ui.reviewList.reveal=async(item,options)=>{if(revealHook)await revealHook(item,provider);assert(provider.getParent(item));reveals.push({item,options});return reveal(item,options);};
     return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, acceptedStatus, ui,
-        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
+        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
@@ -507,6 +508,44 @@ test('reopening a PDF uses the current project when it has a saved PDF', async (
     const start=f.calls.length;
     await f.handlers.get('localLatex.inlineReopenPreview')();
     assert(f.calls.slice(start).some(call=>call[0]==='vscode.openWith' && call[1].fsPath.startsWith(f.root)));
+});
+
+test('all-PDF build cannot reopen or register an item rejected during compilation', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
+    f.rolesHook=async()=>({status:'confirmed',files:[{file:'paper.tex',roles:['manuscript'],root:'paper.tex'}]});
+    let release,started;const gate=new Promise(resolve=>{release=resolve;}), running=new Promise(resolve=>{started=resolve;});
+    f.batchPDFHook=async()=>{started();await gate;return [];};
+    await f.ui.open();await f.receive({type:'ready',instance:'page'});
+    const c=f.ui.records.get('1').c;
+    const operation=f.receive({type:'reopen',instance:'page',repo:c.repo,owner:c.owner,id:c.id,version:c.version});
+    await running;
+    try {await f.ui.reject(c);} finally {release();}
+    await operation;
+    assert(!f.calls.some(call=>call[0]==='vscode.openWith'));
+    assert.deepEqual(f.context.workspaceState.get('reviewPDFMeta',{}),{});
+    assert(f.packets.some(packet=>packet.error && /变化/.test(packet.message)));
+});
+
+test('all-PDF opening stops if the author switches projects while roles are loading', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
+    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-switch-'));
+    fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
+    const uri=fsPath=>({scheme:'file',fsPath}),a={uri:uri(f.root)},b={uri:uri(other)};
+    f.vscode.workspace.workspaceFolders=[a,b];f.vscode.RelativePattern=class{constructor(base){this.base=base;}};
+    f.vscode.workspace.findFiles=async p=>[uri(path.join(p.base,'paper.tex')),uri(path.join(p.base,'reply.tex'))];
+    f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.startsWith(other)?b:a;
+    const documentB={...f.document,uri:uri(path.join(other,'paper.tex'))};
+    f.vscode.workspace.openTextDocument=async u=>u.fsPath.startsWith(other)?documentB:f.document;
+    let release,started;const gate=new Promise(resolve=>{release=resolve;}),running=new Promise(resolve=>{started=resolve;});
+    f.rolesHook=async()=>{started();await gate;return {status:'confirmed',files:[{file:'paper.tex',roles:['manuscript'],root:'paper.tex'}]};};
+    await f.ui.open();await f.receive({type:'ready',instance:'page'});const c=f.ui.records.get('1').c;
+    const operation=f.receive({type:'reopen',instance:'page',repo:c.repo,owner:c.owner,id:c.id,version:c.version});await running;
+    try {f.vscode.window.activeTextEditor={...f.editor,document:documentB};await f.handlers.get('localLatex.openReviewList')();}
+    finally {release();}
+    await operation;
+    assert.equal(f.ui.workbench.active.repo,other);
+    assert(!f.calls.some(call=>call[0]==='vscode.openWith'));
+    assert(!f.backendCalls.some(call=>call.args.includes('--batch')));
 });
 
 test('page handoff uses its own project when another editor is active', async () => {

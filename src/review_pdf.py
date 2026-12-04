@@ -9,10 +9,13 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import shutil
 import stat
 from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
+from threading import Lock
 
 from source_review import Review, PENDING, Conflict, body, locate, digest, writer_lock_at
 from review_excerpts import resolve as resolve_excerpts
@@ -841,6 +844,8 @@ class FormalSource:
     def __init__(self, repo, state, git):
         self.repo = Path(repo).resolve(strict=True)
         self.state_rel = state
+        self.state_path = self.repo / '.codex-review' / 'state.json'
+        self.state = {'edits': {}}
         self.sidecar = True
         self.git_exe = git
         self.env = {key:value for key,value in os.environ.items() if not key.upper().startswith('GIT_')}
@@ -858,10 +863,13 @@ def formal_source(raw):
                    for line in text.splitlines(keepends=True)).encode('utf-8')
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
-    review = FormalSource(repo, state, git) if source_only else Review(repo, state, git)
+    state_path = Path(repo) / '.codex-review' / 'state.json'
+    stateless = (not source_only and not id_ and str(state).replace('\\', '/') == '.codex-review/state.json'
+                 and not state_path.exists() and not state_path.is_symlink() and not state_path.parent.is_symlink())
+    review = FormalSource(repo, state, git) if source_only or stateless else Review(repo, state, git)
     document = review.path(str(Path(document).resolve(strict=True).relative_to(review.repo)))
     parent = document.parent / '.latex-build' / 'review-diff'
     for component in (parent.parent, parent, parent / 'current'):
@@ -870,14 +878,14 @@ def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=
     parent.mkdir(parents=True, exist_ok=True)
     if not parent.resolve(strict=True).is_relative_to(review.repo):
         raise ValueError('审核 PDF 输出越出论文目录。')
-    with writer_lock_at(parent), ThreadPoolExecutor(max_workers=2) as differences:
-        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only)
+    with (writer_lock_at(parent) if publish_lock is None else nullcontext()), ThreadPoolExecutor(max_workers=2) as differences:
+        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock)
 
 
-def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False):
+def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None):
     context = {'stage': '状态协调', 'file': document.relative_to(review.repo).as_posix(), 'id': '不涉及' if source_only else id_}
     try:
-        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context)
+        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock)
     except (ValueError, OSError) as error:
         count = re.search(r'\((\d+) matches\)', str(error))
         reason = ('未找到位置；' if count[1] == '0' else '存在多个匹配；') if count else ''
@@ -891,11 +899,11 @@ def _project_options(review, edit, item, label):
             [review.option_view(edit, item, edit['versions'][-1], option) for option in options])
 
 
-def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context):
+def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock):
     relative = document.relative_to(review.repo)
-    data = {'edit': {'file': relative.as_posix()}} if source_only else review.inspect(id_, version, source=True)
+    data = {'edit': {'file': relative.as_posix()}} if source_only or not id_ else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
-    if not source_only:
+    if not source_only and id_:
         edit = data['edit']
         if data.get('archived'):
             fact = edit.get('accepted_fact')
@@ -913,7 +921,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     request_raw = None
     if request_file:
         request_path = Path(request_file)
-        expected_parent = document.parent / '.latex-build' / 'review-diff'
+        expected_parent = parent
         if request_path.parent.resolve() != expected_parent.resolve() or request_path.is_symlink() or request_path.is_junction() or not request_path.is_file():
             raise ValueError('PDF 预览选择请求不属于当前文档输出目录。')
         request_raw = request_path.read_bytes()
@@ -935,9 +943,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             files[source.relative_to(review.repo)] = source.read_bytes()
     if relative not in files:
         raise ValueError('主文档没有进入源码快照，请检查文件类型与路径。')
-    parent = document.parent / '.latex-build' / 'review-diff'
     previous = previous_build(parent, document, source_only)
-    prune_build_cache(review, parent, document)
+    if publish_lock is None:
+        prune_build_cache(review, parent, document)
     previous_diff = None
     previous_result = None
     if previous:
@@ -984,8 +992,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     def assert_current():
         if request_file and request_path.read_bytes() != request_raw:
             raise ValueError('已有更新的 PDF 请求（选择已变化）；此旧任务未替换 PDF。')
-        if not source_only and review.state_path.read_bytes() != review.raw:
-            raise ValueError('编译期间候选或批注发生变化；此旧任务未替换 PDF，请重新预览。')
+        if not source_only:
+            changed = (review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()) if isinstance(review, FormalSource) else review.state_path.read_bytes() != review.raw
+            if changed:
+                raise ValueError('编译期间候选或批注发生变化；此旧任务未替换 PDF，请重新预览。')
         for rel, raw in files.items():
             current = (review.repo / rel).read_bytes()
             if source_only and rel.suffix.lower() == '.tex':
@@ -1016,7 +1026,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if visible.is_file() and digest(visible.read_bytes()) == nav['pdf_digest'] and sync.is_file() and digest(sync.read_bytes()) == nav.get('synctex_digest'):
             assert_current()
             return {**previous_result, 'id': id_, 'version': version, 'reused_pdf': True}
-    out = Path(tempfile.mkdtemp(prefix=id_ + '-', dir=parent))
+    out = Path(tempfile.mkdtemp(prefix=(id_ or 'clean') + '-', dir=parent))
     kind = 'formal-source' if source_only else 'full-paper-sentence-review'
     (out / 'comparison.json').write_text(json.dumps({'kind': kind, 'output': str(out),
                                                    'document': relative.as_posix(), 'status': 'building'}), encoding='utf-8')
@@ -1238,7 +1248,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             display = ''.join(chunks)
             reviewed = reviewed[:a] + display + reviewed[b:]
         write_review_file(source_dir / rel, reviewed.encode('utf-8'), previous / 'source' / working / rel if previous else None)
-    if header is None and not refresh_accepted and not source_only and not any(Path(inputs['items'][item_id]['file']) in excerpt_files for item_id in located):
+    if header is None and id_ and not refresh_accepted and not source_only and not any(Path(inputs['items'][item_id]['file']) in excerpt_files for item_id in located):
         raise ValueError('没有可预览的待审正文修改。')
     reviewed_main = (source_dir / relative).read_bytes().decode('utf-8')
     reviewed_body = reviewed_main.partition(r'\begin{document}')[2]
@@ -1359,7 +1369,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     published = []
     context.update(stage='替换')
     try:
-        with review.writer_lock():
+        with (publish_lock if publish_lock is not None else nullcontext()), review.writer_lock():
             assert_current()
             os.replace(temporary, navigation); published.append(navigation)
             os.replace(temporary_sync, sync); published.append(sync)
@@ -1379,27 +1389,95 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
               'reused_fragments': reused_fragments, 'reused_auxiliary': previous is not None, 'diff_command': [latexdiff, *DIFF_OPTIONS],
               'inputs': inputs, 'dependencies': dependencies, 'included_files': [p.as_posix() for p in included], 'reused_pdf': False}
     (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
-    try:
-        result['removed_cache'] = prune_build_cache(review, parent, document)
-    except (ValueError, OSError) as error:
-        result['warning'] = 'PDF 已更新；旧编译缓存清理停止：' + str(error)
+    if publish_lock is None:
+        try:
+            result['removed_cache'] = prune_build_cache(review, parent, document)
+        except (ValueError, OSError) as error:
+            result['warning'] = 'PDF 已更新；旧编译缓存清理停止：' + str(error)
     return result
+
+
+def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choices=None):
+    """Keep the existing cache lock while isolated generations compile concurrently."""
+    repo = Path(repo).resolve(strict=True)
+    publish_lock = Lock()
+    def run(job):
+        started = time.monotonic()
+        try:
+            result = preview(repo, state, job['document'], job.get('id', ''), job.get('version', ''),
+                             git, latexdiff, latexmk, style=style, choices=choices,
+                             source_only=job['source_only'], publish_lock=publish_lock)
+            return {'document': job['document'], 'source_only': job['source_only'], 'result': result, 'started': started, 'finished': time.monotonic()}
+        except (ValueError, OSError) as error:
+            return {'document': job['document'], 'source_only': job['source_only'], 'error': str(error), 'started': started, 'finished': time.monotonic()}
+    groups, results, keys = {}, [None] * len(jobs), set()
+    for index, job in enumerate(jobs):
+        try:
+            document = Path(job['document']).resolve(strict=True)
+            if not document.is_relative_to(repo):
+                raise ValueError('PDF 文档越出论文目录。')
+            key = (document, job['source_only'])
+            if key in keys:
+                raise ValueError('PDF 批次包含重复目标。')
+            keys.add(key)
+            parent = document.parent / '.latex-build' / 'review-diff'
+            groups.setdefault(parent, []).append((index, job, document))
+        except (ValueError, OSError) as error:
+            results[index] = {'document':job['document'], 'source_only':job['source_only'], 'error':str(error)}
+    def run_group(entry):
+        parent, group = entry
+        try:
+            for component in (parent.parent, parent, parent / 'current'):
+                if component.is_symlink() or component.is_junction():
+                    raise ValueError('审核 PDF 输出目录不能是链接。')
+            parent.mkdir(parents=True, exist_ok=True)
+            if not parent.resolve(strict=True).is_relative_to(repo):
+                raise ValueError('审核 PDF 输出越出论文目录。')
+            with writer_lock_at(parent):
+                with ThreadPoolExecutor(max_workers=len(group)) as pool:
+                    rows = list(pool.map(run, (job for _, job, _ in group)))
+                if all('result' in row for row in rows):
+                    try:
+                        prune_build_cache(FormalSource(repo, state, git), parent, group[0][2])
+                    except (ValueError, OSError) as error:
+                        for row in rows:
+                            row['warning'] = 'PDF 已更新；旧编译缓存清理停止：' + str(error)
+                return [(item[0], row) for item, row in zip(group, rows)]
+        except (ValueError, OSError) as error:
+            return [(index, {'document':job['document'], 'source_only':job['source_only'], 'error':str(error)})
+                    for index, job, _ in group]
+    with ThreadPoolExecutor(max_workers=len(groups) or 1) as pool:
+        for group in pool.map(run_group, groups.items()):
+            for index, result in group:
+                results[index] = result
+    return results
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['repo', 'state', 'document', 'id', 'version', 'git', 'latexdiff', 'latexmk']:
+    for name in ['repo', 'state', 'git', 'latexdiff', 'latexmk']:
         parser.add_argument('--' + name, required=True)
+    for name in ['document', 'id', 'version']:
+        parser.add_argument('--' + name)
     parser.add_argument('--style', help='Display-only JSON preferences')
     parser.add_argument('--refresh-accepted', action='store_true', help='Refresh an existing preview after explicit author acceptance')
     parser.add_argument('--choices', type=json.loads)
     parser.add_argument('--compare-id')
     parser.add_argument('--request-file')
     parser.add_argument('--source-only', action='store_true', help='Compile formal source without applying or locating review candidates')
+    parser.add_argument('--batch', action='store_true', help='Read isolated document/purpose jobs and choices from standard input')
     args = vars(parser.parse_args())
+    batch = args.pop('batch')
     args['id_'] = args.pop('id')
     try:
-        print(json.dumps(preview(**args), ensure_ascii=False))
+        if batch:
+            packet = json.load(sys.stdin)
+            result = preview_batch(args['repo'], args['state'], packet['jobs'], args['git'], args['latexdiff'], args['latexmk'], args['style'], packet.get('choices'))
+        else:
+            if not all(args[name] for name in ('document', 'id_', 'version')):
+                parser.error('single preview requires --document, --id and --version')
+            result = preview(**args)
+        print(json.dumps(result, ensure_ascii=False))
     except (ValueError, OSError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)

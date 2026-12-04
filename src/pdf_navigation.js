@@ -53,6 +53,27 @@ async function openFloating(vscode, uri, detachExisting = false) {
     if (!active || !samePath(active.fsPath, uri.fsPath)) throw new Error('目标 PDF 尚未激活，未移动其他编辑器。');
     await vscode.commands.executeCommand(move);
 }
+async function openPDFGroup(vscode, files, check = () => {}) {
+    const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs);
+    const find = file => tabs().find(tab => tab.input?.uri && samePath(tab.input.uri.fsPath, file));
+    let anchor = files.map(find).find(Boolean);
+    for (const file of files) {
+        check();
+        const uri = vscode.Uri.file(file), existing = find(file);
+        if (existing) {
+            await vscode.commands.executeCommand('vscode.openWith', uri, 'latex-workshop-pdf-hook', {viewColumn: existing.group.viewColumn, preview: false});
+        } else if (anchor) {
+            if (anchor.group.viewColumn === undefined) throw new Error('无法定位现有 PDF 窗口的标签组，未创建重复窗口。');
+            await vscode.commands.executeCommand('vscode.openWith', uri, 'latex-workshop-pdf-hook', {viewColumn: anchor.group.viewColumn, preview: false});
+        } else {
+            await openFloating(vscode, uri, true);
+        }
+        const opened = find(file);
+        if (!opened) throw new Error('PDF 标签尚未打开：' + file);
+        check();
+        if (!anchor) anchor = opened;
+    }
+}
 function workshopModule(workshop, relative) {
     // Reuse Workshop's initialized singleton. Requiring a differently cased
     // Windows path creates a second, uninitialized CommonJS module graph.
@@ -84,22 +105,16 @@ async function locate(vscode, context, metaFile, c) {
     }
     if (crypto.createHash('sha256').update(await fs.readFile(meta.pdf)).digest('hex') !== meta.pdf_digest)
         throw new Error('审核 PDF 与定位元数据版本不一致，请重新生成／更新；未猜测位置。');
-    let registration;
-    try {registration = JSON.parse(await fs.readFile(metaFile.replace(/\.json$/, '.viewer.json'), 'utf8'));}
-    catch (error) {if (error.code === 'ENOENT') throw new Error('审核 PDF 窗口尚未登记；请先打开／重新打开审核 PDF，窗口就绪后再定位。'); throw error;}
-    if (!samePath(registration.pdf, meta.pdf)) throw new Error('审核 PDF 窗口与文档不一致。');
-    const target = vscode.Uri.parse(registration.viewer_uri);
-    if (target.scheme !== vscode.env.uriScheme || target.authority !== context.extension.id || target.path !== '/review-pdf')
-        throw new Error('审核 PDF 窗口地址无效，未打开外部地址。');
+    await openPDFGroup(vscode, [meta.pdf]);
     const synctex = vscode.workspace.getConfiguration('latex-workshop').get('synctex.path', 'synctex');
     const stdout = await new Promise((resolve, reject) => cp.execFile(synctex,
         ['view', '-i', `${item.line}:0:${item.file}`, '-o', meta.compiled_pdf],
         {env: environment(), windowsHide: true, shell: false}, (error, out, err) => error ? reject(new Error(err || error.message)) : resolve(out)));
     const record = parseSync(stdout);
-    const query = new URLSearchParams(target.query);
+    const query = new URLSearchParams();
     query.set('pdf', meta.pdf); query.set('record', JSON.stringify(record));
     query.set('digest', meta.pdf_digest);
-    if (!await vscode.env.openExternal(target.with({query: query.toString()}))) throw new Error('未能切换到已登记的审核 PDF 窗口。');
+    await handleUri(vscode, vscode.Uri.parse(`${vscode.env.uriScheme}://${context.extension.id}/review-pdf`).with({query:query.toString()}));
 }
 async function handleUri(vscode, uri) {
     const q = new URLSearchParams(uri.query), pdf = q.get('pdf'), record = JSON.parse(q.get('record'));
@@ -110,11 +125,24 @@ async function handleUri(vscode, uri) {
     const workshop = vscode.extensions.getExtension('james-yu.latex-workshop');
     if (!workshop) throw new Error('未找到 LaTeX Workshop。');
     await workshop.activate();
+    const manager = workshopModule(workshop, 'preview/viewer/pdfviewermanager.js');
+    const events = workshopModule(workshop, 'core/event.js').event;
+    const pdfUri = vscode.Uri.file(pdf);
+    if (!manager.getClients(pdfUri)?.size) await new Promise((resolve, reject) => {
+        const dispose = () => {loaded.dispose(); changed.dispose();};
+        const check = () => {
+            if (manager.getClients(pdfUri)?.size) {dispose(); resolve();}
+            else if (!pdfTabs(vscode).some(item => samePath(item.fsPath, pdf))) {dispose(); reject(new Error('审核 PDF 在定位前关闭。'));}
+        };
+        const loaded = events.on(events.ViewerPageLoaded, check);
+        const changed = vscode.window.tabGroups.onDidChangeTabs(check);
+        check();
+    });
     // Read-only adapter to Workshop's existing viewer. No files are patched.
     // Its public commands cannot specify a PDF plus coordinates in another window.
     const viewer = workshopModule(workshop, 'preview/viewer.js');
     if (typeof viewer.locate !== 'function') throw new Error('当前 Workshop 不提供已核对的定位接口；未修改第三方扩展，请报告版本。');
-    await viewer.locate(vscode.Uri.file(pdf), record);
+    await viewer.locate(pdfUri, record);
 }
 function activate(context, vscode = require('vscode')) {
     let registering = Promise.resolve();
@@ -249,4 +277,4 @@ async function handleSourceUri(vscode, context, uri) {
     if (!handler) throw new Error('论文源码窗口尚未就绪。');
     return handler(uri);
 }
-module.exports = {activate, locate, handleUri, handleSourceUri, parseSync, reviewPath, sourcePosition, workshopModule, openFloating};
+module.exports = {activate, locate, handleUri, handleSourceUri, parseSync, reviewPath, sourcePosition, workshopModule, openFloating, openPDFGroup};

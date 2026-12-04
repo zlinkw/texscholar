@@ -35,6 +35,21 @@ test('empty review without a session still initializes final review controls',as
     assert.equal(called,true);
 });
 
+test('empty review opens and updates PDFs for its exact project',async()=>{
+    let receive;const calls=[],messages=[];
+    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>panel}};
+    const services={session:()=> 's',questions:()=>[],directory:()=>[],reopen:async c=>{calls.push(['open',c.repo]);return '已打开';},updateAll:async c=>{calls.push(['update',c.repo]);return '已更新';}};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,fallback)=>fallback}},services);
+    await view.showEmpty({repo:'/fixture',owner:'state'});await receive({type:'emptyReady',instance:'page'});
+    assert.match(panel.webview.html,/打开所有 PDF/);assert.match(panel.webview.html,/更新所有 PDF/);
+    await receive({type:'reopen',instance:'page',repo:'/other',owner:'state',session:'s'});
+    await receive({type:'reopen',instance:'page',repo:'/fixture',owner:'state',session:'s'});
+    await receive({type:'updateAll',instance:'page',repo:'/fixture',owner:'state',session:'s'});
+    assert.deepEqual(calls,[['open','/fixture'],['update','/fixture']]);
+    assert.equal(messages.findLast(m=>m.type==='emptyResult').message,'已更新');
+});
+
 test('batch eligibility excludes deferred, conflicting and unready items', () => {
     assert.equal(batchEligible({}),true);
     for (const item of [{postponed:true},{conflict:true},{source_match:false},{readiness:{ready:false}}]) assert.equal(batchEligible(item),false);
