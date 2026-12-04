@@ -4,6 +4,10 @@
 
 BF 功能通过总控最终复审。发行前核实基线 `f3195b1721326b22c1a28aa7d2ff3607137208cc` 与远端一致，0.9.101 本地/远端标签、Release 和输出目录不存在，最新发行及已安装为 0.9.100；按授权准备唯一构建和同包安装，实际结果另记。
 
+正式交付完成：唯一构建源码 `846440634e8d00d48f734fbc1f3995781fc429dc`；资格、隔离 MCP 初始化/工具列表/read_context、发行工具七项及唯一 build.py 构建均 exit 0。受影响运行模块与源码在 VSIX 和源码包中逐项一致，相关测试也包含在源码包。附注 tag 对象 `0270c6e6273586e156077fd9b2d759dd21fd2a04` 指向构建源码并记录两包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.101) 非草稿、非预发行，三附件 API 摘要与本地一致。VSIX SHA256 `37bce8db93e48675c37ba8846dedb579f74d8c8c8990f4ccb34aed8ff862d071`，源码包 `1497cacefbaea13aa3b95de44f63d917ba432c214f278ffb70def1e25c569762`，SHA256SUMS `468243fe1de4929b52524bd33b6cecaa98748051e40649be3260e905fae7355e`。
+
+同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest、登记均为 0.9.101、source=vsix、pinned；安装出现 Node DEP0169 弃用警告。命令、日志及元数据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BF-delivery-*`。未做包后冒烟，未重载或重启活动宿主及 MCP，加载状态未知。
+
 底部目录始终按文件展示待审/返修项，共享候选只出现一次；不再显示独立“查看问题”或按问题分组，无候选显示空态。勾选、批注、暂缓和需复核状态保留；点击准确项在当前审核模式定位，问题身份、中央浏览及 MCP 关联未迁移或改写。
 
 BF-ui2 虚构项目将一个候选关联两个问题，并保留另一无候选问题：私有 Stable 实际勾选、点击、切换问题/段落模式，截图显示底部始终只有同一项且勾选保留；拒绝末项后源码和回复不变、底部显示空态。前后真实隔离 stdio 的 read_context、list_review_questions 和两次 read_review_question 保留两项完整问题身份，第三个问题及正文、回复文件身份仍可读。host/observer/runner 及前后 stdio 均 exit 0，三个截图逐一查看，私有桌面关闭，默认前台 HWND 前中后相同；测试宿主使用专属 shared-data、profile 和非默认端点，业务子进程连接前检查 FakeHost 和精确根。BF-node2 定向 25 个相关用例 exit 0，另 review_list_view 三项 exit 0；BF-node3 两项导航回归 exit 0。不跑性能、删除、构建或发行。
