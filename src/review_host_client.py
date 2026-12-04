@@ -68,12 +68,6 @@ class HostSession:
     def check(self):
         self.exchange('check-review-reservation', root=self.root)
 
-    def confirm_response_exception(self, state_sha, question):
-        result = self.exchange('confirm-response-exception', root=self.root,
-                               state_sha=state_sha, question=question)['result']
-        if result != {'confirmed': True}:
-            raise HostError('作者未确认；未授予直接回复例外。')
-
     def apply_legacy(self, commit):
         return self.exchange('apply-legacy-review', root=self.root, commit=commit)['result']
 

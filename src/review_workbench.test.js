@@ -147,24 +147,20 @@ test('same version readiness refresh reaches client without replacing drafts', a
     vm.runInNewContext(source.slice(buttonStart,buttonEnd),client);
     const start=source.indexOf("    if (message.type === 'notes')"),end=source.indexOf("    if (message.type === 'noteSaved'",start);
     const consume=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',client);
-    for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,!ready);assert.equal(reject.disabled,false);assert.equal(client.draft.A,'unsaved');}
+    for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,false);assert.equal(reject.disabled,false);assert.equal(client.draft.A,'unsaved');}
     records.get('a').data.edit.freshness='needs-recheck';records.get('a').data.edit.deps=['1'];view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));
     assert.match(elements.operationStatus.textContent,/依赖已变化，需复核.*1/);assert.equal(accept.disabled,false);assert.equal(client.draft.A,'unsaved');
     delete records.get('a').data.edit.freshness;view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));assert.doesNotMatch(elements.operationStatus.textContent,/需复核/);
 });
 
-test('question stage hides exception when question identity needs review', () => {
+test('question stage permits preparing a response while associations need review', () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
-    const exception={},prepare={},root={dataset:{},querySelector:s=>s.includes('prepareResponse')?prepare:exception},text={};
-    const row={key:'q',question:{id:'Q1'},entries:[{id:'1'}],phase:'正文待处理',readiness:{ready:false,reason:'关联问题待核对',blockers:[]}};
+    const prepare={},root={dataset:{},querySelector:()=>prepare},text={};
+    const row={key:'q',question:{id:'Q1'},entries:[{id:'1'}],phase:'正文审核中',readiness:{ready:true,reason:'关联问题待核对',blockers:[]}};
     const c={questionRows:[row],reviewMode:'question',selectedQuestion:'q',current:{id:'1'},$:id=>id==='questionStage'?root:text};
     const start=source.indexOf('function renderQuestionStage('),end=source.indexOf('\nfunction questionEntries(',start);
-    vm.runInNewContext(source.slice(start,end),c);c.renderQuestionStage();assert(exception.hidden);assert.match(text.textContent,/关联问题待核对/);
-    row.readiness.reason='正文被拒绝';c.renderQuestionStage();assert.equal(exception.hidden,false);
-    row.phase='回复审核中';row.readiness={ready:true};row.blockedResponses=[{id:'a',questions:[{id:'Q1'},{id:'Q2'}],readiness:{blockers:['3']}}];c.renderQuestionStage();
-    assert.match(text.textContent,/共享回复等待正文 3.*Q2/);assert.equal(prepare.hidden,false);assert.equal(prepare.textContent,'准备正文返修');
-    row.blockedResponses=[];row.needsReview=true;c.renderQuestionStage();
-    assert.equal(prepare.hidden,false);assert.equal(prepare.textContent,'准备回复返修');assert.match(text.textContent,/回复需重新适配/);
+    vm.runInNewContext(source.slice(start,end),c);c.renderQuestionStage();assert.equal(prepare.hidden,false);
+    row.phase='回复审核中';row.needsReview=true;c.renderQuestionStage();assert.equal(prepare.textContent,'准备回复返修');
 });
 
 test('page actions pass displayed project to handoff and backup retry', async () => {
@@ -840,8 +836,8 @@ test('accepting manuscript prioritizes the same question and stops for response 
     await receive({type:'accept',instance:'page',id:'1',version:'v1',option:'A'});
     assert.equal(view.active.id,'3');
     await receive({type:'accept',instance:'page',id:'3',version:'v1',option:'A'});
-    assert.equal(view.active.id,'3');assert(records.has('2'));
-    assert(messages.some(m=>m.type==='responsePhase' && m.questionKey===keys[0] && /准备撰写/.test(m.message)));
+    assert.equal(view.active.id,'2');assert(records.has('2'));
+    assert(!messages.some(m=>m.type==='phaseContent'));
 });
 
 test('shared manuscript follows the selected associated question and falls back safely', async () => {
@@ -867,7 +863,7 @@ test('shared manuscript follows the selected associated question and falls back 
         assert.equal(view.active.id,selected==='q2'?'3':'2',selected);
         if (selected==='q2') {
             await receive({type:'accept',instance:'page',id:'3',version:'v1',option:'A'});
-            assert(messages.some(m=>m.type==='responsePhase' && m.questionKey===keys[1] && /准备撰写/.test(m.message)));
+            assert.equal(view.active.id,'2');
             assert(records.has('2'));
         }
     }
@@ -904,55 +900,22 @@ test('question selector retains a registered question without entries', () => {
     assert.throws(()=>scope.run(),/choice complete/);assert.equal(scope.selectedQuestion,'Q2');assert(nodes.questionModeChoice.options.some(item=>item.value==='Q2'));
 });
 
-test('workbench opens question stages without candidate identity', async () => {
-    let receive,dispose,view,prepared;const values={},messages=[],session='round';
-    const workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
-    const keys=['Q1','Q2'].map(id=>JSON.stringify([id,'q',id]));
-    const rows=keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},entries:[],snapshot:'s'+i,phase:'可撰写回复',readiness:{ready:true}}));
-    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose:f=>{dispose=f;},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
-    const candidate={c:{repo:'/fixture',owner:'state',id:'a',version:'v1'},data:{id:'a',version:'v1',original:'Old',edit:{file:'reply.tex',kind:'response',versions:['v1'],requests:[],questions:[]},options:[{label:'A',after:'New'}]}};
-    const services={session:()=>session,questions:()=>structuredClone(rows),directory:()=>[{id:'a',version:'v1',...candidate.data.edit}],read:async()=>structuredClone(candidate.data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,responseAction:async(c,q,s,action)=>{prepared={c,q,s,action};return 'prepared';}};
-    view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);await view.showPhases({repo:'/fixture',owner:'state'});await receive({type:'phaseReady',instance:'phase'});
-    const packet=messages.findLast(m=>m.type==='phaseContent');assert.equal(packet.questions.length,2);assert.deepEqual(packet.scope,{repo:'/fixture',owner:'state'});
-    await receive({type:'phaseSelect',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1]});
-    await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'stale'});
-    assert.equal(prepared,undefined);
-    await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
-    assert.equal(prepared.q.id,'Q2');assert.equal(prepared.action,'prepare');assert.equal(prepared.c.id,undefined);
-    rows[1].phase='回复审核中';rows[1].needsReview=true;
-    await receive({type:'phasePrepare',instance:'phase',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
-    assert.equal(prepared.action,'review');
-    dispose();await view.showPhases({repo:'/fixture',owner:'state'});await receive({type:'phaseReady',instance:'reopened'});
-    assert.equal(messages.findLast(m=>m.type==='phaseContent').selected,keys[1]);
-    view.sync(new Map([['a',candidate]]),{repo:'/fixture',owner:'state'});
-    rows[1].entries=[{id:'a',version:'v1',kind:'response'}];
-    await receive({type:'phaseOpen',instance:'reopened',repo:'/fixture',owner:'state',session,questionKey:keys[1],snapshot:'s1'});
-    assert.equal(view.active.id,'a');await receive({type:'ready',instance:'candidate'});
-    assert.equal(messages.findLast(m=>m.type==='content').c.id,'a');
+test('empty review accepts only a current exact question for response handoff', async () => {
+    let receive,prepared;const messages=[],session='round',q={id:'Q2',file:'q',quote:'Exact'},key=JSON.stringify([q.id,q.file,q.quote]);
+    const row={key,question:q,entries:[],snapshot:'fresh',phase:'可撰写回复'};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={session:()=>session,questions:()=>[row],directory:()=>[],responseAction:async(c,q,s,action)=>{prepared={c,q,s,action};return 'prepared';}};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,f)=>f,update:async()=>{}}},services);
+    await view.showEmpty({repo:'/fixture',owner:'state'},key);await receive({type:'emptyReady',instance:'empty'});
+    assert.equal(messages.findLast(m=>m.type==='emptyContent').selected,key);
+    const msg={type:'emptyPrepare',instance:'empty',repo:'/fixture',owner:'state',session,questionKey:key};
+    await receive({...msg,snapshot:'stale'});assert.equal(prepared,undefined);
+    await receive({...msg,snapshot:'fresh'});assert.equal(prepared.q.id,'Q2');assert.equal(prepared.action,'prepare');
 });
 
-test('phase page shows and explicitly clears inherited filters without changing question', async () => {
-    let receive; const messages=[],repo='/fixture',owner='state',session='s',values={};
-    const q={id:'Q2',file:'review.txt',quote:'Second question'},key=JSON.stringify([q.id,q.file,q.quote]);
-    const make=(id,location)=>({c:{repo,owner,id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,edit:{file:'main.tex',kind:'response',status:'pending',versions:['v1'],requests:[],location,questions:[q]},options:[{label:'A',after:'New'}]}});
-    let records=new Map([['a',make('a','old subject')]]),entries=[{id:'a',version:'v1',kind:'response'}];
-    const row=()=>({key,question:q,phase:'回复审核中',readiness:{ready:true},entries,snapshot:JSON.stringify(entries)});
-    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
-    const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),questions:()=>[row()]};
-    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=v;}}},services);
-    view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'card'});
-    await receive({type:'filter',instance:'card',id:'a',version:'v1',filter:{query:'old subject',kind:'manuscript',notes:true,queue:'active'}});
-    await view.showPhases({repo,owner});await receive({type:'phaseReady',instance:'phase'});
-    await receive({type:'phaseSelect',instance:'phase',repo,owner,session,questionKey:key});
-    records=new Map([['b',make('b','new response')]]);entries=[{id:'b',version:'v1',kind:'response'}];view.sync(records,{repo,owner});
-    assert.deepEqual(messages.findLast(m=>m.type==='phaseContent').filter,{query:'old subject',kind:'manuscript',notes:true,queue:'active'});
-    await receive({type:'phaseOpen',instance:'phase',repo,owner,session,questionKey:key,snapshot:row().snapshot});assert.equal(view.active.id,undefined);
-    await receive({type:'phaseClearFilter',instance:'phase',repo,owner,session});
-    const phase=messages.findLast(m=>m.type==='phaseContent');assert.equal(phase.selected,key);assert.deepEqual(phase.filter,{query:'',kind:'',notes:false,queue:'active'});
-    values.reviewPostponed={[JSON.stringify([repo,owner,session])]:['b']};
-    await receive({type:'phaseOpen',instance:'phase',repo,owner,session,questionKey:key,snapshot:row().snapshot});assert.equal(view.active.id,undefined);
-    values.reviewPostponed={};
-    await receive({type:'phaseOpen',instance:'phase',repo,owner,session,questionKey:key,snapshot:row().snapshot});assert.equal(view.active.id,'b');
+test('empty review does not expose the retired phase page or confirmation', () => {
+    const fs=require('node:fs');const source=fs.readFileSync(require.resolve('./review_workbench'),'utf8');
+    assert(!source.includes('论文审核 · 问题阶段'));assert(!source.includes('确认本题无需修改正文'));assert(!source.includes('phaseException'));
 });
 
 test('advance respects excluded candidates in subsequent questions', async () => {
@@ -979,38 +942,15 @@ test('advance respects excluded candidates in subsequent questions', async () =>
         if(mask==='filter'||mask==='no-candidate-filter')await receive({type:'filter',instance:'page',id:'a',version:'v1',filter:{query:'keep',kind:'',notes:false,queue:'active'}});
         if(mode==='single')await receive({type:'accept',instance:'page',id:'a',version:'v1',option:'A'});
         else await receive({type:'acceptBatch',instance:'page',id:'a',version:'v1',session,items:[{id:'a',version:'v1',option:'A'}],questionKey:keys[0]});
-        if(mask==='conflict') {assert.equal(view.questionPosition,keys[1]);assert.equal(messages.findLast(m=>m.type==='responsePhase').questionKey,keys[1]);}
-        else {assert.equal(view.active.id,'b',`${mask} ${mode}`);assert.equal(view.questionPosition,keys[2]);}
+        assert.equal(view.active.id,'b',`${mask} ${mode}`);assert.equal(view.questionPosition,keys[2]);
         assert.equal(records.has('2'),mask!=='no-candidate-filter');
     }
 });
 
-test('advance stops at next question needing preparation or a blocked decision', async () => {
-    for (const phase of ['可撰写回复','正文待处理']) for (const mode of ['single','batch']) {
-        let receive,view,prepared;const values={},messages=[],session='s';
-        const workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
-        const keys=['Q1','Q2','Q3'].map(id=>JSON.stringify([id,'q',id]));
-        const make=id=>({c:{repo:'/fixture',owner:'state',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,edit:{file:'m',kind:'response',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New'}]}});
-        const records=new Map([['a',make('a')],['b',make('b')]]);
-        const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
-        const services={session:()=>session,read:async c=>structuredClone(records.get(c.id).data),readNext:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
-            directory:()=>[...records.values()].map(({c,data})=>({id:c.id,version:c.version,...data.edit})),
-            questions:()=>keys.map((key,i)=>({key,question:{id:'Q'+(i+1),file:'q',quote:'Q'+(i+1)},phase:i===0?'本轮审核结束':i===1?phase:'回复审核中',readiness:i===1?{ready:phase==='可撰写回复',blockers:phase==='正文待处理'?['2']:[]}:undefined,
-                entries:[{id:['a','2','b'][i],version:'v1',kind:i===1?'manuscript':'response',status:i===1?'accepted':records.has(['a','2','b'][i])?'pending':'accepted'}],snapshot:'[]'})),
-            responseAction:async (c,q,s,action)=>{prepared={q,s,action};return 'prepared';},
-            accept:async c=>{records.delete(c.id);view.sync(records,c);},acceptBatch:async items=>{for(const item of items)records.delete(item.id);view.sync(records,items[0]);return {accepted:items.map(item=>item.id)};}};
-        view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(records.get('a').c);await receive({type:'ready',instance:'page'});
-        await receive({type:'reviewMode',instance:'page',repo:'/fixture',owner:'state',id:'a',version:'v1',mode:'question',viewStyle:'snippets',questionKey:keys[0]});
-        if(mode==='single')await receive({type:'accept',instance:'page',id:'a',version:'v1',option:'A'});
-        else await receive({type:'acceptBatch',instance:'page',id:'a',version:'v1',session,items:[{id:'a',version:'v1',option:'A'}],questionKey:keys[0]});
-        const result=messages.findLast(m=>m.type==='responsePhase');assert.equal(result.questionKey,keys[1]);assert.equal(view.questionPosition,keys[1]);assert(records.has('b'));
-        assert.match(result.message,phase==='可撰写回复'?/准备撰写/:/等待正文：2/);
-        view.sync(records,{repo:'/fixture',owner:'state'});
-        assert.equal(messages.findLast(m=>m.type==='responsePhase').questionKey,keys[1], 'refresh keeps the selected next question');
-        if (phase==='可撰写回复') {
-            await receive({type:'prepareResponse',instance:'page',id:'a',version:'v1',questionKey:keys[1],snapshot:result.questions[1].snapshot,session});
-            assert.equal(prepared.q.id,'Q2');assert.equal(prepared.action,'prepare');assert.equal(prepared.s,session);
-        }
+test('automatic advance does not require a response preparation decision', async () => {
+    for (const mode of ['single','batch']) {
+        const result=await sharedAdvanceFixture(mode);
+        assert.equal(result.opened,'a');assert(result.blockedBodyStillPending);
     }
 });
 
@@ -1482,23 +1422,9 @@ test('toolbar preferences save only supported action order and remain profile sc
     await assert.rejects(view.show(c),/工具栏设置无效/);
 });
 
-test('problem review mark is scoped and becomes stale after associated changes', async () => {
-    let receive, snapshot=JSON.stringify([{id:'one'}]), session='s1', present=true; const qkey=JSON.stringify(['R1-Q1','r','Exact']); const messages=[],values={};
-    const workspaceState={get:(k,f)=>values[k] ?? f,update:async(k,v)=>{values[k]=structuredClone(v);}};
-    const c={repo:'/questions',owner:'state',id:'1',version:'v1'}, c2={...c,id:'2'};
-    const data=id=>({id,version:'v1',original:'Old',source_match:true,edit:{file:'x.tex',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A'}]});
-    const records=new Map([['1',{c,data:data('1')}],['2',{c:c2,data:data('2')}]]);
-    const row=()=>({key:qkey,question:{id:'R1-Q1',file:'r',quote:'Exact'},snapshot,entries:[{id:'2',kind:'manuscript',file:'x.tex',status:'pending',version:'v1',requests:[]}]});
-    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
-    const services={session:()=>session,questions:()=>present ? [row()] : [],read:async t=>structuredClone(records.get(t.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[...records].map(([id,r])=>({id,...r.data.edit}))};
-    const view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'page'});
-    await receive({type:'checkQuestion',instance:'page',id:'1',version:'v1',questionKey:qkey,snapshot:JSON.stringify([{id:'one'}])});
-    assert.equal(messages.filter(m=>m.type==='questionRows').at(-1).questions[0].checked,true);
-    snapshot=JSON.stringify([{id:'two'}]);view.sync(records,c);assert.equal(messages.filter(m=>m.type==='questionRows').at(-1).questions[0].recheck,true);
-    await receive({type:'checkQuestion',instance:'page',id:'1',version:'v1',questionKey:qkey,snapshot:JSON.stringify([{id:'one'}])});
-    assert(messages.some(m=>m.error && m.message.includes('关联或批注已变化')));
-    await receive({type:'questionEntry',instance:'page',id:'1',version:'v1',questionKey:qkey,target:'2',targetVersion:'v1'});
-    assert.equal(view.active.id,'2'); present=false; view.sync(records,c); assert.equal(messages.filter(m=>m.type==='questionRows').at(-1).questions[0].recheck,true); present=true; session='s2';view.sync(records,c);assert.equal(messages.filter(m=>m.type==='questionRows').at(-1).questions[0].checked,false);
+test('review page no longer exposes the retired question confirmation', () => {
+    const page=require('./review_workbench').html('nonce');
+    assert(!page.includes('问题核对'));assert(!page.includes('确认本题无需修改正文'));assert(page.includes('准备撰写回复'));
 });
 
 test('postpone does not override a later explicit navigation even when the author returns', async () => {
@@ -1517,22 +1443,11 @@ test('postpone does not override a later explicit navigation even when the autho
     }
 });
 
-test('question review survives an unrelated prefix but not moving its fixed block across context', async () => {
-    let receive;const values={}, messages=[], q={id:'R1-Q1',file:'review.txt',quote:'Question'}, id='11111111-1111-4111-8111-111111111111';
-    const prefix='% TS-BLOCK-BEGIN id='+id+' kind=paragraph\n', content='Original.\n', suffix='% TS-BLOCK-END id='+id+'\n';
-    const chunk=prefix+content+suffix, c={repo:'/move',owner:'state',id:'1',version:'v1'};
-    const data={id:'1',version:'v1',original:'Original.',source_match:true,edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],block_id:id,requests:[],questions:[q]},options:[{label:'A',after:'New'}]};
-    const state={edits:{'1':data.edit},cards:{'1':data},sources:{'main.tex':chunk+'\nAuthor context.\n'},question_stages:[{question:q,phase:'可撰写回复',readiness:{ready:true,blockers:[]}}]};
-    function locate(){const text=state.sources['main.tex'], at=text.indexOf(chunk);data.block={id,parent:null,marker_start:at,marker_end:at+chunk.length};data.source={start:at+prefix.length,end:at+prefix.length+9};}
-    locate();const records=new Map([['1',{c,data}]]), workspaceState={get:(k,f)=>values[k]??f,update:async(k,v)=>{values[k]=structuredClone(v);}};
-    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
-    const services={session:()=> 's',questions:(_,checked)=>require('./inline_review').questionRows(state,checked),read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',...data.edit}]};
-    const view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'p'});
-    const first=messages.findLast(m=>m.type==='content').questions[0];await receive({type:'checkQuestion',instance:'p',id:'1',version:'v1',questionKey:first.key,snapshot:first.snapshot});
-    state.question_stages[0]={question:q,phase:'正文待处理',readiness:{ready:false,blockers:['2']}};view.sync(records,c);assert.equal(messages.findLast(m=>m.type==='questionRows').questions[0].recheck,true);
-    const changed=messages.findLast(m=>m.type==='questionRows').questions[0];await receive({type:'checkQuestion',instance:'p',id:'1',version:'v1',questionKey:changed.key,snapshot:changed.snapshot});
-    state.sources['main.tex']='Unrelated prefix.\n\n'+state.sources['main.tex'];locate();view.sync(records,c);assert.equal(messages.findLast(m=>m.type==='questionRows').questions[0].checked,true);
-    state.sources['main.tex']='Unrelated prefix.\n\nAuthor context.\nAnother paragraph.\n\n'+chunk;locate();view.sync(records,c);assert.equal(messages.findLast(m=>m.type==='questionRows').questions[0].recheck,true);
+test('question snapshots distinguish exact question identities', () => {
+    const {questionRows}=require('./inline_review');
+    const q1={id:'Q1',file:'review.txt',quote:'First question'},q2={id:'Q1',file:'review.txt',quote:'Second question'};
+    const state={edits:{},cards:{},sources:{},question_stages:[q1,q2].map(question=>({question,phase:'正文审核中',readiness:{ready:true}}))};
+    const rows=questionRows(state);assert.equal(rows.length,2);assert.notEqual(rows[0].key,rows[1].key);
 });
 
 test('single workspace draft record retains only current and previous batch per project', async () => {
@@ -1805,6 +1720,6 @@ async function sharedAdvanceFixture(mode){
 test('single and batch advance stop at a shared blocked response', async () => {
     for (const mode of ['single','batch']) {
         const result=await sharedAdvanceFixture(mode);
-        assert.notEqual(result.opened,'a');assert(result.phase);assert(result.blockedBodyStillPending);
+        assert.equal(result.opened,'a');assert(result.blockedBodyStillPending);
     }
 });

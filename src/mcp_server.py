@@ -90,7 +90,7 @@ TOOLS = [
     ('find_reference_usages', 'Find literal citation or label uses in explicitly named TeX files; supports common cite and ref commands including multi-key arguments, excluding comments and verbatim.', schema({**BASE,'kind':{'type':'string','enum':['citation','label']},'key':STRING,'files':STRINGS}, ['project','kind','key','files']), True),
     ('read_feedback', 'Read feedback generations grouped by ID/version. Optional ids scope or exact notes identities retain their original option and selection.', schema({**BASE, 'ids': STRINGS, 'notes': FEEDBACK_SELECTION}, ['project', 'state']), True),
     ('list_review_questions', 'List registered reviewer questions and their actual review stages, including questions linked only to fixed blocks.', schema(BASE, ['project','state']), True),
-    ('read_review_question', 'Read one exact registered question, linked manuscript and response facts, pending IDs and shared response relationships.', schema({**BASE,'question':QUESTION}, ['project','state','question']), True),
+    ('read_review_question', 'For every reply draft or revision, read the exact question and associations, then use read_context on the actual manuscript source and range to reread current text. Distinguish saved text from pending proposals; do not guess missing links.', schema({**BASE,'question':QUESTION}, ['project','state','question']), True),
     ('read_candidate_version', 'Read a retained candidate version and manual edits without accepting or overwriting it; compacted items expose only their checkpoint.', schema({**BASE,'id':STRING,'version':STRING}, ['project','state','id','version']), True),
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
@@ -439,10 +439,8 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
             item.pop('fulfillment', None)
         if edit.get('kind') == 'response':
             item['response_readiness'] = review.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
-            if item['response_readiness']['ready'] and edit.get('freshness') == 'needs-recheck':
-                item['response_readiness'].update(ready=False, reason='正文或依赖已变化，回复需要重新适配')
-            if item['response_readiness']['ready'] and edit.get('questions') and 'response_basis' not in edit:
-                item['response_readiness'].update(ready=False, reason='既有回复需要按已接收正文重新适配')
+            if edit.get('freshness') == 'needs-recheck':
+                item['response_readiness']['reason'] = '关联正文或依赖已变化，请核对回复'
         item['question_refs'] = []
         for question in edit.get('questions', []):
             key = tuple(question[k] for k in ('id', 'file', 'quote'))

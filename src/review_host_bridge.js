@@ -14,16 +14,7 @@ async function activate(context, open = openRegistry) {
         pending.catch(error => vscode.window.showErrorMessage('审核宿主登记失败，源码受控写入已停止：' + error.message));
         return pending;
     };
-    registry.onTransaction(async message => message.exception ? (async () => {
-        const q = message.question;
-        const answer = await vscode.window.showQuickPick([
-            {label:'确认无需正文修改', description:q.id + ' · ' + q.file, detail:q.quote},
-            {label:'取消'}
-        ], {title:'确认本题无需修改正文，可准备回复候选？', ignoreFocusOut:true});
-        if (answer?.label !== '确认无需正文修改') throw new Error('作者未确认；未登记无需正文修改。');
-        await registry.check(message.root, message.generation);
-        return {confirmed:true};
-    })() : message.role ? applyLegacy(vscode, registry, message.root, message.generation, null, message.role_plan, context) : message.migration ? applyMigration(vscode, registry, message.root, message.generation, message.commit, message.recover) : message.legacy ? applyLegacy(vscode, registry, message.root, message.generation, message.commit) :
+    registry.onTransaction(async message => message.role ? applyLegacy(vscode, registry, message.root, message.generation, null, message.role_plan, context) : message.migration ? applyMigration(vscode, registry, message.root, message.generation, message.commit, message.recover) : message.legacy ? applyLegacy(vscode, registry, message.root, message.generation, message.commit) :
         applyTransaction(vscode, registry, message.root, message.generation, message.state_sha, message.commit, message.recover));
     try {await update();}
     catch (error) {await registry.close(); throw error;}

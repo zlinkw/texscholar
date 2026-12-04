@@ -1445,17 +1445,17 @@ class Review:
         return normalized
 
     def response_readiness(self, questions, deps=(), basis=None):
-        """Derive response prerequisites from exact question identity and saved decisions."""
+        """Summarize manuscript associations without gating author decisions."""
         edits = self.state['edits']
         known = [q for e in edits.values() for q in e.get('questions', [])]
         known += [q for block in self.state.get('blocks', {}).values() for q in block.get('questions', [])]
         if not questions:
             unknown = bool(known or basis and basis.get('questions'))
-            return {'ready': not unknown, 'reason': '关联问题待核对' if unknown else '', 'blockers': [], 'basis': {}}
+            return {'ready': True, 'reason': '关联问题待核对' if unknown else '', 'blockers': [], 'basis': {}}
         try:
             questions = self.question_links(questions)
         except (Conflict, OSError, UnicodeError):
-            return {'ready': False, 'reason': '关联问题待核对', 'blockers': [], 'basis': {}}
+            return {'ready': True, 'reason': '关联问题待核对', 'blockers': [], 'basis': {}}
         exceptions = self.state.get('response_exceptions', [])
         question_deps = {q['id'] + '\0' + q['file'] + '\0' + q['quote']: set() for q in questions}
         for block in self.state.get('blocks', {}).values():
@@ -1463,7 +1463,7 @@ class Review:
                 if question in block.get('questions', []):
                     values = block.get('response_dependencies', [])
                     if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-                        return {'ready': False, 'reason': '关联问题待核对', 'blockers': [], 'basis': {}}
+                        return {'ready': True, 'reason': '关联问题待核对', 'blockers': [], 'basis': {}}
                     question_deps[question['id'] + '\0' + question['file'] + '\0' + question['quote']].update(values)
         declared = {id_ for id_ in deps if id_ not in edits or edits[id_].get('kind') == 'manuscript'}
         declared.update(*question_deps.values())
@@ -1497,23 +1497,10 @@ class Review:
         current_basis = {'questions': questions, 'accepted': accepted,
                          'exceptions': [q for q in questions if q in exceptions]}
         if blockers or missing:
-            return {'ready': False, 'reason': '等待正文接收或核对关联', 'blockers': blockers, 'questions': missing, 'basis': current_basis}
+            return {'ready': True, 'reason': '关联正文尚待审核或核对', 'blockers': blockers, 'questions': missing, 'basis': current_basis}
         if basis is not None and basis != current_basis:
-            return {'ready': False, 'reason': '正文接收结果已变化，回复需要重新适配', 'blockers': [], 'basis': current_basis}
+            return {'ready': True, 'reason': '关联正文接收结果已变化，请核对回复', 'blockers': [], 'basis': current_basis}
         return {'ready': True, 'reason': '', 'blockers': [], 'basis': current_basis}
-
-    def confirm_response_exception(self, question):
-        """Author-only UI action, stored in the existing review state transaction."""
-        self.assert_ready()
-        question = self.question_links([question])[0]
-        known = [q for edit in self.state['edits'].values() for q in edit.get('questions', [])]
-        known += [q for block in self.state.get('blocks', {}).values() for q in block.get('questions', [])]
-        if question not in known:
-            raise Conflict('问题不在当前审核状态，不能确认例外。')
-        exceptions = self.state.setdefault('response_exceptions', [])
-        if question not in exceptions:
-            exceptions.append(question)
-        return {}, {'question': question}
 
     def update_questions(self, id_, version, questions, replace=False):
         self.assert_ready()
@@ -1786,8 +1773,6 @@ class Review:
         response_basis = None
         if kind == 'response':
             readiness = self.response_readiness(effective_questions, deps)
-            if not readiness['ready']:
-                raise Conflict('回复尚不可撰写：' + readiness['reason'] + '；正文编号：' + ','.join(readiness['blockers']) + '；问题：' + ','.join(readiness.get('questions', [])))
             response_basis = readiness['basis']
         id_ = rework
         if not id_:
@@ -2070,14 +2055,6 @@ class Review:
                     raise Conflict('ID is missing or already decided')
                 if expected_versions is not None and expected_versions.get(id_) != edit['versions'][-1]:
                     raise Conflict('Displayed candidate is stale; reopen the latest version before deciding')
-                if edit['kind'] == 'response' and id_ in accept:
-                    readiness = self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
-                    if readiness['ready'] and edit.get('freshness') == 'needs-recheck':
-                        readiness = {**readiness, 'ready': False, 'reason': '正文或依赖已变化，回复需要重新适配'}
-                    if readiness['ready'] and edit.get('questions') and 'response_basis' not in edit:
-                        readiness = {'ready': False, 'reason': '既有回复需要按已接收正文重新适配', 'blockers': []}
-                    if not readiness['ready']:
-                        raise Conflict('回复尚不可审核：' + readiness['reason'] + '；正文编号：' + ','.join(readiness['blockers']))
                 rel = edit['file']
                 if rel not in sources:
                     sources[rel] = self.read(rel)
@@ -2268,10 +2245,8 @@ class Review:
                   "original": self.contents(version, "original.tex"), "candidate": self.contents(version, "candidate.tex")}
         if edit.get('kind') == 'response':
             readiness = self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))
-            if readiness['ready'] and edit.get('freshness') == 'needs-recheck':
-                readiness = {**readiness, 'ready': False, 'reason': '正文或依赖已变化，回复需要重新适配'}
-            if readiness['ready'] and edit.get('questions') and 'response_basis' not in edit:
-                readiness = {**readiness, 'ready': False, 'reason': '既有回复需要按已接收正文重新适配'}
+            if edit.get('freshness') == 'needs-recheck':
+                readiness['reason'] = '关联正文或依赖已变化，请核对回复'
             result['response_readiness'] = readiness
         shown = json.loads(self.contents(version, 'span.json'))
         started = time.perf_counter()
@@ -2809,7 +2784,7 @@ class Review:
             readiness = self.response_readiness([question])
             needs_review = any(edit.get('freshness') == 'needs-recheck' or
                                'response_basis' not in edit or
-                               not self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['ready']
+                               bool(self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['reason'])
                                for _, edit in active_responses)
             for _, edit in active_responses:
                 if edit['status'] == 'accepted':
@@ -2819,8 +2794,6 @@ class Review:
                         needs_review = True
             if any(edit['status'] in PENDING for _, edit in manuscript):
                 phase = '正文审核中'
-            elif not readiness['ready']:
-                phase = '正文待处理'
             elif any(edit['status'] in PENDING for _, edit in responses):
                 phase = '回复审核中'
             elif active_responses and needs_review:
@@ -2987,7 +2960,6 @@ def main():
     p.add_argument('--id', required=True)
     p.add_argument('--version', required=True)
     p.add_argument('--replace', action='store_true', help='Explicitly replace all existing associations; otherwise append/deduplicate')
-    sub.add_parser('confirm-response-exception', help='Author confirms an exact question needs no manuscript modification; JSON question on stdin')
     p = sub.add_parser("decide")
     p.add_argument("--accept", nargs="*", default=[])
     p.add_argument("--reject", nargs="*", default=[])
@@ -3154,17 +3126,6 @@ def dispatch(r, args):
         elif args.command == 'link-questions':
             spec = json.loads(sys.stdin.read())
             updated, result = r.update_questions(args.id, args.version, spec['questions'], replace=args.replace)
-        elif args.command == 'confirm-response-exception':
-            question = json.loads(sys.stdin.read())
-            updated, result = r.confirm_response_exception(question)
-            if args.apply:
-                from review_host_client import HostError, HostSession
-                try:
-                    with HostSession(r.repo) as host:
-                        host.confirm_response_exception(digest(r.raw), result['question'])
-                        host.check()
-                except (HostError, OSError) as error:
-                    raise Conflict('无法获得作者确认：' + str(error)) from error
         elif args.command == 'relocate':
             updated, result = r.relocate(args.id, args.version, json.loads(sys.stdin.read()))
         elif args.command == 'review-batch':

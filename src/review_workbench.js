@@ -46,19 +46,14 @@ function nextQuestionItem(rows, eligible, key, directory, filter) {
         }
         const items = eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         const manuscript = items.find(value => value.kind === 'manuscript');
-        const item = manuscript || (row.readiness?.ready === false ? undefined : items.find(value => value.kind === 'response' && value.readiness?.ready !== false));
+        const item = manuscript || items.find(value => value.kind === 'response');
         if (item) return {row, item};
-        if (['可撰写回复','回复待更新','正文待处理','正文审核中','回复审核中'].includes(row.phase)) return {row};
+
     }
 }
 
 function questionPhaseMessage(row) {
-    const blockers = [...new Set([...(row.readiness?.blockers || []),...(row.blockedResponses || []).flatMap(e=>e.readiness.blockers || [])])];
-    if (row.blockedResponses?.length) return '共享回复关联的问题尚有正文未就绪：' + [...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、') + '；等待正文：' + blockers.join('、') + '。';
-    if (row.phase === '回复审核中' && row.needsReview) return '现有待审回复需要按已接收正文重新适配；可查看并按原编号准备返修。';
-    if (row.phase === '可撰写回复') return '正文已接收；可准备撰写此问题的回复。';
-    if (row.phase === '回复待更新') return '正文已接收；可准备更新此问题的回复。';
-    return '当前问题尚未就绪；请核对阶段及阻断原因。' + (blockers.length ? ' 等待正文：' + blockers.join('、') + '。' : '');
+    return row.needsReview ? '关联内容已变化，可查看并核对回复。' : '可准备回复候选；只有作者明确接收才写入回复信。';
 }
 
 function sameQuestionSnapshot(previous, current) {
@@ -145,8 +140,8 @@ button{max-width:100%;white-space:normal;overflow-wrap:anywhere}h3,h4,small,labe
 <dialog id="appearanceDialog" aria-labelledby="appearanceTitle"><form method="dialog"><div class="dialogHeading"><strong id="appearanceTitle">审核页外观</strong><button aria-label="关闭外观设置" class="secondary">关闭</button></div></form><div class="appearanceFields"><label>阅读字体<input id="style-fontFamily" data-style="fontFamily" list="fontChoices" placeholder="留空跟随 VS Code，或输入自定义字体"></label><button data-action="followFont" class="secondary">字体跟随 VS Code</button><datalist id="fontChoices"><option value="Microsoft YaHei, sans-serif"></option><option value="Arial, sans-serif"></option><option value="Georgia, serif"></option></datalist><label>阅读字号<input type="number" id="style-candidateFontSize" data-style="candidateFontSize" list="sizeChoices" min="10" max="32" step="1"></label><label>文字行高<input type="number" id="style-candidateLineHeight" data-style="candidateLineHeight" list="lineChoices" min="1" max="2.5" step="0.1"></label><label>按钮字号<input type="number" id="style-controlFontSize" data-style="controlFontSize" list="sizeChoices" min="10" max="24" step="1"></label><label>中文字号<input type="number" id="style-translationFontSize" data-style="translationFontSize" list="sizeChoices" min="10" max="32" step="1"></label><datalist id="sizeChoices"><option value="12"></option><option value="14"></option><option value="16"></option><option value="18"></option><option value="20"></option></datalist><datalist id="lineChoices"><option value="1.2"></option><option value="1.5"></option><option value="1.8"></option><option value="2"></option></datalist><label>内容间距<select id="style-cardLayout" data-style="cardLayout"><option value="compact">紧凑</option><option value="comfortable">宽松</option></select></label></div><small>更改后即时生效并保存。仅影响审核页，不修改论文、PDF 字号或全局 SKILL。源码编辑保持等宽字体。</small><div><button data-action="resetAppearance" class="secondary">恢复默认外观</button><span id="appearanceStatus" role="status"></span></div></dialog>
 
 <dialog id="directoryDialog" aria-labelledby="directoryTitle"><form method="dialog"><div class="dialogHeading"><strong id="directoryTitle">跳转审核项</strong><button class="secondary">关闭</button></div></form><div class="directoryFilters"><input id="directoryQuery" aria-describedby="directoryHint" aria-label="搜索审核项" placeholder="编号、位置、文件、R1-Q3…"><select id="directoryKind" aria-label="筛选文档"><option value="">全部文档</option><option value="manuscript">正文</option><option value="response">回复信</option></select><select id="directoryQueue" aria-label="审核队列"><option value="active">活跃</option><option value="deferred">暂缓</option><option value="all">全部</option></select><label><input id="directoryNotes" type="checkbox">有待处理批注</label></div><button data-action="clearFilter" class="secondary">清除筛选</button><small>上一项、下一项及接收后跳转遵循此筛选。</small><small id="titleStatus" role="status"></small><small id="directoryHint" role="status" aria-live="polite"></small><div><button data-action="selectAll" class="secondary">当前范围全选</button><button data-action="clearSelection" class="secondary">取消全选</button><span id="selectedCount" role="status">已选 0 项</span><button data-action="handoffSelected">所选批注 → Codex</button><button data-action="acceptBatch" data-write>接收所选方案</button></div><details><summary>为所选项写共同返修要求</summary><label>作用范围 <select id="batchNoteScope"><option value="whole">每项整项</option><option value="chosen">每项已选方案</option></select></label><label>意见用途 <select id="batchPurpose">${purposes}</select></label><textarea id="batchNote" aria-label="共同返修要求"></textarea><button data-action="batchNote" data-write>保存共同要求</button><small>每项单独保存一条批注；不接收、不发送。</small></details><details><summary>预览所选接收项</summary><pre id="batchPreview"></pre></details><details><summary>预览同位置合并正文</summary><div id="insertionPreview"></div></details><div id="staleSelections"></div><div id="directoryResults"></div></dialog>
-<div id="questionStage" hidden><span id="questionStageText"></span> <button data-action="prepareResponse" class="secondary" hidden>准备撰写回复</button> <button data-action="confirmResponseException" class="secondary" hidden>本题无需修改正文，可准备回复候选</button></div>
-<div id="layout"><main><section id="questionModeView" hidden><label>查找问题 <input id="questionQuery" placeholder="编号、文件或原文"></label><label>阶段 <select id="questionPhaseFilter"><option value="">全部阶段</option></select></label><label>核对 <select id="questionCheckFilter"><option value="">全部核对状态</option><option value="checked">本轮已核对</option><option value="recheck">需再核对</option><option value="unchecked">尚未核对</option></select></label><label>问题 <select id="questionModeChoice" aria-label="选择完整审稿问题"></select></label><small id="questionFilterStatus"></small><div id="questionModeQuote" class="review-text"></div><div id="questionComposerDock"></div><div class="questionFilters"><label>显示 <select id="questionViewStyle"><option value="snippets">变更片段</option><option value="full">全文对照</option></select></label><label>变化标记 <select id="questionType"><option value="">全部变化</option><option value="number">数字</option><option value="citation">引用键</option><option value="math">公式或符号</option><option value="term">保留术语</option><option value="rework">返修</option><option value="conflict">定位冲突</option></select></label></div><p id="questionModeScope"></p><div class="questionBatch"><button data-action="questionSelectAll" class="secondary">选择当前问题可操作项</button><button data-action="questionClear" class="secondary">取消当前问题已选</button><span id="questionSelectionScope"></span><button data-action="questionNotes" class="secondary">查看本问题关联批注</button><button data-action="questionAccept" data-write>接收当前问题已选</button><button data-action="questionAcceptAll" data-write>接收全部已选</button><button data-action="directory" class="secondary">查看所选与共同返修</button></div><div id="questionModeCards"></div><div id="questionNotesDock"></div><details><summary>问题核对</summary><small>记录本轮核对，不自动认定科学问题已解决。</small><div id="questionTableRows"></div></details></section><div id="empty" hidden>当前没有可显示的审核项；可通过顶部编号目录清除筛选、选择其他项目，或用“Git 备份已接收修改”备份成果。</div><div id="review"><div class="reviewHeading"><h3 id="title"></h3><div class="optionActions"><button id="postpone" data-action="postpone" class="secondary">先放一边</button><button id="restorePostponed" data-action="restorePostponed" class="secondary" hidden>恢复到活跃队列</button><button data-action="previousChange" class="secondary" title="定位当前可见内容中的上一处实际差异">上处差异</button><button data-action="nextChange" class="secondary" title="定位当前可见内容中的下一处实际差异">下处差异</button><label class="comparisonControl">对照 <select id="comparisonChoice" aria-label="审核页对照方式"><option value="original">原文对照</option></select></label></div></div><small id="rankingNotice" hidden></small><p id="comparisonNotice" class="scopeSummary" hidden></p>
+<div id="questionStage" hidden><button data-action="prepareResponse" class="secondary" hidden>准备撰写回复</button></div>
+<div id="layout"><main><section id="questionModeView" hidden><label>查找问题 <input id="questionQuery" placeholder="编号、文件或原文"></label><label>问题 <select id="questionModeChoice" aria-label="选择完整审稿问题"></select></label><small id="questionFilterStatus"></small><div id="questionModeQuote" class="review-text"></div><div id="questionComposerDock"></div><div class="questionFilters"><label>显示 <select id="questionViewStyle"><option value="snippets">变更片段</option><option value="full">全文对照</option></select></label><label>变化标记 <select id="questionType"><option value="">全部变化</option><option value="number">数字</option><option value="citation">引用键</option><option value="math">公式或符号</option><option value="term">保留术语</option><option value="rework">返修</option><option value="conflict">定位冲突</option></select></label></div><p id="questionModeScope"></p><div class="questionBatch"><button data-action="questionSelectAll" class="secondary">选择当前问题可操作项</button><button data-action="questionClear" class="secondary">取消当前问题已选</button><span id="questionSelectionScope"></span><button data-action="questionNotes" class="secondary">查看本问题关联批注</button><button data-action="questionAccept" data-write>接收当前问题已选</button><button data-action="questionAcceptAll" data-write>接收全部已选</button><button data-action="directory" class="secondary">查看所选与共同返修</button></div><div id="questionModeCards"></div><div id="questionNotesDock"></div></section><div id="empty" hidden>当前没有可显示的审核项；可通过顶部编号目录清除筛选、选择其他项目，或用“Git 备份已接收修改”备份成果。</div><div id="review"><div class="reviewHeading"><h3 id="title"></h3><div class="optionActions"><button id="postpone" data-action="postpone" class="secondary">先放一边</button><button id="restorePostponed" data-action="restorePostponed" class="secondary" hidden>恢复到活跃队列</button><button data-action="previousChange" class="secondary" title="定位当前可见内容中的上一处实际差异">上处差异</button><button data-action="nextChange" class="secondary" title="定位当前可见内容中的下一处实际差异">下处差异</button><label class="comparisonControl">对照 <select id="comparisonChoice" aria-label="审核页对照方式"><option value="original">原文对照</option></select></label></div></div><small id="rankingNotice" hidden></small><p id="comparisonNotice" class="scopeSummary" hidden></p>
 <details id="stashedDrafts" hidden><summary>本机暂存草稿</summary><label>选择暂存 <select id="stashChoice"></select></label><p id="stashStatus"></p><div class="appearanceFields"><label>暂存时原文<pre id="stashOriginal" class="review-text"></pre></label><label>当前原文<pre id="stashCurrent" class="review-text"></pre></label></div><label>暂存内容<pre id="stashContents" class="review-text"></pre></label><button data-action="restoreStash" class="secondary">恢复草稿</button><button data-action="discardStash" class="secondary">放弃暂存</button></details><p id="locationConflict" role="alert" hidden></p><button data-action="relocate" class="secondary">用源文件当前选区修复位置</button><button id="repairBlock" data-action="repairBlock" class="secondary" hidden>修复或重新关联审核块</button><button id="syncBlock" data-action="syncBlock" class="secondary" hidden>重试自动同步</button><p id="intent" class="intent" hidden></p><section><h4>当前重点要求</h4><div id="questions"></div></section><div id="previousFeedbackDock"></div><details id="previousFeedback" open hidden><summary>上轮返修批注（只读对照）</summary><small>用来核对本版是否落实要求；不会自动成为本版待处理批注。</small><div id="previousNotes"></div></details><section class="reference"><h4>原文</h4><details id="oldBaseline" hidden><summary>草稿原有基准</summary><pre id="oldBaselineText"></pre></details><div id="original" class="review-text" data-side="original"></div><div id="originalZh" class="zh"></div><div id="currentBlockPanel" hidden><label for="currentBlock">最新正文块（选择范围以人工更新候选）</label><textarea id="currentBlock" readonly spellcheck="false"></textarea><button data-action="manualRebase" class="secondary">用选区人工更新候选</button></div><p id="draftStale" role="alert" hidden></p><button id="resetSourceDraft" data-action="resetSourceDraft" class="secondary" hidden>放弃原文草稿并载入最新</button><details id="blockEditor" hidden><summary>编辑当前原文块</summary><small>保存将修改正式正文，不代表接收候选；之后需核对受影响批注。</small><textarea id="blockSource" spellcheck="false"></textarea><button data-action="saveSource">保存当前原文</button></details></section>
 <div id="translateStatus"></div>
 <section id="options"></section><div id="composerDock"></div><p id="fewer"></p>
@@ -155,21 +150,11 @@ button{max-width:100%;white-space:normal;overflow-wrap:anywhere}h3,h4,small,labe
 ${assets.script ? `<script nonce="${nonce}" src="${assets.script}"></script>` : ''}<script nonce="${nonce}">${diff}</script><script nonce="${nonce}">${math}</script><script nonce="${nonce}">${boundedSelect.toString()}\n${filterItems.toString()}\n${batchEligible.toString()}\n${staleBatchSelections.toString()}\n${client}\nboundedSelect(document.getElementById('questionModeChoice'));boundedSelect(document.getElementById('stashChoice'));</script></body></html>`;
 }
 
-function phaseHtml(nonce) {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);padding:1em}button,select{margin:.4em}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit} #related article{padding:.5em;margin:.5em 0;background:var(--vscode-sideBar-background)} button{white-space:normal;max-width:100%;overflow-wrap:anywhere}label,h3{overflow-wrap:anywhere}*{box-sizing:border-box}input,select{max-width:100%}${boundedSelectCss}</style></head><body><h2>论文审核 · 问题阶段</h2><label>查找问题 <input id="query" placeholder="编号、文件或原文"></label><label>阶段 <select id="phaseFilter"><option value="">全部阶段</option></select></label><label>核对 <select id="checkFilter"><option value="">全部核对状态</option><option value="checked">本轮已核对</option><option value="recheck">需再核对</option><option value="unchecked">尚未核对</option></select></label><label>问题 <select id="choice" aria-label="选择完整审稿问题"></select></label><small id="matches"></small><p id="filter"></p><button id="clearFilter">清除筛选条件</button><h3 id="identity"></h3><pre id="quote"></pre><p id="phase"></p><h3>相关正文审核项</h3><div id="related"></div><p>确认仅登记本题无需修改正文；回复仍需准备候选并由作者审核、明确接收后才写入回复信。</p><button id="prepare">准备回复候选</button><button id="exception">确认本题无需修改正文，可准备回复候选</button><button id="back">返回审核项</button><button id="check">本轮已核对</button><button id="open" hidden>打开待审候选</button><p id="status" role="status"></p><script nonce="${nonce}">
-    ${boundedSelect.toString()}
-    const api=acquireVsCodeApi(), instance=String(Date.now())+Math.random(); let rows=[],session,scope,selected='';
-    const el=id=>document.getElementById(id), send=(type,extra={})=>api.postMessage({type,instance,session,...scope,...extra});
-    boundedSelect(el('choice'));
-    function draw(){const row=rows.find(r=>r.key===selected);if(!row)return;el('choice').value=selected;el('identity').textContent=row.question.id+' · '+row.question.file;el('quote').textContent=row.question.quote;const related=el('related');related.replaceChildren();const entries=row.entries.filter(e=>e.kind==='manuscript');if(!entries.length&&!row.blocks?.length)related.textContent='没有已关联的正文审核项或正文块。';for(const block of row.blocks||[]){const article=document.createElement('article'),heading=document.createElement('strong'),text=document.createElement('pre');heading.textContent=(block.manuscript?'关联正文块 · ':'关联块 · ')+block.file;text.textContent=block.text||'请在该文件中查看关联块。';article.append(heading,text);related.appendChild(article);}for(const entry of entries){const article=document.createElement('article'),heading=document.createElement('strong'),text=document.createElement('pre');heading.textContent=entry.id+' · '+entry.file+' · '+entry.status;article.appendChild(heading);if(entry.card){text.textContent=entry.card.original;article.appendChild(text);const button=document.createElement('button');button.textContent='查看此审核项';button.onclick=()=>send('phaseOpen',{questionKey:row.key,snapshot:row.snapshot,target:entry.id,version:entry.version});article.appendChild(button);}related.appendChild(article);}el('phase').textContent=row.question.id+' · '+(row.phase||'关联待核对')+(!row.readiness?.ready&&row.readiness?.reason?' · '+row.readiness.reason:'')+((row.readiness?.blockers||[]).length?' · 等待正文 '+row.readiness.blockers.join('、'):'')+(row.blockedResponses?.length?' · 共享回复等待正文 '+row.blockedResponses.flatMap(e=>e.readiness.blockers||[]).join('、')+' · 关联问题 '+[...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、'):'')+(row.needsReview?' · 回复需重新适配或复核':'')+(row.checked?' · 本轮已核对':row.recheck?' · 需再核对':'');el('prepare').hidden=!row.blockedResponses?.length&&!['可撰写回复','回复待更新'].includes(row.phase)&&!(row.phase==='回复审核中'&&row.needsReview);el('prepare').textContent=row.blockedResponses?.length?'准备正文返修':row.phase==='回复待更新'?'准备更新回复':row.phase==='回复审核中'?'准备回复返修':'准备撰写回复';el('exception').hidden=!!row.readiness?.ready||row.readiness?.reason==='关联问题待核对'||row.phase==='正文审核中';}
-    function populate(){const phase=el('phaseFilter'),old=phase.value;phase.replaceChildren();for(const value of ['',...new Set(rows.map(r=>r.phase||'关联待核对'))]){const o=document.createElement('option');o.value=value;o.textContent=value||'全部阶段';phase.appendChild(o);}phase.value=[...phase.options].some(o=>o.value===old)?old:'';const q=el('query').value.trim().toLocaleLowerCase(),check=el('checkFilter').value,visible=rows.filter(r=>[r.question.id,r.question.file,r.question.quote].some(v=>v.toLocaleLowerCase().includes(q))&&(!phase.value||(r.phase||'关联待核对')===phase.value)&&(!check||(r.checked?'checked':r.recheck?'recheck':'unchecked')===check));el('choice').replaceChildren();const current=rows.find(r=>r.key===selected);if(current&&!visible.includes(current)){const o=document.createElement('option');o.value=current.key;o.textContent=current.question.id+' · '+current.question.file+'（当前问题，不在筛选结果中）';el('choice').appendChild(o);}for(const row of visible){const o=document.createElement('option');o.value=row.key;o.textContent=row.question.id+' · '+row.question.file+(rows.filter(r=>r.question.id===row.question.id&&r.question.file===row.question.file).length>1?' · '+row.question.quote:'');el('choice').appendChild(o);}el('matches').textContent='匹配 '+visible.length+' / '+rows.length+' 个问题';draw();}
-    for(const id of ['query','phaseFilter','checkFilter'])el(id).addEventListener(id==='query'?'input':'change',populate);
-    el('choice').onchange=()=>{selected=el('choice').value;draw();send('phaseSelect',{questionKey:selected});};
-    el('clearFilter').onclick=()=>send('phaseClearFilter');el('back').onclick=()=>send('phaseBack');
-    for(const [id,type] of [['prepare','phasePrepare'],['exception','phaseException'],['check','phaseCheck']])el(id).onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send(type,{questionKey:row.key,snapshot:row.snapshot});};
-    el('open').onclick=()=>{const row=rows.find(r=>r.key===selected);if(row)send('phaseOpen',{questionKey:row.key,snapshot:row.snapshot});};
-    window.addEventListener('message',({data:m})=>{if(m.type==='phaseContent'){scope=m.scope;session=m.session;rows=m.questions;selected=rows.some(r=>r.key===m.selected)?m.selected:rows[0]?.key;populate();const f=m.filter;el('filter').textContent='当前筛选：搜索 '+(f.query||'全部')+' · 类型 '+({manuscript:'正文',response:'回复'}[f.kind]||'全部')+' · 批注 '+(f.notes?'仅有批注':'全部');el('clearFilter').disabled=!(f.query||f.kind||f.notes);el('open').hidden=!m.hasCandidates;draw();}else if(m.type==='phaseResult')el('status').textContent=m.message;else if(m.type==='phaseClosed'){for(const id of ['choice','prepare','exception','check','open','clearFilter'])el(id).disabled=true;el('status').textContent=m.message;}});
-    api.postMessage({type:'phaseReady',instance});</script></body></html>`;
+function emptyHtml(nonce) {
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);padding:1em}button{white-space:normal}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}details{margin:1em 0}</style></head><body><h2>论文审核</h2><p>当前没有待审候选。</p><div id="questions"></div><p id="status" role="status"></p><script nonce="${nonce}">
+    const api=acquireVsCodeApi(),instance=String(Date.now())+Math.random();let scope,session;
+    window.addEventListener('message',({data:m})=>{if(m.type==='emptyContent'){scope=m.scope;session=m.session;const root=document.getElementById('questions');root.replaceChildren();if(m.questions.length){const title=document.createElement('p');title.textContent='已关联的审稿问题';root.appendChild(title);}for(const row of m.questions){const d=document.createElement('details'),summary=document.createElement('summary'),quote=document.createElement('pre'),button=document.createElement('button');summary.textContent=row.question.id+' · '+row.question.file;quote.textContent=row.question.quote;button.textContent='准备回复候选';button.onclick=()=>api.postMessage({type:'emptyPrepare',instance,session,...scope,questionKey:row.key,snapshot:row.snapshot});d.append(summary,quote,button);d.open=row.key===m.selected;root.appendChild(d);}}else if(m.type==='emptyResult')document.getElementById('status').textContent=m.message;});
+    api.postMessage({type:'emptyReady',instance});</script></body></html>`;
 }
 
 function createWorkbench(vscode, context, services) {
@@ -463,22 +448,7 @@ function createWorkbench(vscode, context, services) {
         const row = original && questionTable(c).find(item => item.key === original.key);
         const related = row && eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         let next = related?.find(item => item.kind === 'manuscript');
-        if (!next && row && action === 'accept' && kind === 'manuscript' &&
-            (['可撰写回复','回复待更新'].includes(row.phase) || row.phase === '回复审核中' && navigationFilter.kind === 'manuscript')) {
-            hasPending = false;
-            return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true,
-                message:row.phase === '回复待更新' ? '正文已接收；可准备更新此问题的回复。' : row.phase === '可撰写回复' ? '正文已接收；可准备撰写此问题的回复。请自行触发交接。' : '正文已接收；回复已就绪，当前筛选仅显示正文。'});
-        }
-        if (!next && row && ['正文待处理','正文审核中'].includes(row.phase)) {
-            hasPending = false;
-            return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true,
-                message:'正文尚未就绪；请核对阻断编号、返修或由作者确认无需修改。'});
-        }
-        if (!next && row?.phase === '回复审核中' && related?.some(item => item.kind === 'response' && item.readiness?.ready === false)) {
-            hasPending = false;
-            return post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(row)});
-        }
-        if (!next) next = related?.find(item => item.kind === 'response' && item.readiness?.ready !== false);
+        if (!next) next = related?.find(item => item.kind === 'response');
         if (!next && original) {
             const following = nextQuestionItem(questionTable(c), eligible, original.key, directory(c), navigationFilter);
             if (following) {
@@ -536,10 +506,10 @@ function createWorkbench(vscode, context, services) {
     function sendPhases() {
         const session=services.session(active), rows=questionTable(active);
         const saved=context.workspaceState.get('reviewQuestionPosition', {})[JSON.stringify([active.repo,active.owner])];
-        post({type:'phaseContent',scope:{repo:active.repo,owner:active.owner},session,questions:rows,
+        post({type:'emptyContent',scope:{repo:active.repo,owner:active.owner},session,questions:rows,
             selected:questionPosition || (saved?.session===session ? saved.key : ''),hasCandidates:lastRecords.size>0,filter:navigationFilter});
     }
-    async function showPhases(scope, questionKey = '', records = new Map()) {
+    async function showEmpty(scope, questionKey = '', records = new Map()) {
         if (!await allowSwitch()) return;
         if (questionKey && !questionTable(scope).some(row=>row.key===questionKey)) throw new Error('问题已变化，请重新选择。');
         const previous = active?.id && active.repo === scope.repo && active.owner === scope.owner ? {...active} : undefined;
@@ -554,7 +524,7 @@ function createWorkbench(vscode, context, services) {
                 lastRecords=new Map();pendingSynchronized.clear();showRequest++;uiState=notice=client=reading=relatedReturn=restoredDraft=batchScope=pendingCardAction=pendingQuestion=pendingAdaptation=undefined;
                 batchItems=[];translationEpoch++;translations.clear();questionTranslations.clear();questionVisible.clear();paragraphVisible.clear();questionView='';});
         } else panel.reveal();
-        panel.webview.html=phaseHtml(crypto.randomBytes(16).toString('hex'));
+        panel.webview.html=emptyHtml(crypto.randomBytes(16).toString('hex'));
     }
     async function allowSwitch() {
         if (!dirty && !noteDirty) return true;
@@ -797,35 +767,14 @@ function createWorkbench(vscode, context, services) {
     async function receive(message) {
         if (closedScope) return;
         if (phaseOnly) {
-            if (message.type==='phaseReady') {client=message.instance;ready=true;sendPhases();return;}
-            if (!active || message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==services.session(active)) return;
-            if (message.type==='phaseClearFilter') {navigationFilter={...navigationFilter,query:'',kind:'',notes:false};sendPhases();return;}
-            if (message.type==='phaseBack') {const target=phaseReturn;phaseReturn=undefined;if (target && lastRecords.has(target.id)) return show(target); return;}
+            if (message.type==='emptyReady') {client=message.instance;ready=true;sendPhases();return;}
+            if (!active || message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.session!==services.session(active) || message.type!=='emptyPrepare') return;
             const row=questionTable(active).find(item=>item.key===message.questionKey);
-            if (!row) return;
-            if (message.type==='phaseSelect') {
-                questionPosition=row.key;
-                const positions={...context.workspaceState.get('reviewQuestionPosition',{})};
-                positions[JSON.stringify([active.repo,active.owner])]={session:message.session,key:row.key};
-                await context.workspaceState.update('reviewQuestionPosition',positions);return;
-            }
-            if (!['phaseOpen','phasePrepare','phaseException','phaseCheck'].includes(message.type)) return;
-            if (row.snapshot!==message.snapshot) return post({type:'phaseResult',message:'问题已变化，请重新核对。'});
-            if (message.type==='phaseOpen') {
-                const items=filterItems(directory(active),{...navigationFilter,queue:'active'}).filter(item=>item.source_match!==false && row.entries.some(entry=>entry.id===item.id && entry.version===item.version));
-                const next=message.target ? items.find(item=>item.id===message.target && item.version===message.version) : items.find(item=>item.kind==='manuscript') || (row.readiness?.ready!==false && !row.blockedResponses?.length && items.find(item=>item.kind==='response'));
-                if (!next) return post({type:'phaseResult',message:'当前问题没有可审核的活跃候选，请核对阶段和筛选。'});
-                return show(lastRecords.get(next.id).c);
-            }
-            if (message.type==='phaseCheck') {
-                const scope=JSON.stringify([active.repo,active.owner,message.session]),saved={...context.workspaceState.get('reviewQuestionChecks',{})};
-                saved[scope]={...saved[scope],[row.key]:row.snapshot};await context.workspaceState.update('reviewQuestionChecks',saved);sendPhases();return;
-            }
+            if (!row || row.snapshot!==message.snapshot) return post({type:'emptyResult',message:'问题已变化，请重新打开。'});
             try {
-                const action=message.type==='phaseException'?'exception':row.blockedResponses?.length?'manuscript':row.phase==='回复待更新'?'update':row.phase==='回复审核中'?'review':'prepare';
-                const result=await services.responseAction(active,row.question,message.session,action);
-                post({type:'phaseResult',message:result});
-            } catch(error) {post({type:'phaseResult',message:error.message});}
+                const action=row.entries.some(e=>e.kind==='response' && ['pending','rework'].includes(e.status))?'review':row.phase==='回复待更新'?'update':'prepare';
+                post({type:'emptyResult',message:await services.responseAction(active,row.question,message.session,action)});
+            } catch(error) {post({type:'emptyResult',message:error.message});}
             return;
         }
         if (message.type === 'checkUpdates') {
@@ -1109,14 +1058,13 @@ function createWorkbench(vscode, context, services) {
             }
             if (message.type === 'recoverPDF') {await services.recoverPDF(c);return post({type:'result',message:'已安排更新受影响的审核 PDF。'});}
             if (message.type === 'finish') {await services.finish(c); return post({type: 'result', message: '结束审核操作已返回，请核对备份结果。'});}
-            if (message.type === 'prepareResponse' || message.type === 'confirmResponseException') {
+            if (message.type === 'prepareResponse') {
                 if (dirty || noteDirty) throw new Error('请先保存候选和批注，草稿已保留。');
                 const session = services.session(c), row = questionTable(c).find(item => item.key === message.questionKey);
                 if (!session || session !== message.session || !row || row.snapshot !== message.snapshot) throw new Error('问题或审核批次已变化，请重新核对。');
-                if (message.type === 'confirmResponseException') return showPhases(c, row.key, lastRecords);
                 const request = showRequest;
                 const result = await services.responseAction(c, row.question, session,
-                    row.blockedResponses?.length ? 'manuscript' : row.phase === '回复待更新' ? 'update' : row.phase === '回复审核中' ? 'review' : 'prepare');
+                    row.entries.some(e=>e.kind==='response' && ['pending','rework'].includes(e.status)) ? 'review' : row.phase === '回复待更新' ? 'update' : 'prepare');
                 if (request === showRequest && panel === operationPanel && services.session(c) === session) {
                     post({type:'responsePhase', questionKey:row.key, questions:questionTable(c), message:result});
                 }
@@ -1180,16 +1128,6 @@ function createWorkbench(vscode, context, services) {
                 if (valid(c) && panel === operationPanel && services.session(c) === session)
                     return post({type:'batchNoteSaved', text:message.text, purpose:message.purpose === undefined ? 'revision' : message.purpose, scope:message.scope || 'whole', items, message:'共同要求已逐项保存；未发送或接收。'});
                 return vscode.window.showInformationMessage('共同要求已逐项保存；未发送或接收。');
-            }
-            if (message.type === 'checkQuestion') {
-                const row = questionTable(c).find(item => item.key === message.questionKey);
-                if (!row || row.snapshot !== message.snapshot) throw new Error('关联或批注已变化，请重新核对问题。');
-                const session = services.session(c), scope = JSON.stringify([c.repo,c.owner,session]);
-                const saved = {...context.workspaceState.get('reviewQuestionChecks', {})};
-                saved[scope] = {...saved[scope], [row.key]:row.snapshot};
-                await context.workspaceState.update('reviewQuestionChecks', saved);
-                if (valid(c) && panel === operationPanel && services.session(c) === session) post({type:'questionRows', questions:questionTable(c)});
-                return;
             }
             if (message.type === 'questionEntry') {
                 const row = questionTable(c).find(item => item.key === message.questionKey);
@@ -1407,7 +1345,7 @@ function createWorkbench(vscode, context, services) {
                 const deferred=context.workspaceState ? postponed(c) : [];
                 const conflicts=items.flatMap(item=>{
                     const record=lastRecords.get(item.id);
-                    const reason=!record || record.c.version!==item.version ? '选中项已过期，请重新核对。' : deferred.includes(item.id) ? '本项已暂缓，请先恢复。' : record.data.source_match===false ? (record.data.conflict || '原文位置冲突，请先核对。') : record.data.response_readiness?.ready===false ? record.data.response_readiness.reason : undefined;
+                    const reason=!record || record.c.version!==item.version ? '选中项已过期，请重新核对。' : deferred.includes(item.id) ? '本项已暂缓，请先恢复。' : record.data.source_match===false ? (record.data.conflict || '原文位置冲突，请先核对。') : undefined;
                     return reason ? [{id:item.id,error:reason}] : [];
                 });
                 if (conflicts.length) return post({type:'batchConflicts',conflicts,message:'预检未通过，未接收任何项。'});
@@ -1430,16 +1368,7 @@ function createWorkbench(vscode, context, services) {
                 const updatedQuestion = question && questionTable(c).find(row => row.key === question.key);
                 const relatedIds = new Set(question?.entries.map(entry=>entry.id) || []);
                 let next = question ? eligible.find(item=>relatedIds.has(item.id) && item.kind === 'manuscript') : eligible[0];
-                if (!next && updatedQuestion && (['可撰写回复','回复待更新'].includes(updatedQuestion.phase) ||
-                    updatedQuestion.phase === '回复审核中' && navigationFilter.kind === 'manuscript' ||
-                    ['正文待处理','正文审核中'].includes(updatedQuestion.phase))) {
-                    return post({type:'responsePhase', questionKey:updatedQuestion.key, questions:questionTable(c), unavailable:true,
-                        message:updatedQuestion.phase === '可撰写回复' ? '正文已接收；可准备撰写此问题的回复。' : '当前问题仍需核对，请查看阶段及阻断原因。'});
-                }
-                if (!next && updatedQuestion?.phase === '回复审核中' && eligible.some(item=>relatedIds.has(item.id) && item.kind==='response' && item.readiness?.ready===false)) {
-                    return post({type:'responsePhase', questionKey:updatedQuestion.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(updatedQuestion)});
-                }
-                if (!next && question) next = eligible.find(item=>relatedIds.has(item.id) && item.readiness?.ready!==false);
+                if (!next && question) next = eligible.find(item=>relatedIds.has(item.id));
                 if (!next && question) {
                     const following=nextQuestionItem(questionTable(c),eligible,question.key,remaining,navigationFilter);
                     if (following) {
@@ -1517,7 +1446,24 @@ function createWorkbench(vscode, context, services) {
         else post({type:'openAdaptation', c:active, session:target.session});
     }
     context.subscriptions.push({dispose() {panel?.dispose();}});
-    return {show, showPhases, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
+    async function openQuestion(scope, questionKey, records) {
+        const row=questionTable(scope).find(item=>item.key===questionKey);
+        if (!row) throw new Error('问题已变化，请重新选择。');
+        const entry=row.entries.find(item=>records.has(item.id) && records.get(item.id).c.version===item.version);
+        if (!entry) return showEmpty(scope,questionKey,records);
+        const target=records.get(entry.id).c;
+        if (active && key(active)!==key(target) && !await allowSwitch()) return;
+        reviewMode='question';questionPosition=questionKey;lastRecords=records;
+        await context.globalState?.update('reviewMode','question');
+        if (context.workspaceState) {
+            const positions={...context.workspaceState.get('reviewQuestionPosition',{})};
+            positions[JSON.stringify([scope.repo,scope.owner])]={session:services.session(scope),key:questionKey};
+            await context.workspaceState.update('reviewQuestionPosition',positions);
+        }
+        await show(target,undefined,false,true);
+        focusQuestion({repo:scope.repo,owner:scope.owner,session:services.session(scope),questionKey,id:entry.id,version:entry.version});
+    }
+    return {show, showEmpty, openQuestion, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
         projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'phaseClosed':'unavailable',message});closedScope=true;showRequest++;}},
         setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
         decisionsCompleted(items,session) {

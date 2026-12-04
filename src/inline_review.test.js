@@ -522,7 +522,7 @@ test('saved related sources refresh stages even without pending cards', async ()
     f.edit.status='accepted';f.edit.questions=questions;
     f.cardsTransform=p=>({...p,sources:{},stage_sources:Object.fromEntries([f.file,...questions.map(q=>path.join(f.root,q.file))].map(file=>[path.basename(file),fs.readFileSync(file,'utf8')])),
         question_stages:questions.map(q=>({question:q,phase:fs.readFileSync(path.join(f.root,q.file),'utf8')===q.quote?'本轮审核结束':'正文待处理',readiness:{ready:fs.readFileSync(path.join(f.root,q.file),'utf8')===q.quote,blockers:[]}}))});
-    await f.ui.refresh({repo:f.root,owner:'reply.tex'});await f.ui.open();await f.receive({type:'phaseReady',instance:'phase'});
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});await f.ui.open();await f.receive({type:'emptyReady',instance:'phase'});
     let count=f.backendCalls.length;const unrelated=path.join(f.root,'unrelated.txt');fs.writeFileSync(unrelated,'Other','utf8');
     await f.savedDocument({...f.document,uri:{scheme:'file',fsPath:unrelated}});assert.equal(f.backendCalls.length,count);
     f.value=f.value.replace('First sentence.','Changed sentence.');fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
@@ -530,22 +530,17 @@ test('saved related sources refresh stages even without pending cards', async ()
     for(const q of questions){const file=path.join(f.root,q.file);fs.writeFileSync(file,'Changed '+q.quote,'utf8');
         await f.savedDocument({...f.document,uri:{scheme:'file',fsPath:file}});
         assert(f.backendCalls.slice(count).some(call=>call.args.includes('cards')));count=f.backendCalls.length;}
-    assert.equal(f.packets.findLast(packet=>packet.type==='phaseContent').questions[0].phase,'正文待处理');
+    assert.equal(f.packets.findLast(packet=>packet.type==='emptyContent').questions[0].phase,'正文待处理');
 });
 
-test('workbench reopens question stages with no pending candidates', async () => {
+test('workbench reopens the empty review and preserves exact registered questions', async () => {
     const f=hostFixture({questionStore:true});await f.ui.ready;
     const question={id:'Q2',file:path.basename(f.file),quote:'Precise reviewer question'};
     f.edit.status='accepted';f.cardsTransform=packet=>({...packet,question_stages:[{question,phase:'可撰写回复',readiness:{ready:true,blockers:[]}}]});
-    const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);await f.ui.open();
-    await f.receive({type:'phaseReady',instance:'phase'});
-    assert.equal(f.packets.findLast(m=>m.type==='phaseContent').questions[0].question.id,'Q2');
-    f.closePanel();await f.ui.open();await f.receive({type:'phaseReady',instance:'reopened'});
-    assert.equal(f.packets.findLast(m=>m.type==='phaseContent').questions[0].question.id,'Q2');
-    f.allCards.a={...structuredClone(f.data),edit:{...structuredClone(f.edit),status:'pending',kind:'response',questions:[question]}};
-    await f.ui.refresh(scope);const row=f.packets.findLast(m=>m.type==='phaseContent').questions[0];
-    await f.receive({type:'phaseOpen',instance:'reopened',repo:f.root,owner:'reply.tex',session:'batch',questionKey:row.key,snapshot:row.snapshot});
-    await f.receive({type:'ready',instance:'candidate'});assert.equal(f.packets.findLast(m=>m.type==='content').c.id,'a');
+    const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);await f.ui.open();await f.receive({type:'emptyReady',instance:'empty'});
+    assert.equal(f.packets.findLast(m=>m.type==='emptyContent').questions[0].question.id,'Q2');
+    f.closePanel();await f.ui.open();await f.receive({type:'emptyReady',instance:'reopened'});
+    assert.equal(f.packets.findLast(m=>m.type==='emptyContent').questions[0].question.id,'Q2');
 });
 
 test('directory shows unmatched question without offering invalid exception', async () => {
@@ -553,37 +548,21 @@ test('directory shows unmatched question without offering invalid exception', as
     const q={id:'Q1',file:'paper.tex',quote:'First sentence.'};f.edit.status='accepted';f.edit.questions=[q];
     let reason='关联问题待核对';f.cardsTransform=p=>({...p,question_stages:[{question:q,phase:'正文待处理',readiness:{ready:false,reason,blockers:[]}}]});
     await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    assert(f.rows().some(row=>String(row.label).includes('关联问题待核对')&&!row.command));
+    assert(f.rows().some(row=>row.command?.command==='localLatex.openReviewQuestion' && String(row.label).includes('查看问题')));
     assert(!f.rows().some(row=>row.command?.arguments?.[0]?.action==='exception'));
     reason='正文修改被拒绝';await f.ui.refresh({repo:f.root,owner:'reply.tex'});
-    assert(f.rows().some(row=>row.command?.command==='localLatex.reviewResponseStage' && String(row.label).includes('查看是否需要修改正文')));
+    assert(f.rows().some(row=>row.command?.command==='localLatex.openReviewQuestion' && String(row.label).includes('查看问题')));
 });
 
-test('phase page opens only selected question and editor shortcut targets its source', async () => {
+test('question row opens the exact question in the normal review', async () => {
     const f=hostFixture({questionStore:true});await f.ui.ready;
-    const q1={id:'Q1',file:'paper.tex',quote:'First'},q2={id:'Q2',file:'paper.tex',quote:'Second'},q3={id:'Q3',file:'paper.tex',quote:'Third'};
-    f.edit.status='accepted';f.edit.questions=[q1];
-    f.cardsTransform=p=>({...p,question_stages:[q1,q2,q3].map(q=>({question:q,phase:'回复审核中',readiness:{ready:true,blockers:[]}}))});
-    const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);await f.ui.open();await f.receive({type:'phaseReady',instance:'phase'});
-    const qkey=q=>JSON.stringify([q.id,q.file,q.quote]);
-    await f.receive({type:'phaseSelect',instance:'phase',...scope,session:'batch',questionKey:qkey(q2)});
-    for(const [id,q,kind] of [['a',q1,'response'],['b',q2,'response'],['2',q2,'manuscript']])f.allCards[id]={...structuredClone(f.data),edit:{...structuredClone(f.edit),status:'pending',kind,questions:[q]}};
-    await f.ui.refresh(scope);let rows=f.packets.findLast(m=>m.type==='phaseContent').questions;
-    let row=rows.find(r=>r.key===qkey(q3));await f.receive({type:'phaseOpen',instance:'phase',...scope,session:'batch',questionKey:row.key,snapshot:row.snapshot});
-    assert.equal(f.ui.workbench.active.id,undefined);assert.match(f.packets.findLast(m=>m.type==='phaseResult').message,/没有可审核/);
-    row=rows.find(r=>r.key===qkey(q2));await f.receive({type:'phaseOpen',instance:'phase',...scope,session:'batch',questionKey:row.key,snapshot:row.snapshot});
-    assert.equal(f.ui.workbench.active.id,'2');
-    f.allCards['2'].edit.status='accepted';await f.ui.workbench.showPhases(scope);await f.receive({type:'phaseReady',instance:'phase2'});await f.ui.refresh(scope);
-    rows=f.packets.findLast(m=>m.type==='phaseContent').questions;row=rows.find(r=>r.key===qkey(q2));
-    await f.receive({type:'phaseOpen',instance:'phase2',...scope,session:'batch',questionKey:row.key,snapshot:row.snapshot});assert.equal(f.ui.workbench.active.id,'b');
-
-    const g=hostFixture({questionStore:true});await g.ui.ready;g.edit.status='accepted';g.edit.questions=[q1];
-    g.cardsTransform=p=>({...p,question_stages:[{question:q1,phase:'可撰写回复',readiness:{ready:true,blockers:[]}}]});
-    await g.ui.refresh({repo:g.root,owner:'reply.tex'});await g.ui.open();await g.receive({type:'phaseReady',instance:'phase'});
-    g.allCards['2']={...structuredClone(g.data),options:[g.data.options[0]],edit:{...structuredClone(g.edit),status:'pending',questions:[q1]}};
-    await g.ui.refresh({repo:g.root,owner:'reply.tex'});g.editor.selection={start:g.value.indexOf('First'),end:g.value.indexOf('First'),isEmpty:true};
-    await g.handlers.get('localLatex.inlineAccept')();
-    assert(g.backendCalls.some(call=>call.args.includes('decide')&&call.args.includes('2')));assert(!g.notices.some(message=>message.includes('缺少明确 ID')));
+    const q={id:'Q1',file:'paper.tex',quote:'First'};f.edit.questions=[q];
+    f.cardsTransform=p=>({...p,question_stages:[{question:q,phase:'正文审核中',readiness:{ready:true,blockers:[]}}]});
+    const scope={repo:f.root,owner:'reply.tex'};await f.ui.refresh(scope);
+    const target=f.rows().find(row=>row.command?.command==='localLatex.openReviewQuestion').command.arguments[0];
+    await f.handlers.get('localLatex.openReviewQuestion')(target);
+    await f.receive({type:'ready',instance:'candidate'});
+    const packet=f.packets.findLast(m=>m.type==='content');assert.equal(packet.c.id,'1');assert.equal(packet.mode,'question');assert.equal(packet.questionPosition,JSON.stringify([q.id,q.file,q.quote]));
 });
 
 test('assistant routes shared reply through the other question prerequisite', async () => {
@@ -595,7 +574,7 @@ test('assistant routes shared reply through the other question prerequisite', as
     f.cardsTransform=p=>({...p,question_stages:[{question:q1,phase:'回复审核中',readiness:{ready:true,blockers:[]}},{question:q2,phase:'正文审核中',readiness:{ready:false,blockers:['3']}}]});
     f.vscode.window.showQuickPick=async choices=>choices.find(x=>x.row?.question.id==='Q1');
     const task=await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root,true);
-    assert(task.goal.includes('先准备必要正文的返修'));assert(task.goal.includes('Q2'));assert(task.readRequest.ids.includes('3'));assert.match(task.preview,/3/);
+    assert(task.goal.includes('待审回复及批注准备返修'));assert(task.goal.includes('read_review_question'));assert(task.goal.includes('read_context'));assert(task.readRequest.ids.includes('a'));assert(task.preview.includes('Q1'));
     f.allCards.a.edit.response_readiness={ready:true,blockers:[]};f.allCards['3'].edit.status='accepted';
     const ready=await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root,true);assert(ready.goal.includes('待审回复及批注准备返修'));assert(ready.readRequest.ids.includes('a'));
 });
@@ -609,7 +588,7 @@ test('assistant response command selects exact problem and routes blocked and up
     await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
     let attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
     let text=fs.readFileSync(attachment,'utf8');
-    assert.match(text,/先准备必要正文的返修，不生成回复候选/); assert.match(text,/Precise reviewer question/); assert.match(text,/"ids":\["1"\]/);
+    assert.match(text,/准备回复候选/); assert.match(text,/每次撰写或返修先调用 read_review_question/); assert.match(text,/Precise reviewer question/); assert.match(text,/"ids":\["1"\]/);
     f.edit.status='accepted'; ready=true;
     await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
     attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath; text=fs.readFileSync(attachment,'utf8');
@@ -624,7 +603,7 @@ test('assistant response command selects exact problem and routes blocked and up
     f.document.isDirty=false;
     f.cardsTransform = packet => ({...packet,sha256:'fixture',question_stages:[{question:q,phase:'本轮审核结束',readiness:{ready:true,blockers:[]}}]});
     await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
-    assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,count);assert(f.notices.some(message=>/本轮审核已结束/.test(message)));
+    assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,count+1);
 });
 
 test('selected earlier feedback is handed off for current-source adaptation without rebinding it', async () => {
@@ -663,7 +642,7 @@ test('response feedback handoff carries the exact blocked question stage', async
     const row={id:'1',version:'v1',file:f.edit.file,kind:'response',source:'requests',note};
     await f.ui.addRequests({repo:f.root,owner:'reply.tex',id:'1',version:'v1'},[row],'batch');
     const file=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,text=fs.readFileSync(file,'utf8');
-    assert(text.includes('Explain this.'));assert(text.includes('正文审核中'));assert(text.includes('不生成或返修回复'));assert(text.includes('回复完整就绪状态'));assert(text.includes('等待正文'));assert(text.includes('"blockers":["1"]'));
+    assert(text.includes('Explain this.'));assert(text.includes('正文审核中'));assert(text.includes('read_review_question'));assert(text.includes('按真实正文来源和范围读取最新现稿'));assert(text.includes('区分已写入正文与待审方案'));
 });
 
 test('selected discussion and revision handoffs preserve purpose and do not write candidates', async () => {

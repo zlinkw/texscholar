@@ -399,7 +399,6 @@ class ReviewPDF(unittest.TestCase):
         r=review(); source=r.read('reply.tex'); start=source.index('Thank you.'); end=source.index('\n',start)+1
         updated,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,
             'source_revision':r.source_digest(source),'questions':[question]}); r.persist(updated,digest(r.raw))
-        r=review(); changed,_=r.confirm_response_exception(question); r.persist(changed,digest(r.raw))
         answer=('Thank you.\n\\par\\noindent\\textbf{1. First}\\par\\nobreak\nFirst answer.\n'
                 '\\par\\noindent\\textbf{2. Second}\\par\\nobreak\nSecond answer.\n'
                 '\\par\\noindent\\textbf{3. Third}\\par\\nobreak\nThird answer.')
@@ -409,7 +408,6 @@ class ReviewPDF(unittest.TestCase):
         r=review(); source=r.read('reply.tex'); start=source.index('Neighboring response remains.'); end=source.index('\n',start)+1
         updated,other=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,
             'source_revision':r.source_digest(source),'questions':[neighbor]}); r.persist(updated,digest(r.raw))
-        r=review(); changed,_=r.confirm_response_exception(neighbor); r.persist(changed,digest(r.raw))
         r=review(); changed,adjacent=r.propose({'file':'reply.tex','kind':'response','block_id':other['block_id'],
             'before':'Neighboring response remains.','after':'Neighboring response updated.','questions':[neighbor]}); r.persist(changed,digest(r.raw))
         r=review(); version=r.state['edits'][item['id']]['versions'][-1]

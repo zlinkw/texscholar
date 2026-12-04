@@ -128,7 +128,8 @@ class NativeReview(unittest.TestCase):
         accept(successor)
         readiness=review().inspect(reply)['response_readiness']
         self.assertEqual(readiness['blockers'],[])
-        self.assertEqual(readiness['reason'],'正文接收结果已变化，回复需要重新适配')
+        self.assertTrue(readiness['ready'])
+        self.assertIn('正文',readiness['reason'])
         apply('propose',{'after':'Shared response updated.'},reply)
         self.assertTrue(review().inspect(reply)['response_readiness']['ready'])
         accept(reply)
@@ -151,9 +152,9 @@ class NativeReview(unittest.TestCase):
         r=review();r.state['blocks'][question_block]['response_dependencies']=[item['id']];changed,_=r.decide([],[item['id']],{item['id']:r.state['edits'][item['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
         old=review().state['session'];r=review();changed,_=r.begin('new',['main.tex','reply.tex']);r.persist(changed,digest(r.raw))
         r=review();self.assertNotEqual(r.state['session'],old);self.assertFalse(r.state['blocks'][question_block].get('response_dependencies'));self.assertEqual(r.state['blocks'][question_block]['questions'],[question])
-        self.assertFalse(r.response_readiness([question])['ready'])
+        self.assertTrue(r.response_readiness([question])['ready'])
         changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':main,'before':'The model is strong and fast.','after':'Unrelated change.'});r.persist(changed,digest(r.raw))
-        self.assertEqual(item['id'],'1');self.assertFalse(review().response_readiness([question])['ready'])
+        self.assertEqual(item['id'],'1');self.assertTrue(review().response_readiness([question])['ready'])
 
     def test_new_batch_projection_uses_saved_source_and_preserves_backup_barrier(self):
         self.install_sidecar(dict(self.review().state,schema=3))

@@ -495,19 +495,11 @@ function createInlineReview(vscode, context, execute = run) {
         fileRows = [...files.values()];
         for (const stage of latestReviewState?.question_stages || []) {
             if (!latestReviewScope) continue;
-            if (stage.readiness?.reason === '关联问题待核对') {
-                const item = new vscode.TreeItem(stage.question.id + ' · 关联问题待核对', vscode.TreeItemCollapsibleState.None);
-                item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'question-review', stage.question]);
-                item.tooltip = stage.question.quote; item.children = []; fileRows.push(item);
-                continue;
-            }
             const row = questionRows(latestReviewState).find(item => ['id','file','quote'].every(key => item.question[key] === stage.question[key]));
-            const action = row?.blockedResponses?.length ? 'manuscript' : stage.phase === '回复审核中' && stage.needs_review ? 'review' : stage.phase === '可撰写回复' ? 'prepare' : stage.phase === '回复待更新' ? 'update' : stage.phase === '正文待处理' ? 'exception' : undefined;
-            if (!action) continue;
-            const item = new vscode.TreeItem(stage.question.id + ' · ' + (action === 'exception' ? '查看是否需要修改正文' : '查看问题阶段'), vscode.TreeItemCollapsibleState.None);
+            const item = new vscode.TreeItem(stage.question.id + ' · 查看问题', vscode.TreeItemCollapsibleState.None);
             item.id = JSON.stringify([latestReviewScope.repo, latestReviewScope.owner, batch, 'response-stage', stage.question]);
             item.tooltip = stage.question.quote;
-            item.command = {command:'localLatex.reviewResponseStage', title:item.label,
+            item.command = {command:'localLatex.openReviewQuestion', title:item.label,
                 arguments:[{...latestReviewScope, session:batch, question:stage.question}]};
             item.children = []; fileRows.push(item);
         }
@@ -572,8 +564,8 @@ function createInlineReview(vscode, context, execute = run) {
                 const next=orderedRecords()[0]?.c;
                 workbench.setRecords(new Map(orderedRecords().map(r=>[r.c.id,r])));
                 if (next) await workbench.show(next, undefined, false, true);
-                else if (latestReviewState?.question_stages?.length) {await workbench.showPhases(activeScope);workbench.sync(new Map(),activeScope);}
-                else workbench.projectClosed(shown,'所选项目没有待审候选或问题。');
+                else if (latestReviewState?.question_stages?.length) {await workbench.showEmpty(activeScope);workbench.sync(new Map(),activeScope);}
+                else await workbench.showEmpty(activeScope);
             }
         } else {
             if (!scope.owner && activeScope && changed) clearScope('所选项目尚无审核状态；原项目草稿保留。');
@@ -1303,32 +1295,21 @@ function createInlineReview(vscode, context, execute = run) {
             const stage = (state.question_stages || []).find(item => sameQuestion(item.question));
             if (!session || state.session !== session || !stage) throw new Error('审核批次或问题已变化，请重新核对。');
             const row = questionRows(state).find(item => sameQuestion(item.question));
-            const blocked = row?.blockedResponses || [];
             for (const entry of row?.entries || []) cleanBuffers(c, entry.file);
             cleanBuffers(c, question.file);
-            if (action === 'exception') {
-                await backend(c, ['confirm-response-exception'], question, state.sha256);
-                await refresh(c);
-                return '作者确认已保存；未撰写或接收回复。';
-            }
-            const expected = {update:'回复待更新', prepare:'可撰写回复', review:'回复审核中'};
-            if (action === 'manuscript' ? stage.readiness.ready && !blocked.length : stage.phase !== expected[action] || !stage.readiness.ready || blocked.length) throw new Error('正文条件或回复状态已变化，请重新核对。');
-            const ids = [...new Set([...(row?.entries || []).filter(entry => action === 'manuscript' ? entry.kind === 'manuscript' : entry.status === 'accepted' || action === 'review' && entry.kind === 'response').map(entry => entry.id), ...(action === 'manuscript' ? blocked.flatMap(entry=>entry.readiness.blockers || []) : [])])];
-            if (action === 'manuscript') for (const id of ids) if (state.edits[id]) cleanBuffers(c,state.edits[id].file);
+            const ids = [...new Set((row?.entries || []).map(entry => entry.id))];
             const request = {project:c.repo,state:c.owner,ids,scopes:[{file:question.file,quote:question.quote,question_id:question.id}],expected_plugin_version:require('../package.json').version};
             const questionRequest = {project:c.repo,state:c.owner,question,expected_plugin_version:require('../package.json').version};
-            const goal = action === 'manuscript' ? '先准备必要正文的返修，不生成回复候选' : action === 'review' ? '按所选问题的现有待审回复及批注准备返修，保留原编号' : action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选';
-            const text = `请为以下精确问题${goal}，不自动接收或发送。先调用 read_context ${JSON.stringify(request)}，再调用 read_review_question ${JSON.stringify(questionRequest)} 核对关联与现稿；按需读取作者笔记，依据实际接收方案及现稿撰写；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n共享回复的其他关联与阻断：${JSON.stringify(blocked)}\n审核批次：${session}\n`;
+            const goal = action === 'review' ? '按所选问题的现有待审回复及批注准备返修，保留原编号' : action === 'update' ? '按已保存回复与现稿准备新的待审回复候选，使用新编号，保留旧已接收回复' : '准备回复候选';
+            const text = `请为以下精确问题${goal}，不自动接收或发送。每次撰写或返修先调用 read_review_question ${JSON.stringify(questionRequest)} 找准关联，再调用 read_context ${JSON.stringify(request)} 并按返回的真实正文文件和范围读取最新现稿；关联不足如实说明，不猜测。区分已写入正文与尚待审的关联方案，联合修改时说明对应关系，不把待审设想称为已完成。按需读取作者笔记；未经确认不得补充事实。\n问题：${JSON.stringify(question)}\n当前阶段：${JSON.stringify(stage)}\n审核批次：${session}\n`;
             const verify = async () => {
                 for (const entry of row?.entries || []) cleanBuffers(c, entry.file);
-                if (action === 'manuscript') for (const id of ids) if (state.edits[id]) cleanBuffers(c,state.edits[id].file);
                 cleanBuffers(c, question.file);
                 const fresh = await backend(c, ['status']);
                 if (fresh.sha256 !== state.sha256 || fresh.session !== session) throw new Error('审核状态已变化；未加入输入区。');
             };
             if (prepareOnly) return {goal:text, readRequest:request, verify,
-                preview:question.id + ' · ' + stage.phase + '\n' + question.quote +
-                    (stage.readiness.blockers?.length || blocked.length ? '\n等待正文：' + [...new Set([...(stage.readiness.blockers || []),...blocked.flatMap(entry=>entry.readiness.blockers || [])])].join('、') + (blocked.length ? ' · 关联问题 ' + [...new Set(blocked.flatMap(entry=>entry.questions.map(q=>q.id)))].join('、') : '') : '')};
+                preview:question.id + ' · ' + stage.phase + '\n' + question.quote};
             if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有添加上下文命令；未发送。');
             const parent = path.join(c.repo, '.codex-review', 'requests');
             await fs.mkdir(parent, {recursive:true});
@@ -1356,8 +1337,8 @@ function createInlineReview(vscode, context, execute = run) {
             const next=orderedRecords()[0]?.c;
             workbench.setRecords(new Map(orderedRecords().map(row=>[row.c.id,row])));
             if (next) await workbench.show(next,undefined,false,true);
-            else if (latestReviewState?.question_stages?.length) await workbench.showPhases(c);
-            else workbench.projectClosed(c,'当前没有待审核项。');
+            else if (latestReviewState?.question_stages?.length) await workbench.showEmpty(c);
+            else await workbench.showEmpty(c);
         },
         recoverPDF: c => {
             if (!affectedPDFScope || !sameFile(affectedPDFScope.repo,c.repo) || affectedPDFScope.owner!==c.owner || affectedPDFScope.session!==pdfSession(c)) throw new Error('项目或审核批次已变化，无法更新此前的 PDF。');
@@ -1574,8 +1555,8 @@ function createInlineReview(vscode, context, execute = run) {
         const c = arg?.repo && arg.version ? arg : (current && sameFile(current.c.repo,shown.repo) && current.c.owner===shown.owner ? current.c : orderedRecords()[0]?.c);
         if (!c) {
             const scope=arg?.repo ? arg : latestReviewScope;
-            if (scope && latestReviewState?.question_stages?.length) {trusted(scope);return workbench.showPhases(scope);}
-            return vscode.window.showInformationMessage('没有待审候选。可先把插件三方案规则交给 AI 创建候选。');
+            if (scope) {trusted(scope);return workbench.showEmpty(scope);}
+            return vscode.window.showInformationMessage('没有待审候选。');
         }
         trusted(c);
         try {
@@ -1816,8 +1797,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (cards.sha256 !== state.sha256 || cards.session !== state.session) throw new Error('审核状态已更新，请重新选择后交接。');
             const questions = responseItems.flatMap(id => state.edits[id].questions || []);
             const stages = (cards.question_stages || []).filter(stage => questions.some(q => ['id','file','quote'].every(k => q[k] === stage.question[k])));
-            const readiness = Object.fromEntries(responseItems.map(id => [id, cards.edits[id]?.response_readiness]));
-            responseContext = `\n精确关联问题和阶段：${JSON.stringify(stages)}\n回复完整就绪状态：${JSON.stringify(readiness)}\n按实际 response_readiness、阻断项和接口 recovery 核对保存资格；获授权返修且必要正文未就绪时先准备对应正文，不生成或返修回复，不绕过关联或依赖。正文已接收保存后按现稿和实际接收方案处理回复；作者明确确认无需正文修改时沿现有路径处理。关联未知或接收结果变化时先核对，不猜问题。\n`;
+            responseContext = `\n精确关联问题和阶段：${JSON.stringify(stages)}\n每次撰写或返修回复先用 read_review_question 按精确身份查关联，再用 read_context 按真实正文来源和范围读取最新现稿。区分已写入正文与待审方案；关联不足如实说明，不猜测，也不阻断作者决定。\n`;
         }
         await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。核对所选批注的原始上下文：read_feedback ${JSON.stringify(feedbackRequest)}；只处理下列明确选中的要求，不默认读取整篇论文或其他批注。${responseContext}\n结合作者当前要求、批注用途、已确认角色、实际位置、版本及依赖判断任务；“继续”衔接最近授权，讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。按 MCP 的实际版本提示区分更新旧附件与重启旧服务，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
         if (selected) {
@@ -1910,26 +1890,20 @@ function createInlineReview(vscode, context, execute = run) {
         const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
         const rows = questionRows(state);
         const picked = await vscode.window.showQuickPick(rows.map(row => ({label:row.question.id, description:row.phase, detail:row.question.quote, row})),
-            {title:'选择回复对应的审稿问题', placeHolder:'按选中问题的当前阶段准备任务'});
+            {title:'选择回复对应的审稿问题', placeHolder:'选择准确的审稿问题'});
         if (!picked) return;
-        if (picked.row.phase === '本轮审核结束') {
-            const fresh = await backend(c, ['status']);
-            if (fresh.sha256 !== state.sha256 || fresh.session !== state.session) throw new Error('审核状态已变化，请重新选择问题。');
-            vscode.window.showInformationMessage('此问题本轮审核已结束，当前无需准备回复。');
-            return;
-        }
-        const action = !picked.row.readiness.ready || picked.row.blockedResponses?.length ? 'manuscript' : picked.row.phase === '回复待更新' ? 'update' : picked.row.phase === '回复审核中' ? 'review' : 'prepare';
+        const action = picked.row.entries.some(e=>e.kind==='response' && ['pending','rework'].includes(e.status)) ? 'review' : picked.row.phase === '回复待更新' ? 'update' : 'prepare';
         const message = await responseAction(c, picked.row.question, state.session, action, prepareOnly);
         if (prepareOnly) return message;
         vscode.window.showInformationMessage(message);
     }, true);
-    command('localLatex.reviewResponseStage', async target => {
+    command('localLatex.openReviewQuestion', async target => {
         if (!target || target.session !== batch ||
             target.repo !== latestReviewScope?.repo || target.owner !== latestReviewScope?.owner)
             throw new Error('审核批次或问题已变化，请重新核对。');
         const questionKey = JSON.stringify([target.question.id,target.question.file,target.question.quote]);
         if (!questionRows(latestReviewState).some(row => row.key === questionKey)) throw new Error('问题已变化，请重新选择。');
-        await workbench.showPhases(target, questionKey, new Map(orderedRecords().map(r=>[r.c.id,r])));
+        await workbench.openQuestion(target, questionKey, new Map(orderedRecords().map(r=>[r.c.id,r])));
     }, true);
     command('localLatex.openReviewList', async () => {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');

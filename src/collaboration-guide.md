@@ -12,7 +12,7 @@
 4. 外置状态中的 rework_options 默认保留既有批注和候选历史；按作者明确要求才使用 discard_annotations 或 resolve_requests。旧内嵌状态的默认行为不同，需保留当前批注时明确传 discard_annotations=false；旧格式迁移前不能假称所有批注都能由新版界面管理。审核目录可多选后用“所选批注 → Codex”只交接选中项，加入输入区后仍由作者检查和发送。元数据关联绝不清除批注；返修不等于接收或解决科学问题。失败保留原状态，旧版本可按需读取。
    可选 `fulfillment` 逐条说明本版如何尝试处理批注：填写真实 request ID、request_version、request_text，以及方案、完整 after 内 Unicode 字符范围和精确 quote、explanation、status（attempted／partial／author／evidence）。未说明的要求仍开放；这些说明不是作者接收或科学验证。
 5. question_refs 在读取结果中引用本次 context.questions；提交可在 question_pool 明确提供完整 {id,file,quote}，由各项 question_refs 引用。仅在本次请求内有效，不自动配对；每条摘录仍由工具核验。新候选直接带关联，只补关联用 link_questions，也可放入 submit_options。 submit_options 的 propose/rework 操作可在操作层或 spec 内给 questions/question_refs；两层同时提供时按 spec 在前、操作层在后合并，并按完整 id/file/quote 去重。预检和保存使用同一份归一化输入，未知引用或不精确摘录报错。回执 questions 是实际保存后的完整关联列表，可据此核对，不能把已保存操作重复提交。replace=true 才替换整组关联。
-   因审稿意见返修正文时读取完整原问题及相关回复关系；作者回复即使仅调整措辞也读取完整问题与相关正文，读取不授权修改正文。回复候选须等相关必要正文全部由作者接收并保存，依据实际接收方案和现稿撰写；查看 response_readiness、阻断项、问题阶段及接口 recovery 确定来源和下一步，保存资格以实际接口为准。阻断时保留编号及旧回复，不以省略关联或依赖绕过。正文拒绝不等于无需修改；只有作者明确确认无需正文修改，才可直接回复。问题关联未确认或正文后续变化时重新核对并适配回复。
+   因审稿意见返修正文时读取完整原问题及相关回复关系。每次撰写或返修回复（包括措辞调整、批注交接和联合修改）先用 read_review_question 按完整身份找准关联，再用 read_context 按真实正文来源和范围读取最新现稿；区分已写入现稿与尚待审方案，不把设想称为已完成。关联不足时如实说明，不猜测，也不阻断作者编辑或决定。正文和回复可独立或联合准备，作者可任意顺序明确接收；候选未接收前不写入源文件。
 6. 批量首错停止，results 中成功项已保存，不能重放；只续写失败和未尝试项。invalid_field 的 field 指出需修正的位置，无需为修参数重读论文。状态、原文、版本冲突按 recovery 重读实际受影响范围，不盲目重试，不绕过写入锁或精确匹配。重叠错误的 existing 指向已有项，核对后返修，不自动合并。
 7. references 可与 read_context 同时请求：每项给 kind（label/citation/macro）、准确 key 和 files。返回指定源文件中的真实定义及邻近内容；缺失或多处匹配明确报告。仅查定义可同时传 ids=[]。不执行宏展开，不把 BibTeX 条目当作已验证文献，跨段逻辑与科学事实仍由 AI 核对。
    作者明确要求保留的术语可作为 `protected_terms` 精确字符串随候选提交。审核页只提示数字、引用键、公式及这些术语的局部变化；提示不阻止接收，也不证明事实正确，未核对依据标记 unsupported。

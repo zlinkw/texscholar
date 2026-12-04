@@ -14,7 +14,7 @@ const batchSelection = new Map();
 let batchProblems = [];
 const noteSelection = new Map();
 let feedbackRows = [];
-const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse', 'confirmResponseException']);
+const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse']);
 const feedbackTargets = new Map();
 const drafts = new Map(), models = new WeakMap(), translatedText = new Map(), rendered = new WeakMap(), differences = new WeakMap();
 const displayedChanges = new WeakMap();
@@ -39,8 +39,8 @@ $('currentBlock').addEventListener('pointerup', () => {selectedBlockRevision = d
 $('currentBlock').addEventListener('keyup', () => {selectedBlockRevision = data?.block?.source_revision;});
 const passiveActions = new Set(['reopen', 'locate', 'source', 'question', 'evidence', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start', 'checkUpdates', 'sourcePDF']);
 const sideBusy = new Set();
-const actionNames = {prepareResponse: '准备撰写回复', confirmResponseException: '确认无需正文修改', save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Codex 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
-    next: '切换审核项', previous: '切换审核项', switch: '切换审核项', postpone: '暂缓本项', restorePostponed: '恢复本项', stashClose: '暂存并关闭', restoreStash: '恢复草稿', discardStash: '放弃暂存', checkQuestion:'核对问题', questionEntry:'查看关联项', questionCard:'打开问题卡操作', backRelated: '返回原审核项', latest: '读取新版', handoff: '准备 Codex 批注', finish: '备份已接收成果',
+const actionNames = {prepareResponse: '准备撰写回复', save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Codex 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
+    next: '切换审核项', previous: '切换审核项', switch: '切换审核项', postpone: '暂缓本项', restorePostponed: '恢复本项', stashClose: '暂存并关闭', restoreStash: '恢复草稿', discardStash: '放弃暂存', questionEntry:'查看关联项', questionCard:'打开问题卡操作', backRelated: '返回原审核项', latest: '读取新版', handoff: '准备 Codex 批注', finish: '备份已接收成果',
     configuration: '检查配置', checkUpdates: '检查插件更新', start: '准备 AI 任务', provider: '切换翻译来源', preview: '准备 PDF 预览', pdf: '准备 PDF 更新', sourcePDF: '编译正式 PDF', related: '定位关联改动'};
 function fitToolbar() {
     const header = document.querySelector('header');
@@ -272,14 +272,13 @@ function buttons() {
         if (coordinating && coordinatedWrites.has(button.dataset.action)) button.disabled = true;
     }
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
-    if (data?.response_readiness?.ready === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"]')) b.disabled = true;
     $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
     const noteWarning='接收本项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     for (const button of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"]')) button.title=noteWarning;
-    $('acceptRecommended').title = data?.response_readiness?.ready === false ? data.response_readiness.reason : options.some(o => o.label === 'A') ? noteWarning : '当前审核项没有方案 A';
+    $('acceptRecommended').title = options.some(o => o.label === 'A') ? noteWarning : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
-    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.edit?.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : !unavailable && data?.response_readiness ? (data.response_readiness.ready ? '回复可审核' : data.response_readiness.reason + ' · ' + (data.response_readiness.blockers || []).join(', ')) : '';
+    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.edit?.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : !unavailable && data?.response_readiness ? (data.response_readiness.reason || '回复可审核') : '';
     for (const node of document.querySelectorAll('textarea.edit')) node.readOnly = !!waiting;
     for (const button of document.querySelectorAll('[data-action="save"]')) {
         const o = options.find(o => o.label === button.dataset.option);
@@ -542,15 +541,7 @@ function renderQuestionTable(rows) {
     questionRows = rows;
     renderQuestionMode();
     renderQuestionStage();
-    const root = $('questionTableRows'); root.replaceChildren();
-    if (!rows.length) {root.textContent='本轮尚无明确关联的问题。'; return;}
-    for (const row of rows) {
-        const section=document.createElement('details'), heading=document.createElement('summary'), quote=document.createElement('pre');
-        heading.textContent=row.question.id + ' · ' + row.question.file + (row.checked ? ' · 本轮已核对' : row.recheck ? ' · 需再核对' : ' · 尚未核对');
-        quote.className='review-text'; quote.textContent=row.question.quote;
-        const check=document.createElement('button'); check.className='secondary'; check.dataset.action='checkQuestion'; check.dataset.questionKey=row.key; check.textContent='本轮已核对';
-        section.append(heading,quote,check); root.appendChild(section);
-    }
+
 }
 function renderQuestionStage(key) {
     const row = key ? questionRows.find(item => item.key === key) : reviewMode === 'question'
@@ -559,16 +550,9 @@ function renderQuestionStage(key) {
     const root = $('questionStage'); root.hidden = !row;
     if (!row) return;
     root.dataset.questionKey = row.key;
-    const blockers = row.readiness?.blockers || [];
-    $('questionStageText').textContent = row.question.id + ' · ' + (row.phase || '关联待核对') +
-        (blockers.length ? ' · 等待正文 ' + blockers.join('、') : '') +
-        (row.blockedResponses?.length ? ' · 共享回复等待正文 ' + row.blockedResponses.flatMap(e=>e.readiness.blockers||[]).join('、') + ' · 关联问题 ' + [...new Set(row.blockedResponses.flatMap(e=>e.questions.map(q=>q.id)))].join('、') : '') +
-        (row.readiness?.reason === '关联问题待核对' ? ' · 关联问题待核对' : '') +
-        (row.needsReview ? ' · 回复需重新适配或复核' : '');
     const prepare=root.querySelector('[data-action="prepareResponse"]');
-    prepare.hidden = !row.blockedResponses?.length && !['可撰写回复','回复待更新'].includes(row.phase) && !(row.phase === '回复审核中' && row.needsReview);
-    prepare.textContent = row.blockedResponses?.length ? '准备正文返修' : row.phase === '回复待更新' ? '准备更新回复' : row.phase === '回复审核中' ? '准备回复返修' : '准备撰写回复';
-    root.querySelector('[data-action="confirmResponseException"]').hidden = !!row.readiness?.ready || row.readiness?.reason === '关联问题待核对' || row.phase === '正文审核中';
+    prepare.hidden = false;
+    prepare.textContent = row.phase === '回复待更新' ? '准备更新回复' : row.phase === '回复审核中' ? '准备回复返修' : '准备撰写回复';
 }
 function questionEntries() {
     if (selectedQuestion === '__unbound__') {
@@ -665,16 +649,8 @@ function renderQuestionMode() {
     questionObserver?.disconnect(); questionNodes.clear(); questionSources.clear();
     const choice = $('questionModeChoice'), previous = selectedQuestion;
     choice.replaceChildren();
-    const phaseFilter=$('questionPhaseFilter'), oldPhase=phaseFilter.value;
-    phaseFilter.replaceChildren();
-    for (const value of ['', ...new Set(questionRows.map(row=>row.phase || '关联待核对'))]) {
-        const option=document.createElement('option'); option.value=value; option.textContent=value || '全部阶段'; phaseFilter.appendChild(option);
-    }
-    phaseFilter.value=[...phaseFilter.options].some(option=>option.value===oldPhase) ? oldPhase : '';
-    const query=$('questionQuery').value.trim().toLocaleLowerCase(), check=$('questionCheckFilter').value;
-    const visible=questionRows.filter(row=>[row.question.id,row.question.file,row.question.quote].some(value=>value.toLocaleLowerCase().includes(query)) &&
-        (!phaseFilter.value || (row.phase || '关联待核对')===phaseFilter.value) &&
-        (!check || (row.checked ? 'checked' : row.recheck ? 'recheck' : 'unchecked')===check));
+    const query=$('questionQuery').value.trim().toLocaleLowerCase();
+    const visible=questionRows.filter(row=>[row.question.id,row.question.file,row.question.quote].some(value=>value.toLocaleLowerCase().includes(query)));
     $('questionFilterStatus').textContent='匹配 '+visible.length+' / '+questionRows.length+' 个问题；筛选不会改变当前审核项。';
     if (previous && previous!=='__unbound__' && !visible.some(row=>row.key===previous)) {
         const row=questionRows.find(item=>item.key===previous);
@@ -1373,7 +1349,7 @@ document.addEventListener('visibilitychange', () => {
 });
 $('compare').addEventListener('change', () => send('preview', {option: preview, compare: $('compare').checked}));
 $('questionModeChoice').addEventListener('change', () => {selectedQuestion=$('questionModeChoice').value; renderQuestionMode(); send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);});
-for (const id of ['questionQuery','questionPhaseFilter','questionCheckFilter']) $(id).addEventListener(id==='questionQuery'?'input':'change',renderQuestionMode);
+$('questionQuery').addEventListener('input',renderQuestionMode);
 $('questionViewStyle').addEventListener('change', () => {renderQuestionMode();send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);});
 $('questionType').addEventListener('change', renderQuestionMode);
 $('notesScope').addEventListener('change', renderFeedbackManager);
@@ -1500,11 +1476,11 @@ document.addEventListener('click', event => {
     if (type === 'saveSource') {send(type, {value: $('blockSource').value}); return;}
     if (type === 'stashClose') {send(type, {state:snapshot()}); return;}
     if (type === 'restoreStash' || type === 'discardStash') {send(type, {stash:$('stashChoice').value}); return;}
-    if (type === 'prepareResponse' || type === 'confirmResponseException') {
+    if (type === 'prepareResponse') {
         const row=questionRows.find(item=>item.key===$('questionStage').dataset.questionKey); if (!row) return;
         send(type,{questionKey:row.key,snapshot:row.snapshot,session:currentSession}); return;
     }
-    if (type === 'checkQuestion' || type === 'questionEntry') {
+    if (type === 'questionEntry') {
         const row=questionRows.find(item=>item.key===button.dataset.questionKey); if (!row) return;
         const entry=row.entries.find(item=>item.id===button.dataset.target);
         send(type,{questionKey:row.key,snapshot:row.snapshot,target:entry?.id,targetVersion:entry?.version}); return;
