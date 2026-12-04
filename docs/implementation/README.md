@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BE1–BE3 与 BE-R1 已通过最终复审，按授权发行 0.9.100；实际发行、安装及隔离边界见[执行记录](question-mode-parity/execution.md)。
+
 BD 与 BD-R1 已通过最终复审，[0.9.99](https://github.com/zlinkw/texscholar/releases/tag/v0.9.99) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主与 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BC1–BC6 及摘录兼容返修通过总控最终复审，[0.9.98](https://github.com/zlinkw/texscholar/releases/tag/v0.9.98) 已正式发行并安装同一 VSIX。三个附件摘要与本地产物一致；活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
