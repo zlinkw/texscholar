@@ -30,27 +30,40 @@ function html(data) {
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);padding:1em;max-width:950px}textarea{box-sizing:border-box;width:100%;min-height:5em;font:inherit;color:var(--vscode-input-foreground);background:var(--vscode-input-background)}button{font:inherit;margin:.5em .5em .5em 0}section{margin:1em 0}label{display:block;margin:.7em 0}</style></head><body>
 <h1>编辑最终审核要求</h1><p>项目要求只用于本论文；个人要求用于当前配置档案的各篇论文。停用的要求不会加入下一次最终审核。适用的 SKILL 和插件规则仍分别读取。</p><div id="areas"></div><p id="status" role="status"></p>
 <script nonce="${nonce}">const vscode=acquireVsCodeApi(), model=${model},root=document.getElementById('areas');
-for(const [scope,title] of [['project','本项目要求'],['personal','个人通用要求']]) {const section=document.createElement('section'),heading=document.createElement('h2'),list=document.createElement('div'),add=document.createElement('button'),save=document.createElement('button');heading.textContent=title;add.textContent='新增要求';save.textContent='保存'+title;
+const renderers={};for(const [scope,title] of [['project','本项目要求'],['personal','个人通用要求']]) {const section=document.createElement('section'),heading=document.createElement('h2'),list=document.createElement('div'),add=document.createElement('button'),save=document.createElement('button'),reload=document.createElement('button');heading.textContent=title;add.textContent='新增要求';save.textContent='保存'+title;reload.textContent='重新读取本栏（替换本栏草稿）';
 function render(){list.replaceChildren();model[scope].forEach(row=>{const box=document.createElement('label'),enabled=document.createElement('input'),text=document.createElement('textarea'),caption=document.createElement('span');enabled.type='checkbox';enabled.checked=row.enabled;caption.textContent='启用';text.value=row.text;enabled.onchange=()=>row.enabled=enabled.checked;text.oninput=()=>row.text=text.value;box.append(enabled,caption,text);list.append(box);});}
-add.onclick=()=>{model[scope].push(scope==='project'?{id:'custom-'+Date.now()+'-'+Math.random().toString(36).slice(2),text:'',enabled:true}:{text:'',enabled:true});render();};save.onclick=()=>vscode.postMessage({type:'save',scope,rows:model[scope]});section.append(heading,list,add,save);root.append(section);render();}
-window.addEventListener('message',event=>{if(event.data.type==='saved')document.getElementById('status').textContent=event.data.message;});</script></body></html>`;
+add.onclick=()=>{model[scope].push(scope==='project'?{id:'custom-'+Date.now()+'-'+Math.random().toString(36).slice(2),text:'',enabled:true}:{text:'',enabled:true});render();};save.onclick=()=>vscode.postMessage({type:'save',scope,rows:model[scope]});reload.onclick=()=>vscode.postMessage({type:'reload',scope});renderers[scope]=render;section.append(heading,list,add,save,reload);root.append(section);render();}
+window.addEventListener('message',event=>{if(event.data.type==='saved')document.getElementById('status').textContent=event.data.message;if(event.data.type==='reloaded'){model[event.data.scope]=event.data.rows;renderers[event.data.scope]();document.getElementById('status').textContent=event.data.message;}});</script></body></html>`;
 }
 async function open(vscode, invoke) {
-    let data=await invoke('read');
+    const initial=await invoke('read');
+    const bases={project:initial,personal:initial};
     const panel=vscode.window.createWebviewPanel('texscholarFinalRequirements','最终审核要求',vscode.ViewColumn.One,{enableScripts:true});
-    panel.webview.html=html(data);
+    panel.webview.html=html(initial);
     panel.webview.onDidReceiveMessage(async message=>{
         try {
+            if(message.type==='reload' && ['project','personal'].includes(message.scope)) {
+                const data=await invoke('read');bases[message.scope]=data;
+                panel.webview.postMessage({type:'reloaded',scope:message.scope,rows:rules(data)[message.scope],message:'已重新读取本栏；另一栏草稿保留。'});
+                return;
+            }
             if(message.type!=='save' || !['project','personal'].includes(message.scope) || !Array.isArray(message.rows) || message.rows.some(r=>typeof r.text!=='string'||!r.text.trim()||typeof r.enabled!=='boolean')) throw Error('请填写每条要求。');
+            const data=bases[message.scope];
             if(message.scope==='project') {
                 if(message.rows.some(r=>typeof r.id!=='string'||!r.id||r.id.includes('/')) || new Set(message.rows.map(r=>r.id)).size!==message.rows.length) throw Error('要求身份无效，请重新打开。');
-                await invoke('write',{state:data.state,revision:data.revision,entries:projectEntries(data,message.rows)});
+                const entries=projectEntries(data,message.rows);
+                await invoke('write',{state:data.state,revision:data.revision,entries});
+                bases.project={...data,revision:data.revision+1,entries};
             } else {
-                await invoke('write-personal',{profile_id:data.personal_prompts.profile_id,revision:data.personal_prompts.revision,entries:personalEntries(data,message.rows)});
+                const entries=personalEntries(data,message.rows);
+                const result=await invoke('write-personal',{profile_id:data.personal_prompts.profile_id,revision:data.personal_prompts.revision,entries});
+                bases.personal={...data,personal_prompts:{...data.personal_prompts,profile_id:result.profile_id,revision:data.personal_prompts.revision+1,entries}};
             }
-            data=await invoke('read');
             panel.webview.postMessage({type:'saved',message:'已保存；下一次最终审核生效。'});
-        } catch(error) {vscode.window.showErrorMessage('审核要求未保存：'+error.message);}
+        } catch(error) {
+            panel.webview.postMessage({type:'saved',message:'未保存；本栏草稿仍在。'+error.message});
+            vscode.window.showErrorMessage('审核要求未保存：'+error.message);
+        }
     });
     return panel;
 }

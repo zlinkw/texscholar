@@ -29,6 +29,35 @@ test('editor saves scope using the read revision and keeps other entries',async(
     assert.equal(calls[1].input.revision,2);assert.deepEqual(calls[1].input.entries[0],data.entries[0]);
     assert.equal(calls[1].input.entries[1].scope,'最终审核（停用）');
     await listener({type:'save',scope:'personal',rows:[{text:'Review wording',enabled:true}]});
-    assert.equal(calls[3].input.profile_id,'p');assert.equal(calls[3].input.revision,3);
-    assert.equal(calls[3].input.entries[0].text,'【最终审核】Review wording');
+    assert.equal(calls[2].input.profile_id,'p');assert.equal(calls[2].input.revision,3);
+    assert.equal(calls[2].input.entries[0].text,'【最终审核】Review wording');
+});
+
+for(const changed of ['project','personal']) test('concurrent '+changed+' rules are not overwritten after saving the other scope',async()=>{
+    let listener;const errors=[],messages=[];
+    const panel={webview:{onDidReceiveMessage(fn){listener=fn;},postMessage(m){messages.push(m);}}};
+    const vscode={ViewColumn:{One:1},window:{createWebviewPanel:()=>panel,showErrorMessage:m=>errors.push(m)}};
+    const state={state:'state',revision:0,entries:[],personal_prompts:{profile_id:'p',revision:0,entries:[]}};
+    const clone=x=>JSON.parse(JSON.stringify(x));
+    const invoke=async(action,input)=>{
+        if(action==='read') return clone(state);
+        const personal=action==='write-personal', target=personal?state.personal_prompts:state;
+        if(input.revision!==target.revision) throw Error('revision conflict');
+        target.entries=clone(input.entries);target.revision++;
+        return clone(target);
+    };
+    await requirements.open(vscode,invoke);
+    const project=[{id:'custom',text:'Project draft',enabled:true}], personal=[{text:'Personal draft',enabled:true}];
+    if(changed==='personal'){state.personal_prompts.revision++;state.personal_prompts.entries.push({category:'review',text:'【最终审核】AI addition',enabled:true});}
+    else {state.revision++;state.entries.push({kind:'constraints',source:'final-review/ai',scope:'最终审核',evidence:'author',text:'AI addition'});}
+    const other=changed==='project'?'personal':'project';
+    await listener({type:'save',scope:other,rows:other==='project'?project:personal});
+    await listener({type:'save',scope:changed,rows:changed==='project'?project:personal});
+    assert.match(errors[0],/revision conflict/);
+    assert.equal((changed==='project'?state.entries:state.personal_prompts.entries).length,1);
+    await listener({type:'reload',scope:changed});
+    const rows=messages.findLast(m=>m.type==='reloaded').rows;
+    assert(rows.some(r=>r.text==='AI addition'));
+    await listener({type:'save',scope:changed,rows});
+    assert.equal(errors.length,1);
 });
