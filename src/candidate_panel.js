@@ -128,7 +128,7 @@ function createCandidatePanel(vscode, context, services) {
                         ? {side: 'original', start: 0, end: Array.from(loaded.original).length, quote: loaded.original}
                         : selection(loaded.candidate, message.value, message.start, message.end);
                     await services.note(current, selected, message.text);
-                    return post({clearNote: true, message: '返修批注已保存；未发送给 Codex。'});
+                    return post({clearNote: true, message: '返修批注已保存；未发送给 Agent。'});
                 }
                 if (message.type === 'back') {await services.back(current); return post({message: '已定位原审核卡片。'});}
                 throw new Error('不支持的候选面板操作。');

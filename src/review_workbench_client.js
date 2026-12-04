@@ -29,7 +29,7 @@ let comparison = 'original', draftFrame;
 const math = globalThis.TeXScholarMath;
 const instance = crypto.randomUUID();
 let rendering = false, stateFrame, restoration;
-const toolbarLabels = {previous:'上一项', next:'下一项', handoff:'批注 → Codex', source:'定位源文件', mathMode:'LaTeX 源码', reopen:'打开所有 PDF', locate:'定位 PDF', pdf:'更新所有 PDF', sourcePDF:'正式 PDF', translate:'翻译／重试', provider:'翻译来源', toggleChinese:'显示／收起中文', paperBackground:'当前论文背景', personalPrompts:'个人论文提示词', configuration:'检查配置', start:'AI 论文助手', checkUpdates:'检查插件更新', finish:'Git 备份', stashClose:'暂存并关闭'};
+const toolbarLabels = {previous:'上一项', next:'下一项', handoff:'批注 → Agent', source:'定位源文件', mathMode:'LaTeX 源码', reopen:'打开所有 PDF', locate:'定位 PDF', pdf:'更新所有 PDF', sourcePDF:'正式 PDF', translate:'翻译／重试', provider:'翻译来源', toggleChinese:'显示／收起中文', paperBackground:'当前论文背景', personalPrompts:'个人论文提示词', configuration:'检查配置', start:'AI 论文助手', checkUpdates:'检查插件更新', finish:'Git 备份', stashClose:'暂存并关闭'};
 const toolbarOrder = Object.keys(toolbarLabels), toolbarDefault = {order:toolbarOrder, visible:['previous','next']};
 const toolbarNodes = Object.fromEntries(toolbarOrder.map(id => [id, document.querySelector('header [data-action="' + id + '"]')]));
 let toolbar = toolbarDefault, toolbarDraft;
@@ -39,8 +39,8 @@ $('currentBlock').addEventListener('pointerup', () => {selectedBlockRevision = d
 $('currentBlock').addEventListener('keyup', () => {selectedBlockRevision = data?.block?.source_revision;});
 const passiveActions = new Set(['finalReview', 'editFinalRequirements', 'reopen', 'locate', 'source', 'question', 'evidence', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start', 'checkUpdates', 'sourcePDF']);
 const sideBusy = new Set();
-const actionNames = {prepareResponse: '准备撰写回复', save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Codex 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
-    next: '切换审核项', previous: '切换审核项', switch: '切换审核项', postpone: '暂缓本项', restorePostponed: '恢复本项', stashClose: '暂存并关闭', restoreStash: '恢复草稿', discardStash: '放弃暂存', questionEntry:'查看关联项', questionCard:'打开问题卡操作', backRelated: '返回原审核项', latest: '读取新版', handoff: '准备 Codex 批注', finish: '备份已接收成果',
+const actionNames = {prepareResponse: '准备撰写回复', save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Agent 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
+    next: '切换审核项', previous: '切换审核项', switch: '切换审核项', postpone: '暂缓本项', restorePostponed: '恢复本项', stashClose: '暂存并关闭', restoreStash: '恢复草稿', discardStash: '放弃暂存', questionEntry:'查看关联项', questionCard:'打开问题卡操作', backRelated: '返回原审核项', latest: '读取新版', handoff: '准备 Agent 批注', finish: '备份已接收成果',
     configuration: '检查配置', checkUpdates: '检查插件更新', start: '准备 AI 任务', provider: '切换翻译来源', preview: '准备 PDF 预览', pdf: '准备 PDF 更新', sourcePDF: '编译正式 PDF', related: '定位关联改动'};
 function fitToolbar() {
     const header = document.querySelector('header');
@@ -201,7 +201,9 @@ function renderFeedbackManager() {
         text.style.whiteSpace = 'pre-wrap'; label.append(check, text); const box = document.createElement('div'); box.className = 'note'; box.append(label); root.append(box);
     }
     const visibleKeys=new Set(rows.map(noteKey)), outside=[...noteSelection.keys()].filter(key=>!visibleKeys.has(key)).length;
-    $('notesCount').textContent = ` 已选 ${noteSelection.size} 条；当前结果外 ${outside} 条仍保留`;
+    const selectedIds = new Set([...noteSelection.values()].map(row => row.id));
+    const handoffCount = feedbackRows.filter(row => selectedIds.has(row.id) && row.note.id && row.note.version).length;
+    $('notesCount').textContent = ` 已选 ${noteSelection.size} 条；交接包含 ${selectedIds.size} 项、${handoffCount} 条；当前结果外 ${outside} 条仍保留`;
 }
 function openAdaptation() {
     if (!current) {status('审核项正在载入，请稍后再试。'); return;}
@@ -290,7 +292,7 @@ function buttons() {
     const noteReason = selectionStale ? '请重新选择已变化的文字，或明确改为整项批注。' : staleNote ? '原批注版本已变化；请取消编辑后重新填写。'
         : !$('note').value.trim() ? '请先填写返修要求。' : editingNote && $('note').value === editingNote.previousText && $('notePurpose').value === (editingNote.previousPurpose || 'revision') ? '批注未修改，无需保存。' : '';
     for (const button of document.querySelectorAll('[data-action="note"],[data-action="noteHandoff"]')) {
-        button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后加入 Codex 输入区，不自动发送');
+        button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后准备本项全部有效批注，选择 Agent 目标；不自动发送');
     }
     selectedCount();
 }
@@ -1002,6 +1004,12 @@ function adaptationButton(n) {
     return adaptationState(n) === '需要重新适配' && n.id && n.version
         ? '<button class="secondary" data-action="adaptNote" data-note-id="' + esc(n.id) + '" data-note-version="' + esc(n.version) + '">按现稿适配</button>' : '';
 }
+function handoffNoteButton(n) {
+    if (!n.id || !n.version) return '';
+    const count = feedbackRows.filter(row => row.id === current.id && row.note.id && row.note.version).length;
+    const tip = '准备本项 ' + count + ' 条批注，选择 Agent 交接方式；不自动发送';
+    return '<button class="secondary" data-action="handoffNote" data-note-id="' + esc(n.id) + '" data-note-version="' + esc(n.version) + '" data-tip="' + esc(tip) + '" aria-label="发送本项批注给 Agent。' + esc(tip) + '">发送本项批注给 Agent</button>';
+}
 function fulfillmentText(n) {
     if (data.block && $('blockSource').value !== data.block.text.replace(/\r\n/g, '\n')) return '<p>原文草稿尚未核对返修说明。</p>';
     const mappings = validFulfillments(n);
@@ -1017,11 +1025,11 @@ function renderPreviousNotes() {
     const active = new Set((data.edit.requests || []).filter(n => visibleFeedback(n) || heldPrevious.has(JSON.stringify([n.id,n.version]))).map(n => JSON.stringify([n.id, n.version])));
     const notes = (data.edit.previous_feedback?.requests || []).filter(n => visibleFeedback(n) && !active.has(JSON.stringify([n.id, n.version])));
     $('previousFeedback').hidden = !notes.length;
-    const signature = JSON.stringify([notes, current.version, notes.map(n => [data.edit.versions.indexOf(n.version), adaptationState(n)]), data.fulfillment, data.feedback_associations, options, data.source_match]);
+    const signature = JSON.stringify([notes, current.version, feedbackRows.filter(row => row.id === current.id).length, notes.map(n => [data.edit.versions.indexOf(n.version), adaptationState(n)]), data.fulfillment, data.feedback_associations, options, data.source_match]);
     if (container.dataset.signature === signature) return;
     container.dataset.signature = signature;
     container.innerHTML = notes.map(n => '<div class="note"><strong>' + esc(noteOrigin(n)) + '</strong><div class="review-text">' + esc(n.text) + '</div>' +
-        ((n.display_context?.quote ?? n.quote) ? '<details><summary>此前选区</summary><div class="review-text">' + esc(n.display_context?.quote ?? n.quote) + '</div></details>' : '') + '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + fulfillmentText(n) + '</div>').join('');
+        ((n.display_context?.quote ?? n.quote) ? '<details><summary>此前选区</summary><div class="review-text">' + esc(n.display_context?.quote ?? n.quote) + '</div></details>' : '') + '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + handoffNoteButton(n) + fulfillmentText(n) + '</div>').join('');
 }
 function renderNotes(requests) {
     renderPreviousNotes();
@@ -1037,7 +1045,7 @@ function renderNotes(requests) {
         let node = [...container.children].find(node => node.dataset.noteId === n.id);
         if (!node) {node = document.createElement('div'); node.className = 'note'; node.dataset.noteId = n.id; container.appendChild(node);}
         const mappings = (data.fulfillment || []).filter(m => m.request === n.id && m.request_version === n.version && m.request_text === n.text);
-        const signature = JSON.stringify([n, n.version === current.version, mappings, adaptationState(n), data.feedback_associations, options, data.source_match]);
+        const signature = JSON.stringify([n, n.version === current.version, feedbackRows.filter(row => row.id === current.id).length, mappings, adaptationState(n), data.feedback_associations, options, data.source_match]);
         if (node.dataset.signature === signature) continue;
         node.dataset.signature = signature;
         if (node.contains($('noteComposer'))) $('notes').before($('noteComposer'));
@@ -1045,7 +1053,7 @@ function renderNotes(requests) {
         const origin = noteOrigin(n);
         node.innerHTML = '<strong>' + esc(origin) + ' · ' + esc(n.status) + (n.held ? ' · 暂留' : '') + (n.source_stale ? ' · 原批注，内容已变' : '') + '</strong><div class="review-text">' + esc(n.text) + '</div><details><summary>查看批注选区</summary><button class="secondary noteQuote" data-action="locateNote" title="定位并高亮本条批注的准确范围">' + esc(context?.quote ?? n.quote) + '</button></details>' +
             (n.status === 'open' && n.version === current.version ? '<button class="secondary" data-action="editNoteOpen">编辑批注</button>' : '') +
-            '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + fulfillmentText(n);
+            '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + handoffNoteButton(n) + fulfillmentText(n);
     }
     placeComposer();
     buttons();
@@ -1376,10 +1384,10 @@ document.addEventListener('click', event => {
     if (type === 'clearNotes') {for (const [key,row] of noteSelection) if (noteInScope(row)) noteSelection.delete(key); saveNoteSelection(); renderFeedbackManager(); return;}
     if (type === 'selectNotes') {for (const row of feedbackRows.filter(row => row.note.id && row.note.version && noteInScope(row))) if (!noteSelection.has(noteKey(row))) noteSelection.set(noteKey(row),row); saveNoteSelection(); renderFeedbackManager(); return;}
     if (type === 'sendSelectedNotes') {if (!noteSelection.size) {$('notesStatus').textContent='请先选择要交接的批注。';return;} send('handoffSelected',{items:[...noteSelection.values()],session:currentSession}); return;}
-    if (type === 'adaptNote') {
+    if (type === 'adaptNote' || type === 'handoffNote') {
         const row = feedbackRows.find(r => r.id === current.id && r.version === current.version && r.note.id === button.dataset.noteId && r.note.version === button.dataset.noteVersion);
         const displayed = [...(data.edit.requests || []), ...(data.edit.previous_feedback?.requests || [])].find(n => n.id === button.dataset.noteId && n.version === button.dataset.noteVersion && JSON.stringify(n) === JSON.stringify(row?.note));
-        if (!row || !displayed || adaptationState(displayed) !== '需要重新适配') {status('批注已变化，请重新核对。', true); return;}
+        if (!row || !displayed || type === 'adaptNote' && adaptationState(displayed) !== '需要重新适配') {status('批注已变化，请重新核对。', true); return;}
         send('handoffSelected',{items:[row],session:currentSession}); return;
     }
     if (['holdNotes','releaseNotes','deleteNotes'].includes(type)) {
@@ -1651,7 +1659,7 @@ window.addEventListener('message', ({data: message}) => {
     }
     if (message.type === 'backupStatus') {$('backupStatus').textContent = message.message || '后台 Git 备份尚无任务'; if (['failed','local'].includes(message.status)) $('backupDetails').open=true; return;}
     if (message.type === 'directory') {renderDirectory(message.directory); return;}
-    if (message.type === 'feedbackRows') {feedbackRows = message.rows; renderFeedbackManager(); return;}
+    if (message.type === 'feedbackRows') {feedbackRows = message.rows; if (data) renderNotes(data.edit.requests || []); renderFeedbackManager(); return;}
     if (message.type === 'feedbackManaged') {if (message.items) {noteSelection.clear(); for (const item of message.items) noteSelection.set(noteKey(item),item);} if (message.rows) feedbackRows=message.rows; $('notesStatus').textContent=message.message || (message.cancelled ? '已取消，批注未改变。' : ''); renderFeedbackManager();}
     if (message.type === 'preview') {
         preview = message.option;

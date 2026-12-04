@@ -421,7 +421,7 @@ test('question translation requests use the displayed card identity and do not t
     await receive({type:'note',instance:'page',...c,side:'question',questionSourceKey:quoteKey,questionTarget:'2',questionTargetVersion:'v2',questionKey,questionSource:question.quote,questionViewStyle:'full',session:'session',value:question.quote,start:0,end:7,text:'核对问题'});
     assert.equal(notes[2][0].id,'2');assert.equal(notes[2][1].display_context.quote,'Explain');assert.deepEqual(notes[2][1].display_context.question,question);
     await receive({type:'note',instance:'page',...c,side:'translation',provider:'fixture',questionTranslationKey:displayKey,questionTarget:'2',questionTargetVersion:'v2',questionKey,questionSide:'candidate',option:'A',questionSource:'Changed 2',questionViewStyle:'full',session:'session',value:'中文 Changed 2',start:0,end:2,text:'核对译文',handoff:true});
-    assert(messages.some(message=>message.error && message.message.includes('加入 Codex 失败')));
+    assert(messages.some(message=>message.error && message.message.includes('加入 Agent 失败')));
     await receive({type:'retryHandoff',instance:'page',...c});assert.equal(handoffs,2);assert.equal(notes.length,4,'retry must not save the note again');
     await receive({type:'questionTranslate',instance:'page',...c,session:'session',questionKey,target:'2',targetVersion:'old',side:'candidate',option:'A',viewStyle:'full',source:'Changed 2',view:viewKey,displayKey,retry:true});
     assert.deepEqual(calls,['Changed 2'],'a stale card must not be translated');
@@ -1196,14 +1196,15 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     services.note = realNote;
     services.handoff = async () => {throw new Error('fixture Codex unavailable');};
     await send('note', {text: '保存成功但无法交接', handoff: true});
-    assert(messages.findLast(m => m.type === 'result').message.includes('批注已保存，但加入 Codex 失败'));
+    assert(messages.findLast(m => m.type === 'result').message.includes('批注已保存，但加入 Agent 失败'));
     assert.equal(records.get('a').data.edit.requests.at(-1).text, '保存成功但无法交接');
     assert(messages.findLast(m => m.type === 'handoffRetry').available);
     const countNotes = records.get('a').data.edit.requests.length;
-    services.handoff = async c => {events.push({type: 'retry-handoff', c});};
+    services.handoff = async (c, rows) => {events.push({type: 'retry-handoff', c, rows});};
     await send('retryHandoff');
     assert.equal(events.at(-1).c.id, 'a');
     assert.equal(events.at(-1).type, 'retry-handoff');
+    assert.equal(events.at(-1).rows, null, 'retry reloads the item instead of replaying one saved note');
     assert.equal(records.get('a').data.edit.requests.length, countNotes, 'retry never saves the note again');
     assert.equal(messages.findLast(m => m.type === 'handoffRetry').available, false);
     const eventsAfterRetry = events.length;

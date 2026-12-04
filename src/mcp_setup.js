@@ -91,7 +91,7 @@ async function chooseTask(context, vscode, readRoles) {
         {label:'选择文件中的章节', id:'section'},
         ...(latex ? [{label:'当前文件', id:'file', description:editor.document.uri.fsPath}] : []),
         {label:'选择项目文件', id:'chooseFile'},
-        {label:'稍后在 Codex 说明范围', id:'later'}
+        {label:'稍后向 Agent 说明范围', id:'later'}
     ];
     if (task.id === 'selection' && !hasSelection && !materialEntries.length) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
     const scope = response ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
@@ -174,27 +174,20 @@ async function chooseTask(context, vscode, readRoles) {
     const goal = [task.goal, response?.goal, extra.trim()].filter(Boolean).join('\n');
     const materialReferences=readRequest?.material_order;
     if (!goal) return;
-    const commands = await vscode.commands.getCommands(true);
-    let keepCurrentChat = true;
-    if (commands.includes('chatgpt.newChat') && commands.includes('chatgpt.addFileToThread')) {
-        const chat = await vscode.window.showQuickPick([{label:'加入当前聊天', keep:true}, {label:'新建聊天', keep:false}],
-            {title:'选择 Codex 聊天', placeHolder:'只加入输入区，不自动发送'});
-        if (!chat) return;
-        keepCurrentChat = chat.keep;
-    }
-    const destination = commands.includes('chatgpt.addFileToThread') ? (keepCurrentChat ? '当前聊天' : '新聊天') : '剪贴板（需要再次确认）';
+    const destination = await require('./agent_handoff').chooseDestination(vscode, true);
+    if (!destination) return;
     const selectedScope = readRequest?.scopes?.[0];
     const range = response ? '精确问题与阶段：\n' + response.preview : chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
-        : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后在 Codex 说明';
+        : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后向 Agent 说明';
     const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),
-        '目标：' + destination, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
+        '目标：' + destination.label, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),
         '论文资料和批注由 MCP 按需读取；确认后可能登记连接。仅加入输入区或复制，不自动发送，也不接收修改。'].join('\n\n');
     const answer = await vscode.window.showInformationMessage(preview,
         {modal:true}, '确认加入');
     if (answer !== '确认加入') return;
-    return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, keepCurrentChat, verify:response?.verify, materialEntries:chosenMaterials, materialOrder:materialReferences, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
+    return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, destination, verify:response?.verify, materialEntries:chosenMaterials, materialOrder:materialReferences, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
 }
 function activate(context, vscode = require('vscode'), dependencies = {}) {
     let chain = Promise.resolve();
@@ -379,7 +372,8 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             if (selected?.verify) await selected.verify();
             const goal = options.goal ?? selected.goal;
             if (!goal?.trim()) return;
-            const commands = await vscode.commands.getCommands(true);
+            const destination = selected?.destination || await require('./agent_handoff').chooseDestination(vscode, true);
+            if (!destination) return;
             const roots = selected?.roots || (options.readRequest?.project ? [options.readRequest.project] : (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath));
             const readRequest = selected?.readRequest || options.readRequest;
             const taskKind = selected?.taskKind || (options.readRequest ? 'selection' : undefined);
@@ -389,19 +383,12 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                 if (current.status === 'confirmed') roles = {status:current.status, authority:current.authority, files:current.files};
                 else await vscode.window.showWarningMessage('本论文文件角色尚未确认或文件结构已变化，请通过“识别／确认论文文件角色”核对；选区仍可加入，写入前必须确认。');
             }
-            if (!commands.includes('chatgpt.addFileToThread')) {
-                if (await vscode.window.showWarningMessage('未找到 Codex 的输入区接口。可复制一份合并后的任务说明到 Codex；未更改连接。', '复制完整任务说明') === '复制完整任务说明') {
-                    await vscode.env.clipboard.writeText(await taskRequest(goal, roots, setup, undefined, readRequest, taskKind, selected?.materialOrder));
-                    if (selected?.materialEntries) require('./writing').consumeMaterials(selected.materialEntries);
-                    if (selected) await context.globalState.update('paperTaskKind', selected.taskKind);
-                }
-                return;
-            }
             let connected, connectionError;
-            try {connected = await queued(true);}
-            catch (error) {connectionError = error.message;}
-            if (selected?.verify) await selected.verify();
-            const connection = connectionError ? 'MCP 尚未连接成功：' + JSON.stringify(connectionError) + '。请先诊断此问题，不覆盖其他服务或绕过安全检查；恢复连接后再执行论文任务。'
+            if (destination.id !== 'manual') {
+                try {connected = await queued(true);}
+                catch (error) {connectionError = error.message;}
+            }
+            const connection = destination.id === 'manual' ? undefined : connectionError ? 'MCP 尚未连接成功：' + JSON.stringify(connectionError) + '。请先诊断此问题，不覆盖其他服务或绕过安全检查；恢复连接后再执行论文任务。'
                 : connected.runtime.state === 'mismatch' ? connected.runtime.desktop
                     ? '活动 MCP 版本不一致。请保存桌面应用中未发送的输入，按“查看桌面端重启步骤”重启桌面端 MCP 或重新打开桌面应用，之后核对实际 MCP 版本再继续。'
                     : '活动 MCP 版本不一致。请在插件通知中使用“保存文件并重载 VS Code”，随后核对实际 MCP 版本再继续。'
@@ -410,14 +397,13 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             const directory = path.join(context.globalStorageUri.fsPath, 'task-requests'); await fs.mkdir(directory, {recursive: true});
             const file = path.join(directory, 'first-message-' + crypto.randomUUID() + '.txt');
             await write(file, await taskRequest(goal, roots, setup, connection, readRequest, taskKind, selected?.materialOrder));
-            if (!(selected?.keepCurrentChat ?? options.keepCurrentChat) && commands.includes('chatgpt.newChat')) await vscode.commands.executeCommand('chatgpt.newChat');
-            await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
+            const delivery = await require('./agent_handoff').handoff(vscode,file,selected?.verify,destination);
             if (selected?.materialEntries) require('./writing').consumeMaterials(selected.materialEntries);
             if (selected) await context.globalState.update('paperTaskKind', selected.taskKind);
-            await vscode.commands.executeCommand('localLatex.checkAIConfiguration');
-            const notice = '任务、三方案入口' + (setup ? '与完整环境配置' : connectionError ? '与连接修复要求' : '') + '已合为一份说明，加入 Codex 输入区；请检查并自行发送。';
+            if (destination.id !== 'manual') await vscode.commands.executeCommand('localLatex.checkAIConfiguration');
+            const notice = '任务、三方案入口' + (setup ? '与完整环境配置' : connectionError ? '与连接修复要求' : '') + '已合为一份说明：' + delivery.destination + '；请检查并自行发送。';
             if (connectionError) vscode.window.showWarningMessage(notice + ' MCP 尚未连接成功：' + connectionError);
-            else vscode.window.showInformationMessage(notice + (connected.restart_required ? ' 首次连接需重启 Codex，之后可再用本入口准备任务；不必分别配置或复制规则。' : ' 未修改全局 SKILL。'));
+            else vscode.window.showInformationMessage(notice + (connected?.restart_required ? ' 首次连接需重启 Codex，之后可再用本入口准备任务；不必分别配置或复制规则。' : ' 未修改全局 SKILL。'));
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
     context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => queued(false).catch(error => vscode.window.showErrorMessage(error.message))));

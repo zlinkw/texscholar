@@ -85,7 +85,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
             async showTextDocument(target, options) {calls.push(['showTextDocument', target, options]); return editor;},
-            withProgress: async (_, action) => action(), showInformationMessage: m => notices.push(m), showQuickPick: async choices => choices.slice(0,1),
+            withProgress: async (_, action) => action(), showInformationMessage: m => notices.push(m), showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
             showWarningMessage: async m => {notices.push(m);}, showErrorMessage: m => notices.push(m)},
         workspace: {isTrusted: true, workspaceFolders: [{uri: uri(root)}], textDocuments: [document],
             getWorkspaceFolder: () => ({uri: uri(root)}),
@@ -656,7 +656,7 @@ test('selected earlier feedback is handed off for current-source adaptation with
     const f=hostFixture(); await f.ui.ready;
     const current=f.rows()[0].children[0].command.arguments[0];
     const old={id:'earlier',version:'old-generation',side:'original',start:2,end:7,quote:'First',text:'保留这条要求',status:'open'};
-    const other={id:'other',version:'v1',side:'candidate',option:'B',quote:'other',text:'范围外批注',status:'open'};
+    const other={id:'other',version:'v1',side:'candidate',option:'B',quote:'other',text:'同项另一方案',status:'open'};
     f.edit.versions=['old-generation','v1']; f.edit.previous_feedback={requests:[old]}; f.edit.requests=[other];
     const row={id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:'previous_feedback',note:old};
     const before=structuredClone(f.edit);
@@ -667,12 +667,12 @@ test('selected earlier feedback is handed off for current-source adaptation with
     assert.match(text,/旧内容，不能直接套用于新文字/); assert.match(text,/无法唯一对应时保留要求/);
     assert.match(text,/fulfillment 契约/); assert.match(text,/部分处理或需要作者、证据时如实标记/);
     assert.match(text,/不自动接收、关闭批注或覆盖现稿/); assert.match(text,/"version":"old-generation"/);
-    assert(text.includes('保留这条要求')); assert(!text.includes('范围外批注')); assert.deepEqual(f.edit,before);
+    assert(text.includes('保留这条要求')); assert(text.includes('同项另一方案')); assert.deepEqual(f.edit,before);
     const sent=f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length;
     let observed=0; f.statusHook=()=>{if (++observed===1) f.edit.versions.push('new-generation');};
     await assert.rejects(f.ui.addRequests(current,[row],'batch'),/候选已更新或批次已变化/);
     assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,sent);
-    assert.equal(old.version,'old-generation'); assert.equal(other.text,'范围外批注');
+    assert.equal(old.version,'old-generation'); assert.equal(other.text,'同项另一方案');
     f.edit.versions=['old-generation','v1']; observed=0;
     f.statusHook=()=>{if (++observed===1) f.statusSession='new-batch';};
     await assert.rejects(f.ui.addRequests(current,[row],'batch'),/候选已更新或批次已变化/);
@@ -706,6 +706,31 @@ test('selected discussion and revision handoffs preserve purpose and do not writ
     assert.match(text,/意见用途：revision/); assert.match(text,/获授权返修且确认位置后按原编号/);
     assert(!f.backendCalls.slice(count).some(call=>call.args.includes('--apply') || call.args.some(arg=>/rework|propose/.test(String(arg)))));
     assert.deepEqual({...f.edit,requests:[{...note,purpose:'discussion'}]},before);
+});
+
+test('any note hands off the entire item and retry rereads its latest notes', async () => {
+    const f=hostFixture();await f.ui.ready;
+    const c=f.rows()[0].children[0].command.arguments[0];
+    const notes=[
+        {id:'a',version:'v1',side:'candidate',option:'A',start:0,end:2,quote:'Be',text:'同一意见',status:'open'},
+        {id:'b',version:'v1',side:'candidate',option:'B',start:0,end:2,quote:'Cl',text:'同一意见',status:'open'},
+        {id:'whole',version:'v1',side:'original',start:0,end:5,quote:'First',text:'整项意见',status:'open',purpose:'discussion'}
+    ];
+    f.edit.requests=notes;
+    f.allCards['2']={...f.data,edit:{...f.edit,file:'other.tex',requests:[{...notes[0],id:'other',text:'干扰项哨兵'}]}};
+    const row=note=>({id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:'requests',note});
+    for (const selected of [notes[0],notes[1],notes[2]]) {
+        await f.ui.addRequests(c,[row(selected)],'batch');
+        const text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+        const request=JSON.parse(text.match(/read_feedback (\{[^\n]*?\})；/)[1]);
+        assert.deepEqual(request.notes.map(n=>n.request),['a','b','whole']);
+        assert.equal((text.match(/作者意见：同一意见/g)||[]).length,2);
+        assert(text.includes('所选 1 项，共 3 条') && !text.includes('干扰项哨兵'));
+    }
+    notes.push({id:'new',version:'v1',side:'original',start:6,end:14,quote:'sentence',text:'后来新增',status:'open'});
+    await f.ui.addRequests(c,null,'batch');
+    const text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
+    assert(text.includes('所选 1 项，共 4 条') && text.includes('后来新增') && !text.includes('干扰项哨兵'));
 });
 
 test('selected question annotation handoff retains exact question identity', async () => {
@@ -1604,7 +1629,7 @@ for (const decision of ['accept', 'reject']) for (const autoPDF of [true, false]
     const second={id:'2',version:'v1',file:'second.tex',kind:f.edit.kind,source:'requests',note:f.allCards['2'].edit.requests[0]};
     await f.ui.addRequests(c, [exact,second], 'batch');
     const selected = fs.readFileSync(f.calls.findLast(c => c[0] === 'chatgpt.addFileToThread')[1].fsPath, 'utf8');
-    assert.equal((selected.match(/返修要求：请更准确。/g) || []).length,2); assert(!selected.includes('旧批注'));
+    assert.equal((selected.match(/作者意见：请更准确。/g) || []).length,2); assert(selected.includes('旧批注'));
     assert(!selected.includes('Note 4') && !selected.includes('other item') && !selected.includes('Candidate 4'));
     const selectedCount = f.calls.filter(c => c[0] === 'chatgpt.addFileToThread').length;
     await assert.rejects(f.ui.addRequests(c, [exact], 'old-batch'), /批次已变化/);

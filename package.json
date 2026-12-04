@@ -282,7 +282,7 @@
       },
       {
         "command": "localLatex.inlineAddRequests",
-        "title": "选择批注加入 Codex 输入区（不发送）",
+        "title": "选择审核项批注发送给 Agent（不自动发送）",
         "category": "LaTeX 审核",
         "icon": "$(comment-discussion)"
       },
@@ -358,7 +358,7 @@
       },
       {
         "command": "localLatex.addWritingContext",
-        "title": "将写作规则与当前源文件加入 Codex（不发送）",
+        "title": "将写作规则与当前源文件加入 Agent（不自动发送）",
         "category": "TeXScholar"
       },
       {

@@ -358,9 +358,9 @@ function createInlineReview(vscode, context, execute = run) {
         const report=['# 最终审核：本地初查','', '对象：最新已保存文件。未接收候选不是现稿。',
             ...result.files.map(f=>`- ${f.file}（${f.roles.join('、')}）`),'', '## 有效审核要求',
             ...enabled.map(s=>'- '+s),'', '## 本地初查结果',
-            ...(result.duplicates_checked ? findings.length ? findings : ['未发现相同的完整纯文本源行；不代表没有其他重复。'] : [duplicateRule?.enabled?'重复要求已自定义；本地未按默认规则检查，交由 Codex 按当前要求审核。':'重复检查已停用。']),
+            ...(result.duplicates_checked ? findings.length ? findings : ['未发现相同的完整纯文本源行；不代表没有其他重复。'] : [duplicateRule?.enabled?'重复要求已自定义；本地未按默认规则检查，交由 Agent 按当前要求审核。':'重复检查已停用。']),
             ...result.unresolved_inputs.map(f=>`- 输入路径待核：${f.file}：${f.inputs.join('、')}`),
-            '',result.limits,'未核对 PDF 渲染；正文与回复的语义一致性、适用 SKILL 和其余要求需在 Codex 中继续审核。',''].join('\n');
+            '',result.limits,'未核对 PDF 渲染；正文与回复的语义一致性、适用 SKILL 和其余要求需由 Agent 继续审核。',''].join('\n');
         let hasState=true;
         try {await fs.access(path.join(c.repo,c.owner));} catch(error) {if(error.code==='ENOENT') hasState=false;else throw error;}
         const request=['请执行作者主动发起的最终审核。只审阅，不修改或接收任何正文、回复、候选，也不要调用外部服务。',
@@ -375,8 +375,8 @@ function createInlineReview(vscode, context, execute = run) {
         const requests=path.join(c.repo,'.codex-review','requests');await fs.mkdir(requests,{recursive:true});
         const dir=await fs.mkdtemp(path.join(requests,'final-review-'));
         const file=path.join(dir,'最终审核.txt');await fs.writeFile(file,request,'utf8');
-        await vscode.commands.executeCommand('chatgpt.addFileToThread',vscode.Uri.file(file));
-        return '本地初查已打开，完整审核要求已加入 Codex 输入区；请自行发送。';
+        const delivery = await require('./agent_handoff').handoff(vscode,file);
+        return delivery.cancelled ? '本地初查已打开；已取消交接，未发送。' : '本地初查已打开；完整审核要求：' + delivery.destination + '，请检查后自行发送。';
     }
     function cleanBuffers(c, file) {
         for (const doc of vscode.workspace.textDocuments) {
@@ -1259,7 +1259,7 @@ function createInlineReview(vscode, context, execute = run) {
             ...(note.segments ? {segments:note.segments} : {}),
             ...(note.request_id ? {request_id: note.request_id, previous_text: note.previous_text, ...(note.previous_purpose !== undefined ? {previous_purpose:note.previous_purpose} : {})} : {})}, data.sha256);
         updateSaved(c, saved);
-        vscode.window.showInformationMessage(`${c.id} 批注已保存，原文和编号保留；尚未发送给 Codex。`);
+        vscode.window.showInformationMessage(`${c.id} 批注已保存，原文和编号保留；尚未发送给 Agent。`);
         if (!saved.card.source_match) vscode.window.showWarningMessage('批注已保存，但原文随后发生变化；请核对并刷新，不会猜测重新定位。');
         return {id:c.id, version:saved.card.version, file:saved.card.edit.file, kind:saved.card.edit.kind, source:'requests', note:saved.request};
     }
@@ -1339,15 +1339,13 @@ function createInlineReview(vscode, context, execute = run) {
             };
             if (prepareOnly) return {goal:text, readRequest:request, verify,
                 preview:question.id + ' · ' + stage.phase + '\n' + question.quote};
-            if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有添加上下文命令；未发送。');
             const parent = path.join(c.repo, '.codex-review', 'requests');
             await fs.mkdir(parent, {recursive:true});
             const folder = await fs.mkdtemp(path.join(parent, 'response-'));
             const file = path.join(folder, '准备回复.txt');
             await fs.writeFile(file, text, 'utf8');
-            await verify();
-            await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
-            return '回复准备上下文已加入 Codex 输入区；请检查后自行发送。';
+            const delivery = await require('./agent_handoff').handoff(vscode,file,verify);
+            return delivery.cancelled ? '已取消交接；未发送。' : '回复准备上下文：' + delivery.destination + '；请检查后自行发送。';
     };
     const workbench = require('./review_workbench').createWorkbench(vscode, context, {
         toolbar: () => vscode.workspace.getConfiguration('localLatex').inspect('reviewToolbar')?.globalValue,
@@ -1902,14 +1900,25 @@ function createInlineReview(vscode, context, execute = run) {
         const c = target || await discover();
         const status = await backend(c, ['status']);
         const available = feedbackRows(status).filter(row => row.note.id && row.note.version);
-        if (!selected) {
-            const picks = await vscode.window.showQuickPick(available.filter(row => !target?.id || row.id === target.id).map(row => ({label:`${row.id} · ${row.file} · ${row.note.held ? '暂留' : '待处理'}`, description:row.note.text, detail:`${row.note.version === row.version ? '当前内容' : '此前内容'} · ${row.note.display_context?.quote ?? row.note.quote}`, row})), {canPickMany:true, title:'选择要交接的具体批注', placeHolder:'仅交接明确选择的批注'});
+        if (selected === null) {
+            selected = available.filter(row => row.id === target.id);
+            if (!selected.length) throw new Error('本项没有可交接的已保存批注。');
+            if (selected.some(row => row.version !== target.version)) throw new Error('审核项版本已变化，请核对新版后交接。');
+        } else if (!selected) {
+            const grouped = new Map();
+            for (const row of available.filter(row => !target?.id || row.id === target.id)) {
+                if (!grouped.has(row.id)) grouped.set(row.id, []);
+                grouped.get(row.id).push(row);
+            }
+            const picks = await vscode.window.showQuickPick([...grouped.values()].map(rows => ({label:`${rows[0].id} · ${rows[0].file}`, description:`${rows.length} 条批注`, detail:'交接本审核项全部已保存的有效批注', rows})), {canPickMany:true, title:'选择要交接的审核项', placeHolder:'每个所选审核项包含其全部有效批注'});
             if (!picks || !picks.length) return;
-            selected = picks.map(pick => pick.row);
+            selected = picks.flatMap(pick => pick.rows);
             session = status.session;
         }
         if (!selected.length || new Set(selected.map(row => JSON.stringify([row.id,row.note?.id,row.note?.version]))).size !== selected.length || selected.some(row => !available.some(now => now.id===row.id && now.version===row.version && now.file===row.file && now.source===row.source && JSON.stringify(now.note)===JSON.stringify(row.note)))) throw new Error('所选批注已变化或不可交接，请重新选择。');
         const requested = [...new Map(selected.map(row => [row.id,{id:row.id,version:row.version}])).values()];
+        const chosenIds = new Set(requested.map(item => item.id));
+        selected = available.filter(row => chosenIds.has(row.id));
         const state = status;
         const verify = result => {
             if (result.session !== session || requested.some(item => result.edits?.[item.id]?.versions.at(-1) !== item.version))
@@ -1925,16 +1934,15 @@ function createInlineReview(vscode, context, execute = run) {
         }
         const notes = [...generations.values()].map(item => `审阅框编号：${item.id}\n方案：见每条批注范围\n文件：${item.file}\n批注来源：${item.version === item.current_version ? '当前内容' : '此前内容，需结合现稿重新定位'}`
             + (state.edits[item.id].freshness === 'needs-recheck' ? `\n依赖已变化，需复核；关联编号：${(state.edits[item.id].deps || []).join('、')}` : '')
-            + '\n【作者返修批注】\n'
+            + '\n【作者批注及原有状态】\n'
             + item.requests.map(n => {
                 const d=n.display_context, q=d?.question || d?.review_question;
                 const display=d && {kind:d.kind,source_side:d.source_side,start:d.start,end:d.end,quote:d.quote,provider:d.provider,
                     review_question:q && {id:q.id,file:q.file,quote:q.quote}};
-                return `${n.option ? '方案 ' + n.option : '整项／全部方案'} · ${d ? d.kind === 'translation' ? '中文译文' : '审稿问题' : n.side === 'original' ? '原文' : '候选'}选区：${d?.quote ?? n.quote}\n批注状态：${n.held ? '暂留' : n.status === 'open' ? '待处理' : n.status}\n意见用途：${n.purpose || 'revision'}\n返修要求：${n.text}\n定位：${JSON.stringify({id:n.id,version:n.version,side:n.side,option:n.option,start:n.start,end:n.end,segments:n.segments,display_context:display})}`;
+                return `${n.option ? '方案 ' + n.option : '整项／全部方案'} · ${d ? d.kind === 'translation' ? '中文译文' : '审稿问题' : n.side === 'original' ? '原文' : '候选'}选区：${d?.quote ?? n.quote}\n批注状态：${n.held ? '暂留 · ' : ''}${n.status === 'open' ? '待处理' : n.status}\n意见用途：${n.purpose || 'revision'}\n作者意见：${n.text}\n定位：${JSON.stringify({id:n.id,version:n.version,side:n.side,option:n.option,start:n.start,end:n.end,segments:n.segments,display_context:display})}`;
             }).join('\n\n')
         );
         if (!notes.length) return vscode.window.showInformationMessage('没有待处理的批注。');
-        if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread')) throw new Error('当前 Codex 插件没有可用的添加上下文命令；批注仍保留，未发送。');
         const parent = path.join(c.repo, '.codex-review', 'requests');
         await fs.mkdir(parent, {recursive: true});
         const folder = await fs.mkdtemp(path.join(parent, 'batch-'));
@@ -1951,14 +1959,17 @@ function createInlineReview(vscode, context, execute = run) {
             const stages = (cards.question_stages || []).filter(stage => questions.some(q => ['id','file','quote'].every(k => q[k] === stage.question[k])));
             responseContext = `\n精确关联问题和阶段：${JSON.stringify(stages)}\n每次撰写或返修回复先用 read_review_question 按精确身份查关联，再用 read_context 按真实正文来源和范围读取最新现稿。区分已写入正文与待审方案；关联不足如实说明，不猜测，也不阻断作者决定。\n`;
         }
-        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。核对所选批注的原始上下文：read_feedback ${JSON.stringify(feedbackRequest)}；只处理下列明确选中的要求，不默认读取整篇论文或其他批注。${responseContext}\n结合作者当前要求、批注用途、已确认角色、实际位置、版本及依赖判断任务；“继续”衔接最近授权，讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。按 MCP 的实际版本提示区分更新旧附件与重启旧服务，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
-        if (selected) {
+        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n所选 ${requested.length} 项，共 ${selected.length} 条已保存有效批注。先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。核对这些批注的原始上下文：read_feedback ${JSON.stringify(feedbackRequest)}；不默认读取其他审核项。${responseContext}\n结合作者当前要求、批注用途、状态、已确认角色、实际位置、版本及依赖判断任务；暂留、仅讨论、上版仍有效和待作者核对均保留原语义，不自动当作新的修改指令或重启已关闭历史。讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。按 MCP 的实际版本提示区分更新旧附件与重启旧服务，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
+        const verifyHandoff = async () => {
             const fresh = await backend(c, ['status']);
             verify(fresh);
             if (fresh.sha256 !== state.sha256) throw new Error('审核状态已更新，请重新选择后交接；未加入输入区。');
-        }
-        await vscode.commands.executeCommand('chatgpt.addFileToThread', vscode.Uri.file(file));
-        vscode.window.showInformationMessage('所选批注已作为上下文加入 Codex 输入区，请检查后自行发送。');
+        };
+        const delivery = await require('./agent_handoff').handoff(vscode, file, verifyHandoff);
+        const message = delivery.cancelled ? '已取消交接；批注仍保留，未发送。' :
+            `${requested.length} 项、${selected.length} 条批注：${delivery.destination}；请检查后自行发送。`;
+        vscode.window.showInformationMessage(message);
+        return message;
     }
     function command(name, handler, displayOnly = false) {
         context.subscriptions.push(vscode.commands.registerCommand(name, async (...args) => {

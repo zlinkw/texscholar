@@ -207,8 +207,8 @@ test('response task instructs the actual accepted manuscript and update path', a
     const {TASKS,taskRequest}=require('./mcp_setup');
     const response=TASKS.find(task=>task.id==='response');
     const packet=await taskRequest(response.goal,['/paper'],false,undefined,{project:'/paper',ids:['a']},'response');
-    assert.match(packet,/必要正文未接收时准备正文返修/);assert.match(packet,/已接收回复需更新时基于保存内容另建新编号/);
-    assert.match(packet,/问题未指定或关联不明时先核对/);assert.match(packet,/"ids":\["a"\]/);
+    assert.match(packet,/正文和回复可联合或独立准备/);assert.match(packet,/已接收回复需更新时基于保存内容另建新编号/);
+    assert.match(packet,/关联不足如实说明，不猜测/);assert.match(packet,/"ids":\["a"\]/);
 });
 
 test('reference handoff preserves explicitly selected keys and source files', async () => {
@@ -231,7 +231,7 @@ test('task chooses only selected materials and retains unselected items', async 
         editor={document:{uri:{scheme:'file',fsPath:'/paper/'+file},getText:()=>file,offsetAt:x=>x},selection:{start:0,end:file.length,isEmpty:false},selections:[{start:0,end:file.length,isEmpty:false}]};
         await handlers.get('localLatex.addTaskMaterial')();
     }
-    const picks=['discuss','materials'];vscode.window.showQuickPick=async (items,config)=>{if(config?.canPickMany)return [items[1],items[3]];if(items[0].edit===false)return items[0];const id=picks.shift();return items.find(item=>item.id===id);};
+    const picks=['discuss','materials'];vscode.window.showQuickPick=async (items,config)=>{if(config?.title==='选择 Agent 交接方式')return items[0];if(config?.canPickMany)return [items[1],items[3]];if(items[0].edit===false)return items[0];const id=picks.shift();return items.find(item=>item.id===id);};
     const task=await chooseTask({globalState:{get:()=>undefined}},vscode,async()=>({status:'unconfirmed',files:[]}));
     assert.deepEqual(task.readRequest.evidence_scopes.map(item=>item.file),['two.sty','four.csv']);
     assert.deepEqual(task.readRequest.material_order,[{kind:'evidence_scopes',index:1},{kind:'evidence_scopes',index:2}]);
@@ -247,7 +247,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     let picks = [], preview = '';
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:() => folder, findFiles:async () => ['main.tex']},
         commands:{getCommands:async () => ['chatgpt.addFileToThread'], executeCommand:async (...args) => {assert.deepEqual(args,['localLatex.prepareResponseFromAssistant','/paper',true]);return {goal:'问题 Q2 · 正文待处理',preview:'Q2 · 正文待处理\nExact question.',readRequest:{project:'/paper',ids:['2'],scopes:[{file:'review.tex',quote:'Exact question.',question_id:'Q2'}]},verify:async()=>{}};}},
-        window:{activeTextEditor:editor, showQuickPick:async choices => {if (choices[0].edit === false) return choices[0]; const id = picks.shift(); return choices.find(c => c.id === id);},
+        window:{activeTextEditor:editor, showQuickPick:async (choices, config) => {if (config?.title==='选择 Agent 交接方式') return choices[0]; if (choices[0].edit === false) return choices[0]; const id = picks.shift(); return choices.find(c => c.id === id);},
             showInputBox:async () => '', showInformationMessage:async value => {if (value === '核对本论文文件角色') return '使用现有角色'; preview=value; return '确认加入';}}};
     const context = {globalState:{get:() => undefined}};
     const readRoles = async () => ({status:'confirmed',authority:'paper',files:[{file:'main.tex',roles:['manuscript'],root:'main.tex'}]});
@@ -307,7 +307,7 @@ test('read-only tasks accept explicit project text selections without confirming
     let picks, preview, confirmations = 0;
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:()=>folder, findFiles:async()=>['main.tex']},
         commands:{getCommands:async()=>[], executeCommand:async()=>{throw Error('must not confirm roles');}},
-        window:{activeTextEditor:editor, showQuickPick:async choices=>{if (choices[0].edit === false) return choices[0]; const id=picks.shift(); return choices.find(c=>c.id===id);},
+        window:{activeTextEditor:editor, showQuickPick:async (choices,config)=>{if (config?.title==='选择 Agent 交接方式') return choices[0]; if (choices[0].edit === false) return choices[0]; const id=picks.shift(); return choices.find(c=>c.id===id);},
             showInformationMessage:async value=>{if (value === '核对本论文文件角色') {confirmations++; return undefined;} preview=value; return '确认加入';}}};
     const context={globalState:{get:()=>undefined}}, roles=async()=>({status:'unconfirmed',authority:null,files:[]});
     picks=['selection'];
@@ -384,12 +384,12 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
     let goal, available = ['chatgpt.newChat', 'chatgpt.addFileToThread'], copyChoice, python = process.env.LOCAL_LATEX_PYTHON;
     const folder = {uri: {scheme: 'file', fsPath: paper}};
     const vscode = {extensions: {getExtension: () => ({}), onDidChange: () => ({dispose() {}})}, Uri: {file: fsPath => ({scheme: 'file', fsPath})}, RelativePattern: class {},
-        workspace: {isTrusted: true, workspaceFolders: [folder], textDocuments: [], saveAll: async () => true, findFiles: async () => [path.join(paper, 'paper.tex')],
+        workspace: {isTrusted: true, workspaceFolders: [folder], textDocuments: [], saveAll: async () => true, findFiles: async () => [path.join(paper, 'paper.tex')], openTextDocument:async uri=>({uri}),
             getConfiguration: () => ({get: (key, fallback) => key === 'pythonPath' ? python : fallback}),
             createFileSystemWatcher: () => ({dispose() {}, onDidCreate: () => ({dispose() {}}), onDidChange: () => ({dispose() {}}), onDidDelete: () => ({dispose() {}})}),
             onDidChangeWorkspaceFolders: () => ({dispose() {}})},
         env: {clipboard: {writeText: async text => copied.push(text)}},
-        window: {showInputBox: async () => goal, showInformationMessage: text => notices.push(text),
+        window: {showInputBox: async () => goal, showInformationMessage: text => notices.push(text),showTextDocument:async doc=>calls.push(['showTextDocument',doc]),
             showWarningMessage: async (text, ...actions) => {notices.push(text); warningActions = actions; return copyChoice;},
             showErrorMessage: text => {throw new Error(text);}},
         commands: {registerCommand: (id, handler) => {handlers.set(id, handler); return {dispose() {}};},
@@ -412,7 +412,7 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         vscode.commands.executeCommand = async (...args) => args[0] === 'localLatex.prepareResponseFromAssistant'
             ? {goal:'精确问题 Q2：正文待处理，先返修正文',preview:'Q2 · 正文待处理',readRequest:{project:paper,ids:['2']},verify:async()=>{verification++;}}
             : execute(...args);
-        vscode.window.showQuickPick = async options => {const item=steps.shift(); return item === undefined ? undefined : options.find(option => option.id === item || option.label === item);};
+        vscode.window.showQuickPick = async (options,config) => {let item=steps.shift();if(config?.title==='选择 Agent 交接方式')item=({'新建聊天':'codex-new','加入当前聊天':'codex'})[item] || item;return item === undefined ? undefined : options.find(option => option.id === item || option.label === item);};
         const initialInfo = vscode.window.showInformationMessage;
         vscode.window.showInformationMessage = async (text, options) => text === '核对本论文文件角色' ? '使用现有角色' : options?.modal ? '确认加入' : initialInfo(text);
         await start();
@@ -423,6 +423,7 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         responsePacket=await fs.readFile(calls.find(c=>c[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');assert.match(responsePacket,/Q2/);assert(!calls.some(c=>c[0]==='chatgpt.newChat'));
         calls.length=0;steps=['response','无需补充，继续'];await start();assert.equal(calls.length,0,'cancel chat selection before connecting or attaching');
         vscode.commands.executeCommand=execute;vscode.window.showInformationMessage=initialInfo;calls.length=0;
+        vscode.window.showQuickPick=async options=>options[0];
         goal = '完善引言，保留证据'; await start({goal});
         const attachments = calls.filter(c => c[0] === 'chatgpt.addFileToThread');
         assert.equal(attachments.length, 1, 'task and rules are a single attachment');
@@ -444,7 +445,7 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         assert(quick.includes('read_file_roles')); roleStatus = 'confirmed';
         const messages = vscode.window.showInformationMessage;
         steps = ['discuss','later','无需补充，继续','加入当前聊天'];
-        vscode.window.showQuickPick = async (options,config) => {if(config?.canPickMany) return options;const item=steps.shift(); return options.find(option => option.id === item || option.label === item);};
+        vscode.window.showQuickPick = async (options,config) => {if(config?.canPickMany) return options;let item=steps.shift();if(config?.title==='选择 Agent 交接方式')item=({'新建聊天':'codex-new','加入当前聊天':'codex'})[item] || item || options[0].id;return options.find(option => option.id === item || option.label === item);};
         vscode.window.showInformationMessage = async (text, options) => text === '核对本论文文件角色' ? '使用现有角色' : options?.modal ? '确认加入' : messages(text);
         await start();
         const prepared = await fs.readFile(calls.filter(c => c[0] === 'chatgpt.addFileToThread').at(-1)[1].fsPath,'utf8');
@@ -461,8 +462,8 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
             assert(task.includes('只分析变化'));assert(!task.includes('Sample42'));
             assert.match(attached,/材料顺序[^\n]*\n1\. evidence_scopes\[1\]\n2\. scopes\[1\]\n3\. evidence_scopes\[2\]/);
             assert.equal((attached.match(/Sample42/g)||[]).length,1);assert(!calls.some(c=>/send|submit/i.test(c[0])));
-            available=[];copyChoice='复制完整任务说明';steps=['discuss','materials','无需补充，继续'];await start();
-            const copiedPacket=copied.at(-1);assert.match(copiedPacket,/1\. evidence_scopes\[1\]\n2\. scopes\[1\]\n3\. evidence_scopes\[2\]/);
+            available=[];steps=['discuss','materials','无需补充，继续','manual'];await start();
+            const copiedPacket=await fs.readFile(calls.findLast(c=>c[0]==='showTextDocument')[1].uri.fsPath,'utf8');assert.match(copiedPacket,/1\. evidence_scopes\[1\]\n2\. scopes\[1\]\n3\. evidence_scopes\[2\]/);
             assert.equal((copiedPacket.match(/Sample42/g)||[]).length,1);assert(!copiedPacket.split('本次任务：\n')[1].split('\n\n当前工作区：')[0].includes('Sample42'));
             available=['chatgpt.newChat','chatgpt.addFileToThread'];calls.length=0;
             const sectionFile=path.join(paper,'chapter.tex');await fs.writeFile(sectionFile,'\\section{Methods}\nSection text.\n\\subsection{Detail}\nMore.\n','utf8');
@@ -548,9 +549,10 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         const selected = await fs.readFile(calls.find(c => c[0] === 'chatgpt.addFileToThread')[1].fsPath, 'utf8');
         assert(selected.includes(JSON.stringify({...readRequest, expected_plugin_version: require('../package.json').version})));
         assert(!selected.includes('\\documentclass{article}'));
-        available = []; calls.length = 0; copyChoice = '复制完整任务说明'; await start({goal});
-        assert.equal(copied.length, 1); assert(copied[0].includes(goal)); assert(copied[0].includes('作者决定是否接收'));
-        assert.equal(calls.length, 0, 'no unavailable command or automatic sending');
+        available = []; calls.length = 0; await start({goal});
+        const manual=await fs.readFile(calls.find(c=>c[0]==='showTextDocument')[1].uri.fsPath,'utf8');
+        assert.equal(copied.length, 0); assert(manual.includes(goal)); assert(manual.includes('作者决定是否接收'));
+        assert(!calls.some(c=>c[0]==='chatgpt.addFileToThread'), 'no unavailable command or automatic sending');
         available = ['chatgpt.addFileToThread']; python = path.join(root, 'missing-python');
         await start({goal});
         const repair = await fs.readFile(calls.find(c => c[0] === 'chatgpt.addFileToThread')[1].fsPath, 'utf8');
