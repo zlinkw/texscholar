@@ -6,6 +6,10 @@ BE1–BE3 及 BE-R1 通过总控最终复审；0.9.100 的本地和远端标签�
 
 发行资源核对发现源码包清单遗漏现有 `review_list_view.test.js` 和本轮 `final_review_requirements.test.js`，已补入清单，保留源码和测试；运行资源包含受影响模块，不改变运行行为。
 
+正式交付完成：唯一构建源码 `8bf18e7c15576640736d58fafd1a32a063302a2c`；资格、实际隔离 MCP 初始化/工具列表/read_context、发行工具七项及唯一 build.py 构建均 exit 0。两包中 bounded_select、final_review、MCP 等受影响运行文件与源码一致，源码包含两个补入的测试。附注 tag 对象 `f437215a821cbd257b9babff017b5e69b9a8b2d7` 指向唯一构建源码并记录两包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.100) 非草稿、非预发行，三个附件 API 摘要与本地一致。VSIX SHA256 `6bc6318fe9fa723ee30d704f219bbc975fd722d69b95181934e259b0510bc225`，源码包 `fff6c8846cccee6d1a68b5b67d4534576f138b4143937b9f4156bffdad2ba0ce`，SHA256SUMS `20edf54002731cbe9cdc8400ee591b10be871287422942d0a55d53ad78e1b456`。
+
+同一 VSIX 以 Stable CLI 无 force 安装 exit 0，CLI、manifest、登记均核为 0.9.100、source=vsix、pinned；安装出现 Node DEP0169 弃用警告。命令及日志在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BE-delivery-*`。未做包后冒烟，未重载或重启活动宿主及 MCP，加载状态未知；旧共享历史可能写入夹具路径和 UI 失败继续按下文披露。
+
 ### BE-R1 要求并发与最终审核交接
 
 项目与个人要求各自保存显示时的版本和原有条目，保存另一栏不改变本栏基线；有并发变化时拒绝覆盖、保留草稿，作者可显式重读该栏。成功提示和失败提示分开；默认无并发的两栏连续保存仍可用。交接先调用 read_context，再读取角色及全文；无审核状态明确不传 state、不调用需要 state 的问题枚举，有状态则按确切身份读取问题。
