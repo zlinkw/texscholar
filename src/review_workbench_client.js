@@ -292,7 +292,7 @@ function buttons() {
     const noteReason = selectionStale ? '请重新选择已变化的文字，或明确改为整项批注。' : staleNote ? '原批注版本已变化；请取消编辑后重新填写。'
         : !$('note').value.trim() ? '请先填写返修要求。' : editingNote && $('note').value === editingNote.previousText && $('notePurpose').value === (editingNote.previousPurpose || 'revision') ? '批注未修改，无需保存。' : '';
     for (const button of document.querySelectorAll('[data-action="note"],[data-action="noteHandoff"]')) {
-        button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后准备本项全部有效批注，选择 Agent 目标；不自动发送');
+        button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后按设置交接本项全部有效批注；不自动发送');
     }
     selectedCount();
 }
@@ -1007,7 +1007,7 @@ function adaptationButton(n) {
 function handoffNoteButton(n) {
     if (!n.id || !n.version) return '';
     const count = feedbackRows.filter(row => row.id === current.id && row.note.id && row.note.version).length;
-    const tip = '准备本项 ' + count + ' 条批注，选择 Agent 交接方式；不自动发送';
+    const tip = '按设置交接本项 ' + count + ' 条批注；不自动发送';
     return '<button class="secondary" data-action="handoffNote" data-note-id="' + esc(n.id) + '" data-note-version="' + esc(n.version) + '" data-tip="' + esc(tip) + '" aria-label="发送本项批注给 Agent。' + esc(tip) + '">发送本项批注给 Agent</button>';
 }
 function fulfillmentText(n) {

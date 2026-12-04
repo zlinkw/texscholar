@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### BK 批注交接默认目的地
+
+新增用户级 `localLatex.feedbackHandoffDestination`，默认每次询问，可选当前 Codex 输入区或打开附件供其他 Agent 手动使用；仅影响批注交接，不自动发送。不可用的 Codex 接口明确报错并保留批注，不切换目的地；现有状态验证、批注集合及重试不变。定向 Node 六项 exit 0，覆盖三种设置、用户级优先、不可用及验证失败不误送、同项集合与重试。
+
+`D:/latex-writing-checks/review-pdf-insertion-20261201/BK-ui1` 私有 Stable 中实际搜索设置并选择 Codex，点击一条批注直接生成一份含本项五条、无其他项的附件，界面显示数量且没有目的地弹框；虚构项目、专属 profile/shared-data、非默认管道，业务子进程先核 FakeHost 和精确根。host/observer 0、私有桌面关闭且无残留，但外层 runner 1：默认前台窗口前中同一、结束后改变，来源未知；两个默认 PID 均不同于夹具的私有窗口 PID，不能排除其他联动。保留日志与截图，暂停新增界面启动并交总控裁定。
+
 BI、BJ 与 BI-R1 集中复审通过。发行预核：功能基准 `09fbfba217fb09623b0fb684279ae8e3b57c91d7` 与远端一致，0.9.104 标签、Release 和输出目录不存在；最新正式发行及已安装版本为 0.9.103。按授权准备 0.9.104，实际结果以发行与安装记录为准。
 
 正式交付完成：唯一构建源码 `2c962fbff20af7c0f2fe96d01db4e7862c807f29`，`scripts/build.py` 正式运行一次 exit 0；两个包全部源码成员与该提交逐项比较一致，运行资源包含 Agent 交接、PDF 和 MCP，源码包包含新增两项测试，未收仓库根测试夹具。附注标签对象 `66690388b603621dd4c19a159af78041ef721c5c` 指向该源码并记录双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.104) 非草稿、非预发行，恰三附件 API 摘要与本地一致。VSIX SHA256 `c722119b211dae05a64a851a9ff38b4d7089a10ce8ca641ce3a53f582af95871`，源码包 `612ab7c1f84cc8282292f7c9a2261162e9d860f2b734048bd1f6193461ad7258`，SHA256SUMS `3337c113930610106e5a489b18febc2cadbd1589ded5b20ef36b813ecbbd6b33`。

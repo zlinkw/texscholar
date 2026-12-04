@@ -28,4 +28,16 @@ async function handoff(vscode, file, verify, destination) {
     return {destination:'已打开的附件，请手动加入 Agent'};
 }
 
-module.exports = {handoff, chooseDestination};
+async function feedbackHandoff(vscode, file, verify) {
+    const value = vscode.workspace.getConfiguration('localLatex').inspect('feedbackHandoffDestination').globalValue ?? 'ask';
+    if (value === 'ask') return handoff(vscode, file, verify);
+    if (value === 'codex') {
+        if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread'))
+            throw new Error('Codex 输入区接口不可用，批注未交接；请检查插件或设置 localLatex.feedbackHandoffDestination。');
+        return handoff(vscode, file, verify, {id:'codex'});
+    }
+    if (value === 'manual') return handoff(vscode, file, verify, {id:'manual'});
+    throw new Error('批注交接默认目的地无效；请检查设置 localLatex.feedbackHandoffDestination。');
+}
+
+module.exports = {handoff, chooseDestination, feedbackHandoff};

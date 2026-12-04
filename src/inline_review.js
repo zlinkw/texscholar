@@ -1971,7 +1971,7 @@ function createInlineReview(vscode, context, execute = run) {
             verify(fresh);
             if (fresh.sha256 !== state.sha256) throw new Error('审核状态已更新，请重新选择后交接；未加入输入区。');
         };
-        const delivery = await require('./agent_handoff').handoff(vscode, file, verifyHandoff);
+        const delivery = await require('./agent_handoff').feedbackHandoff(vscode, file, verifyHandoff);
         const message = delivery.cancelled ? '已取消交接；批注仍保留，未发送。' :
             `${requested.length} 项、${selected.length} 条批注：${delivery.destination}；请检查后自行发送。`;
         vscode.window.showInformationMessage(message);
