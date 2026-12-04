@@ -122,7 +122,7 @@ def _argument(text, start):
 
 def merge(after, marks):
     """Merge only a complete paragraph consisting solely of matching calls."""
-    if re.search(r'\n[ \t]*\n|\$|\\(?:begin|end|verb|\[|\])', after):
+    if re.search(r'\r?\n[ \t]*\r?\n|\$|\\(?:begin|end|verb|\[|\])', after):
         return after
     first = re.match(r'(?P<prefix>\s*)(?P<command>\\[A-Za-z]+)\{', after)
     if not first or first.group('command') not in marks:

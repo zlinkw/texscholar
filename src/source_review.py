@@ -1321,7 +1321,7 @@ class Review:
         right_boundary = not plain_right or plain_right.startswith('\n\n') or plain_right.startswith('\n\\end{document}')
         if not left_boundary or not right_boundary or block_left and not block_right:
             return unchanged, '范围不是明确的独立段落；保留原标记。', False
-        if re.search(r'[\\%$]|\n[ \t]*\n', original):
+        if re.search(r'[\\%$]|\r?\n[ \t]*\r?\n', original):
             return unchanged, '原段包含已有标记或复杂结构；保留原标记。', False
         if spec and any(spec.get(key) for key in ('fulfillment', 'fact_evidence')):
             return unchanged, '候选含精确履行或证据定位；保留原标记。', False

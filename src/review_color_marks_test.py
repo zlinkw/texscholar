@@ -5,6 +5,15 @@ from source_review import Review
 
 
 class ColorMarks(unittest.TestCase):
+    def test_windows_blank_lines_and_single_newline_preserve_exact_bytes(self):
+        marks={'\\revadd'}
+        for separator in ('\r\n\r\n','\r\n \t\r\n','\n\n','\n \t\n'):
+            text='\\revadd{First.}'+separator+'\\revadd{Second.}'
+            with self.subTest(separator=repr(separator)):
+                self.assertEqual(merge(text,marks),text)
+        text='\\revadd{First.}\r\n\\revadd{Second.}'
+        self.assertEqual(merge(text,marks),'\\revadd{First.\r\nSecond.}')
+
     def test_confirmed_unary_color_and_nested_arguments(self):
         source = '\\documentclass{article}\n\\usepackage{xcolor}\n\\newcommand{\\revadd}[1]{\\textcolor{red}{#1}}\n\\begin{document}\n\n\n\\end{document}\n'
         marks = supported_marks(source, source.index('\\end{document}'))
@@ -32,6 +41,9 @@ class ColorMarks(unittest.TestCase):
         roles = {'status':'confirmed','files':[{'file':'main.tex','root':'main.tex'}],
                  'structure':[{'file':'main.tex','includes':[],'unresolved':[]}]}
         review = Review.__new__(Review)
+        multiple='Legacy first.\r\n \t\r\nLegacy second.'
+        result, _, _ = review.merge_color_options('main.tex', multiple, options, roles, source=prefix + multiple + suffix, offset=len(prefix))
+        self.assertEqual(result, options)
         result, _, _ = review.merge_color_options('main.tex', original, options, roles, source=prefix + original + suffix, offset=len(prefix))
         self.assertEqual(result[0]['after'], '\\revadd{\\textbf{Heading.}\nNew result.}')
         adjacent = prefix.replace('\\begin{document}\n', '\\begin{document}\nEarlier sentence.\n')
