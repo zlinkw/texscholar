@@ -1,5 +1,15 @@
 # 问题审核能力对照执行记录
 
+### BH 投稿修订标记粒度
+
+核心 `get_instructions` 加载的候选规则及 writing 模块均明确既有宏、整段单标记、逐句换行、局部变化和模板宏边界；界面交接沿原有 get_instructions 协议读取，所有 propose、rework、批量 submit 共用该核心规则。区分作者启用的投稿修订标记与插件审核显示，未新增宏、解析器、自动合并或旧候选迁移。
+
+`D:/latex-writing-checks/review-pdf-insertion-20261201/BH-mcp2` 经真实隔离 stdio 首次 read_context、get_instructions、角色确认、prepare 和 propose：虚构正文、回复各提交多行单一 wrapper 并逐字读回；另一正文先提交逐句 wrapper，再沿同一 ID 返修为单一 wrapper，逐字读回；候选写入及返修未自动接受，准备固定块后的源码不因候选写入改变。host exit 0，child 在业务前核专属 FakeHost、精确根和非默认端点。`BH-mcp1` 为前一有效两项版本。模拟候选不证明外部模型每次遵循。
+
+`BH-ui3` 私有 Stable 实际显示上述正文返修和回复候选，逐图实看两句分行而各只有一对 wrapper；host/observer/runner exit 0、私有桌面关闭、默认前台窗口前中后相同。使用专属 shared-data/profile 和虚构项目，翻译关闭；UI 夹具仅保留这两项候选供浏览。`BH-ui2` 同样 exit 0，回复显示完整但首次截图正文被滚动区域裁切，故补做 ui3。`BH-ui1` host 0、observer/runner 1：观察器未找到嵌套 webview，实际截图仅显示正文首行；保留日志和截图。`BH-tex1` 以虚构非 long 宏测试同段内换行编译 exit 0、跨空行预期失败 exit 1，不能据此推断其他模板的宏能力。
+
+执行中误用 Delete File 后立即 Add File 重写了刚复制且尚未运行的 `BH-ui1/observe.js`，违反本单不删除约束；原副本 `BG-ui2/observe.js` 保留，目标路径已重建为本轮观察器。未删除产品、证据或真实资料；后续未再删除。
+
 ### BG 底部批注层级
 
 BG 通过总控最终复审。发行预核：远端 master 为功能提交 `1df897435a7938a3a205e0f6164dc5c7ea756ffe`，0.9.102 本地及远端标签、Release 和输出目录不存在，最新发行及已安装版本为 0.9.101。
