@@ -1407,9 +1407,10 @@ function createInlineReview(vscode, context, execute = run) {
             if (result.errors.text) throw new Error(result.errors.text);
             return {text:result.results.text, noTranslation:result.skipped?.text, warning:result.warnings?.text};
         },
-        save: (c, option, after) => exclusive(async () => {
+        previewColorMarks: (c, option) => backend(c, ['preview-color-marks', '--id', c.id, '--version', c.version, '--option', option]),
+        save: (c, option, after, colorSourceRevision) => exclusive(async () => {
             const data = await current(c);
-            const saved = await backend(c, ['edit-option', '--id', c.id, '--version', c.version, '--option', option], {after}, data.sha256);
+            const saved = await backend(c, ['edit-option', '--id', c.id, '--version', c.version, '--option', option], {after, ...(colorSourceRevision ? {color_source_revision:colorSourceRevision} : {})}, data.sha256);
             const chosen = selectedOption(c);
             updateSaved(c, saved);
             previewChoices.set(choiceKey(c), {version: saved.card.version, option: chosen});

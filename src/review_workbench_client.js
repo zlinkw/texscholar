@@ -16,7 +16,7 @@ const noteSelection = new Map();
 let feedbackRows = [];
 const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse']);
 const feedbackTargets = new Map();
-const drafts = new Map(), models = new WeakMap(), translatedText = new Map(), rendered = new WeakMap(), differences = new WeakMap();
+const drafts = new Map(), colorWarnings = new Map(), colorRevisions = new Map(), models = new WeakMap(), translatedText = new Map(), rendered = new WeakMap(), differences = new WeakMap();
 const displayedChanges = new WeakMap();
 const questionTranslations = new Map(), questionClosed = new Set(), questionNodes = new Map();
 const questionSources = new Map();
@@ -108,7 +108,7 @@ function readingAnchor() {
     return node ? {id: node.id, top: node.getBoundingClientRect().top} : undefined;
 }
 function snapshot() {
-    return {c: {...current}, drafts: Object.fromEntries(drafts), blockDraft: data?.block || sourceDraftStale ? $('blockSource').value : undefined, sourceDraftStale, candidateDraftStale, oldOriginal, note: $('note').value, purpose:$('notePurpose').value, batchNote:$('batchNote').value, batchPurpose:$('batchPurpose').value, batchScope:$('batchNoteScope').value, batchItems:$('batchNote').value.trim() ? [...batchSelection.values()].map(item=>({...item})) : undefined, selected, editingNote,
+    return {c: {...current}, drafts: Object.fromEntries(drafts), colorWarnings:Object.fromEntries(colorWarnings), colorRevisions:Object.fromEntries(colorRevisions), blockDraft: data?.block || sourceDraftStale ? $('blockSource').value : undefined, sourceDraftStale, candidateDraftStale, oldOriginal, note: $('note').value, purpose:$('notePurpose').value, batchNote:$('batchNote').value, batchPurpose:$('batchPurpose').value, batchScope:$('batchNoteScope').value, batchItems:$('batchNote').value.trim() ? [...batchSelection.values()].map(item=>({...item})) : undefined, selected, editingNote,
         composer: !$('noteComposer').hidden, scope: $('scopeChoice').value, selectionStale, sourceMode, chinese, focused, comparison,
         compare: $('compare').checked, scrollTop: restoration?.scrollTop ?? window.scrollY, anchor: restoration?.anchor ?? readingAnchor(), focus: document.activeElement?.id,
         editors: options.filter(o => !$('editor-' + o.label).hidden).map(o => o.label),
@@ -884,7 +884,7 @@ function renderOption(o) {
     if (!article.children.length) article.innerHTML = '<div class="optionHeading"><h4>' + o.label + (o.label === 'A' ? ' · 推荐' : '') + '</h4>'
         + '<div class="optionActions"><button data-action="preview" data-option="' + o.label + '" class="secondary" title="预览本方案的审核 PDF">预览</button><button data-action="focus" data-option="' + o.label + '" class="secondary">' + (focused === o.label ? '返回比较' : '展开') + '</button><button data-action="translateCard" data-option="' + o.label + '" class="secondary">翻译／收起</button><button data-action="accept" data-write data-option="' + o.label + '">接收 ' + o.label + '</button><details class="more"><summary title="更多方案操作" aria-label="更多方案操作">⋯</summary><div class="menu"><button data-action="editToggle" data-option="' + o.label + '">编辑候选</button><button data-action="optionNote" data-option="' + o.label + '">针对 ' + o.label + ' 写返修要求</button></div></details></div></div><small class="draftLabel"></small>'
         + '<details class="migrationIntent"><summary>查看此方案的旧版局部要求</summary><pre></pre></details><div class="detail"><div class="review-text" id="text-' + o.label + '" data-side="candidate" data-option="' + o.label + '"></div><div class="evidenceLinks"></div><div class="zh" id="zh-' + o.label + '" ' + (chinese ? '' : 'hidden') + '></div>'
-        + '<div id="editor-' + o.label + '" hidden><textarea class="edit" id="edit-' + o.label + '" data-option="' + o.label + '" spellcheck="false"></textarea><button data-action="save" title="保存此候选（Ctrl/Cmd+Enter）" data-write data-option="' + o.label + '">保存 ' + o.label + '（不接收）</button><button data-action="saveAccept" data-write data-option="' + o.label + '">保存并接收 ' + o.label + '</button><small>“保存”只更新待审版本；“保存并接收”替换正文并进入下一项。</small></div></div>';
+        + '<div id="editor-' + o.label + '" hidden><textarea class="edit" id="edit-' + o.label + '" data-option="' + o.label + '" spellcheck="false"></textarea><button data-action="previewColorMarks" class="secondary" data-option="' + o.label + '">预览合并修订标记</button><p id="colorMarkWarning-' + o.label + '" role="alert" hidden></p><button data-action="save" title="保存此候选（Ctrl/Cmd+Enter）" data-write data-option="' + o.label + '">保存 ' + o.label + '（不接收）</button><button data-action="saveAccept" data-write data-option="' + o.label + '">保存并接收 ' + o.label + '</button><small>“保存”只更新待审版本；“保存并接收”替换正文并进入下一项。</small></div></div>';
     const migration=article.querySelector('.migrationIntent');
     article.querySelector('.evidenceLinks').innerHTML=(data.fact_evidence || []).map((item,index)=>item.option===o.label ? '<button class="secondary" data-action="evidence" data-option="'+esc(o.label)+'" data-index="'+index+'">证据：'+esc(item.file)+' · '+esc(item.quote)+'</button>' : '').join('');
     migration.hidden=!o.migration;
@@ -1474,6 +1474,7 @@ document.addEventListener('click', event => {
     if (type === 'whole') {$('scopeChoice').value = 'group'; scope(); return;}
     if (type === 'optionNote') {if (!canChangeNote()) return; $('scopeChoice').value = option; scope(); openComposer(); $('note').focus(); return;}
     if (type === 'editToggle') {$('editor-' + option).hidden = !$('editor-' + option).hidden; if (!$('editor-' + option).hidden) $('edit-' + option).focus(); return;}
+    if (type === 'previewColorMarks') {const item=options.find(o=>o.label===option); if (!item || hasDraft(item)) {status('请先保存当前方案草稿，再预览合并。',true);return;} send(type,{option}); return;}
     if (type === 'resetSourceDraft') {$('blockSource').value = data.block.text.replace(/\r\n/g, '\n'); sourceDraftStale = false; draftWarning(); dirty(); return;}
     if (type === 'manualRebase') {
         if (!data?.block || selectedBlockRevision !== data.block.source_revision) {status('请先在最新正文块中选择范围或插入位置。', true); return;}
@@ -1501,7 +1502,7 @@ document.addEventListener('click', event => {
     }
     const clicked = button.closest('article');
     send(type, {...(clicked ? {id:clicked.dataset.reviewId,version:clicked.dataset.reviewVersion} : {}), option, target: button.dataset.target, index: Number(button.dataset.index),
-        compare: $('compare').checked, ...(['save', 'saveAccept'].includes(type) ? {value: $('edit-' + option).value} : {})});
+        compare: $('compare').checked, ...(['save', 'saveAccept'].includes(type) ? {value: $('edit-' + option).value, colorSourceRevision:colorRevisions.get(option)} : {})});
 });
 function activateCardAction() {
     const action=pendingCardAction;
@@ -1690,6 +1691,16 @@ window.addEventListener('message', ({data: message}) => {
         if (!$('directoryDialog').open) $('directoryDialog').showModal();
         return;
     }
+    if (message.type === 'colorMarksPreview') {
+        if (message.requiresConfirmation) colorWarnings.set(message.option,'宏 ' + message.macro + '：' + message.message + ' 现有选区批注保留在原版本。');
+        else colorWarnings.delete(message.option);
+        if (message.changed) colorRevisions.set(message.option,message.sourceRevision); else colorRevisions.delete(message.option);
+        if (message.changed) {const value=message.after.replace(/\r\n/g, '\n'); drafts.set(message.option,value); $('edit-' + message.option).value=value;}
+        const warning=$('colorMarkWarning-' + message.option); warning.hidden=!message.requiresConfirmation;
+        warning.textContent=colorWarnings.get(message.option) || '';
+        if (message.changed) dirty();
+        status(message.requiresConfirmation ? '' : message.message); return;
+    }
     if (message.type === 'content' || message.type === 'saved') {
         const renderStarted = performance.now();
         rendering = true; restoration = undefined;
@@ -1755,10 +1766,12 @@ window.addEventListener('message', ({data: message}) => {
             }
         }
         else drafts.delete(message.option);
-        if (resume) {for (const [label, value] of Object.entries(resume.drafts)) drafts.set(label, value); focused = options.some(o => o.label === resume.focused) ? resume.focused : undefined;}
+        colorWarnings.clear(); colorRevisions.clear();
+        if (resume) {for (const [label, value] of Object.entries(resume.drafts)) drafts.set(label, value); for (const [label, value] of Object.entries(resume.colorWarnings || {})) if (drafts.has(label)) colorWarnings.set(label,value); for (const [label, value] of Object.entries(resume.colorRevisions || {})) if (drafts.has(label)) colorRevisions.set(label,value); focused = options.some(o => o.label === resume.focused) ? resume.focused : undefined;}
         for (const o of options) {
             if (saved ? o.label === message.option : !refresh || JSON.stringify(o) !== JSON.stringify(oldOptions.find(old => old.label === o.label))) renderOption(o);
             if (resume && drafts.has(o.label)) $('edit-' + o.label).value = drafts.get(o.label);
+            const warning=$('colorMarkWarning-' + o.label); warning.hidden=!colorWarnings.has(o.label); warning.textContent=colorWarnings.get(o.label) || '';
             const article = $('option-' + o.label);
             article.classList.toggle('focused', focused === o.label); article.classList.toggle('folded', !!focused && focused !== o.label);
             article.querySelector('[data-action="focus"]').textContent = focused === o.label ? '返回比较' : '展开';

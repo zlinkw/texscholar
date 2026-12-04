@@ -1295,14 +1295,77 @@ class Review:
             raise FieldConflict('spec.options', 'Options must contain distinct text, not duplicate candidates')
         return copy.deepcopy(options)
 
-    def propose_options(self, spec, id_=None, version=None):
+    def propose_options(self, spec, id_=None, version=None, roles=None):
         self.validate_options(spec, required=True)
+        edit = None
         if id_:
             edit = self.state['edits'].get(id_)
             if not edit or edit['versions'][-1] != version:
                 raise Conflict('Displayed candidate is stale; reread before replacing options')
         spec = {**spec, 'deferred': True}
-        return self.propose(spec, id_)
+        return self.propose(spec, id_, color_roles=roles)
+
+    def merge_color_options(self, file, original, options, roles, spec=None, source=None, offset=None, manual=False):
+        from review_color_marks import confirmed_source, merge, supported_marks
+
+        unchanged = copy.deepcopy(options)
+        if source is None or offset is None:
+            return unchanged, '无法确认独立段落边界；保留原标记。', False
+        left = source[:offset].replace('\r\n', '\n')
+        right = source[offset + len(original):].replace('\r\n', '\n')
+        block_left = re.search(r'(?m)^% TS-BLOCK-BEGIN id=[0-9a-f-]+ kind=paragraph\n$', left)
+        block_right = re.match(r'\n?% TS-BLOCK-END id=[0-9a-f-]+(?:\n|$)', right)
+        plain_left = re.sub(r'(?m)^% TS-BLOCK-(?:BEGIN|END)[^\n]*\n', '', left)
+        plain_right = re.sub(r'(?m)^% TS-BLOCK-(?:BEGIN|END)[^\n]*\n', '', right)
+        left_boundary = not plain_left or plain_left.endswith('\n\n') or plain_left.endswith('\\begin{document}\n')
+        right_boundary = not plain_right or plain_right.startswith('\n\n') or plain_right.startswith('\n\\end{document}')
+        if not left_boundary or not right_boundary or block_left and not block_right:
+            return unchanged, '范围不是明确的独立段落；保留原标记。', False
+        if re.search(r'[\\%$]|\n[ \t]*\n', original):
+            return unchanged, '原段包含已有标记或复杂结构；保留原标记。', False
+        if spec and any(spec.get(key) for key in ('fulfillment', 'fact_evidence')):
+            return unchanged, '候选含精确履行或证据定位；保留原标记。', False
+        graph = confirmed_source(roles, file, source, offset, self.read)
+        marks = supported_marks(*graph) if graph is not None else set()
+        if not marks and not manual:
+            return unchanged, '修订宏定义或作用范围无法确认；保留原标记，可手动编辑。', False
+        def words(value):
+            return set(re.findall(r'[\u3400-\u9fff]|[^\W\d_]+|\d+', value.casefold()))
+        old_words = words(original)
+        unknown = False
+        for option in unchanged:
+            new_words = words(re.sub(r'\\[A-Za-z]+', '', option['after']))
+            if not old_words.intersection(new_words):
+                first = re.match(r'\s*(\\[A-Za-z]+)\{', option['after'])
+                command = first.group(1) if first else None
+                available = marks | ({command} if manual and command else set())
+                merged = merge(option['after'], available)
+                unknown = unknown or merged != option['after'] and command not in marks
+                option['after'] = merged
+        if len({o['after'] for o in unchanged}) != len(unchanged):
+            return copy.deepcopy(options), '合并后方案不再互异；保留原标记。', False
+        if unknown:
+            return unchanged, '此模板的宏含义未能自动核实；仅当它是单参数纯颜色标记时才应用。保存本方案即确认已核实。', True
+        return unchanged, '已合并连续同类修订标记。' if unchanged != options else '没有可安全合并的完整新增段落。', False
+
+    def preview_color_marks(self, id_, version, label, roles):
+        edit = self.state['edits'].get(id_)
+        if not edit or edit['status'] not in PENDING or edit['versions'][-1] != version:
+            raise Conflict('审核项已更新；请重新打开当前版本。')
+        item = self.payload(edit)
+        option = self.option(item, label)
+        if edit.get('option_migration', {}).get(version, {}).get(label):
+            return {'after':option['after'], 'changed':False, 'message':'候选含旧版迁移定位；保留原标记，可手动编辑。'}
+        text = self.read(edit['file'])
+        start, _ = self.locate_edit(text, edit, item)
+        from review_color_marks import confirmed_source
+        graph = confirmed_source(roles, edit['file'], text, start, self.read)
+        if graph is None:
+            return {'after':option['after'], 'changed':False, 'message':'无法确认编译入口或输入文件；保留原标记，可手动编辑。'}
+        values, reason, warning = self.merge_color_options(edit['file'], item['before'], [option], roles, item, text, start, manual=True)
+        return {'after': values[0]['after'], 'changed': values[0]['after'] != option['after'], 'message': reason,
+                'requiresConfirmation': warning, 'sourceRevision':digest(graph[0].encode('utf-8')),
+                'macro': re.match(r'\s*(\\[A-Za-z]+)\{', option['after']).group(1) if values[0]['after'] != option['after'] else None}
 
     @staticmethod
     def live_excerpt(edit, item):
@@ -1548,7 +1611,7 @@ class Review:
             revised['intent'] = old['intent']
         return self.propose(revised, id_, manual_anchor=spec, migration_carry=carried)
 
-    def propose(self, spec, rework=None, manual_anchor=None, migration_carry=None):
+    def propose(self, spec, rework=None, manual_anchor=None, migration_carry=None, color_roles=None):
         self.assert_ready()
         discard_annotations = spec.get('discard_annotations', False)
         if type(discard_annotations) is not bool or (discard_annotations and not rework):
@@ -1628,6 +1691,9 @@ class Review:
         if protected and (a < protected[1] and b > protected[0] or a == b and protected[0] <= a < protected[1]):
             raise Conflict('文件角色登记是项目配置，不是正文候选；请通过文件角色确认入口更新。')
         options = self.validate_options(spec)
+        color_reason = None
+        if options is not None and color_roles is not None:
+            options, color_reason, _ = self.merge_color_options(rel, original, options, color_roles, spec, text, a)
         requested_options = {option['label']: option['after'] for option in options or []}
         if not rework and self.state.get('option_migration_complete') and any(
                 isinstance(value, str) and re.search(r'(?m)^\s*%\s*CODEX-', value)
@@ -1919,7 +1985,10 @@ class Review:
         self.retain_active_versions(edit)
         if id_ not in self.state["rounds"][-1]["ids"]:
             self.state["rounds"][-1]["ids"].append(id_)
-        return ({} if deferred else {rel: text[:a] + after + text[b:]}), {"id": id_, "status": edit["status"]}
+        result = {"id": id_, "status": edit["status"]}
+        if color_reason is not None:
+            result['color_marks'] = color_reason
+        return ({} if deferred else {rel: text[:a] + after + text[b:]}), result
 
     @staticmethod
     def retain_active_versions(edit):
@@ -2956,6 +3025,10 @@ def main():
     p.add_argument('--id', required=True)
     p.add_argument('--version', required=True)
     p.add_argument('--option', required=True, choices=list('ABC'))
+    p = sub.add_parser('preview-color-marks', help='Preview merging safely recognized color marks')
+    p.add_argument('--id', required=True)
+    p.add_argument('--version', required=True)
+    p.add_argument('--option', required=True, choices=list('ABC'))
     p = sub.add_parser('link-questions', help='Update only verified questions metadata; UTF-8 JSON {questions:[...]} on stdin')
     p.add_argument('--id', required=True)
     p.add_argument('--version', required=True)
@@ -3060,6 +3133,10 @@ def dispatch(r, args):
         result = r.inspect(args.id, args.version, args.source)
     elif args.command == "show":
         result = r.view(args.id, args.code)
+    elif args.command == 'preview-color-marks':
+        from document_roles import scan
+        roles = scan(r.repo, args.profile_storage) if args.profile_storage else None
+        result = r.preview_color_marks(args.id, args.version, args.option, roles)
     elif args.command == "recover":
         result = r.recover(args.expect) if args.apply else {"preview": r.state.get("transaction")}
     else:
@@ -3099,6 +3176,15 @@ def dispatch(r, args):
                     raise Conflict('Displayed candidate is stale; reread before replacing options')
             if args.command == 'edit-option':
                 old = r.payload(edit)
+                if spec.get('color_source_revision') is not None:
+                    from document_roles import scan
+                    from review_color_marks import confirmed_source
+                    roles = scan(r.repo, args.profile_storage) if args.profile_storage else None
+                    text = r.read(edit['file'])
+                    start, _ = r.locate_edit(text, edit, old)
+                    graph = confirmed_source(roles, edit['file'], text, start, r.read)
+                    if graph is None or digest(graph[0].encode('utf-8')) != spec['color_source_revision']:
+                        raise Conflict('模板或输入文件在预览后变化；请重新预览，未保存候选。')
                 options = copy.deepcopy(old.get('options', [{'label': 'A', 'after': old['after'], 'reason': '已有单方案'}]))
                 selected = next((o for o in options if o['label'] == args.option), None)
                 if selected is None or not isinstance(spec.get('after'), str):
@@ -3116,7 +3202,12 @@ def dispatch(r, args):
                 spec.setdefault("deferred", True)
                 if spec['deferred'] is False:
                     raise Conflict("新候选必须 deferred=true；接收后才替换正文。旧记录仍可读取。")
-            updated, result = r.propose(spec, args.id, migration_carry=carried) if args.command == 'edit-option' else r.propose_options(spec, getattr(args, 'id', None), getattr(args, 'version', None))
+            if args.command == 'edit-option':
+                updated, result = r.propose(spec, args.id, migration_carry=carried)
+            else:
+                from document_roles import scan
+                roles = scan(r.repo, args.profile_storage) if args.profile_storage else None
+                updated, result = r.propose_options(spec, getattr(args, 'id', None), getattr(args, 'version', None), roles)
         elif args.command == "feedback":
             updated, result = r.feedback(json.loads(sys.stdin.read()))
         elif args.command == 'feedback-batch':

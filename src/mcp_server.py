@@ -874,7 +874,7 @@ class Server:
                 allowed = {'manuscript', 'chapter'} if kind == 'manuscript' else {'response'}
                 if not entry or not allowed.intersection(entry['roles']) or 'template' in entry['roles']:
                     raise Conflict('候选类型与已确认文件角色不符，或目标是参考模板；请由作者确认用途，不自动改写参考资料。')
-                updated, result = r.propose_options(spec, args['id'] if name == 'rework_options' else None, args.get('version'))
+                updated, result = r.propose_options(spec, args['id'] if name == 'rework_options' else None, args.get('version'), actual_roles)
             else:
                 if type(args.get('replace', False)) is not bool:
                     raise Conflict('replace must be boolean')

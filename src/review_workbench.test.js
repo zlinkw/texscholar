@@ -587,6 +587,37 @@ test('selected feedback handoff uses the displayed batch and exact selected iden
     assert(messages.some(m=>m.error && m.message.includes('变化')));
 });
 
+test('color mark preview targets the displayed option without saving', async () => {
+    let receive; const messages=[], calls=[];
+    const c={repo:'/fixture',owner:'.codex-review/state.json',id:'1',version:'v1'};
+    const data={id:'1',version:'v1',original:'Old.',candidate:'Candidate.',source_match:true,
+        edit:{file:'main.tex',kind:'manuscript',status:'pending',versions:['v1'],requests:[]},
+        options:[{label:'A',after:'Candidate.',reason:'Choice',changes:[]}]};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{
+        cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,
+        directory:()=>[],previewColorMarks:async (target,option)=>{calls.push({target,option});return {changed:true,after:'Merged.',message:'预览'};},
+        save:async (target,option,value,revision)=>{calls.push({target,option,value,revision});return {...data,version:'v2'};},saved:()=>{}};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);
+    view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'previewColorMarks',instance:'page',id:'1',version:'v1',option:'A'});
+    assert.deepEqual(calls,[{target:c,option:'A'}]); assert(messages.some(m=>m.type==='colorMarksPreview' && m.after==='Merged.'));
+    await receive({type:'previewColorMarks',instance:'page',id:'1',version:'v0',option:'A'});
+    assert.equal(calls.length,1);
+    await receive({type:'save',instance:'page',id:'1',version:'v1',option:'A',value:'Merged.',colorSourceRevision:'source-r1'});
+    assert.equal(calls[1].revision,'source-r1');assert.equal(calls[1].value,'Merged.');
+});
+
+test('unverified color preview retains the macro warning with its draft', () => {
+    const vm=require('node:vm'), fs=require('node:fs'), source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const start=source.indexOf("    if (message.type === 'colorMarksPreview')"), end=source.indexOf("    if (message.type === 'content'",start);
+    const nodes={'edit-A':{},'colorMarkWarning-A':{}}, drafts=new Map(), colorWarnings=new Map(), colorRevisions=new Map(); let captured;
+    const run=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',{$:id=>nodes[id],drafts,colorWarnings,colorRevisions,
+        dirty:()=>{captured={draft:drafts.get('A'),warning:colorWarnings.get('A'),revision:colorRevisions.get('A')};},status:()=>{}});
+    run({type:'colorMarksPreview',option:'A',changed:true,after:'merged',macro:'\\revadd',sourceRevision:'r1',requiresConfirmation:true,message:'请先核实'});
+    assert.equal(captured.draft,'merged');assert(captured.warning.includes('\\revadd'));assert.equal(captured.revision,'r1');assert.equal(nodes['colorMarkWarning-A'].hidden,false);
+});
+
 test('block source save and explicit sync preserve the selected review identity', async () => {
     let receive;
     const events = [], messages = [];

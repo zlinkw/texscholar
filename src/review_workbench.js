@@ -577,7 +577,7 @@ function createWorkbench(vscode, context, services) {
                 if (text === option.after.replace(/\r\n/g, '\n')) continue;
                 const value = option.after.includes('\r\n') ? text.replace(/\r?\n/g, '\r\n') : text;
                 const restored = restoredDraft, target = {...active}, candidateBefore = uiState?.drafts?.[label];
-                const saved = await services.save(target, label, value);
+                const saved = await services.save(target, label, value, state.colorRevisions?.[label]);
                 await consumeRestoredDraft(restored, 'candidate', label);
                 if (panel !== operationPanel || !valid(target)) throw new Error('候选已保存，审核页已改变');
                 loaded = saved;
@@ -1244,6 +1244,13 @@ function createWorkbench(vscode, context, services) {
                 if (!await allowSwitch()) return;
                 const data = await services.read({...c, version: pending?.c.version || c.version});
                 active = {...c, version: data.version}; loaded = data; dirty = noteDirty = false; hasPending = false; uiState = readingState(uiState); sourceSelection = notice = undefined; sendContent();
+            } else if (message.type === 'previewColorMarks') {
+                const option = options(loaded).find(o => o.label === message.option);
+                if (!option || uiState?.drafts?.[message.option] !== undefined && uiState.drafts[message.option] !== option.after.replace(/\r\n/g, '\n')) throw new Error('请先保存当前方案草稿，再预览合并。');
+                const result = await services.previewColorMarks(c, message.option);
+                if (!valid(c) || panel !== operationPanel || uiState?.drafts?.[message.option] !== undefined && uiState.drafts[message.option] !== option.after.replace(/\r\n/g, '\n')) return;
+                post({type:'colorMarksPreview', option:message.option, ...result,
+                    message:result.changed && !result.requiresConfirmation ? '已生成合并预览；保存候选后生效，尚未接收。' : result.message});
             } else if (message.type === 'save' || message.type === 'saveAccept') {
                 if (uiState?.candidateDraftStale) throw new Error('候选草稿基于旧原文；请在最新正文块中选择范围并人工更新候选。');
                 const option = options(loaded).find(o => o.label === message.option);
@@ -1256,7 +1263,7 @@ function createWorkbench(vscode, context, services) {
                 if (message.type === 'save' && value === option.after) return post({type: 'result', message: '候选未修改，无需保存。'});
                 if (value !== option.after) {
                     const restored = restoredDraft, candidateBefore = uiState?.drafts?.[message.option];
-                    const saved = await services.save(c, message.option, value);
+                    const saved = await services.save(c, message.option, value, message.colorSourceRevision);
                     await consumeRestoredDraft(restored, 'candidate', message.option);
                     if (panel !== operationPanel || !valid(c)) return;
                     loaded = saved;
