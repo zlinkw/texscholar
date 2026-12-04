@@ -1,6 +1,12 @@
 # 问题审核能力对照执行记录
 
-BK、BL 与 BL-R1 集中复审通过。发行预核：功能基准 `adcd49e1af0f34d280d6e7bec8fb484a3752ed08` 与远端一致，0.9.105 本地及远端标签、正式 Release 和输出目录不存在；最新正式发行和安装版本均为 0.9.104，登记 source=vsix、pinned。`BKBL-delivery-checks` 的版本及运行资源闭包、真实隔离 MCP initialize/list/read_context 和七项发行工具检查均 exit 0；业务进程连接前核专属 FakeHost、精确虚构根及非默认端点。按授权准备 0.9.105，实际结果以发行安装记录为准。
+0.9.105 正式发行安装：唯一构建源码 `909087f2218cacf87232a72cfb6fa20c523f60ba`，`scripts/build.py` 正式运行一次 exit 0；附注标签 `v0.9.105` 指向该源码并记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.105) 非草稿、非预发行，三个附件 API 摘要与本地一致。VSIX SHA256 `f2da3b5b6a44197b4a1d5f00ba435fddce9564b8e61f77c987271b3cfddbaebe`，源码包 `8c5d5ceb0bd01c2c4f918a0ba3bd690ee1ca71d1c9df881699a41436f2310bee`，SHA256SUMS `dbe98a31d26de7536f9605718aceb0a7b9ae96c20e7a8d19807f6636d3f923a1`。包内源码成员与该提交一致，所需运行资源及源码测试入包，仓库根三个未跟踪夹具目录未入包。
+
+同一 VSIX 经 Stable CLI 无 force 安装 exit 0；CLI、manifest 和 extensions.json 核验脚本 exit 0，登记为 0.9.105、source=vsix、pinned。安装出现 Node DEP0169 弃用警告；初次只读探测的 CLI 路径不存在，已查明真实路径。发行证据位于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BKBL-delivery-*`。未做包后冒烟或重载、重启活动宿主和 MCP，加载状态未知。`extension/`、`extensions-empty/`、`profile/` 保留未跟踪。BK 前台变化来源未知、BL 首次选区失败与旧 PDF 缓存造成的更新失败及真实论文宏未验证等限制保留于下文。
+
+现任唯一执行者 local/01a2429e-e6b1-7321-baf5-ccc03c1aaf74 接替已停写并释放全部租约的 local/01a23cbb-2a04-77d0-9dcf-462b5984add0；自身 gpt-6.1-terra/high 实核 match/continue，旧聊天已结束并归档。结案提交仅更新记录，构建标签仍指向上述源码；交包后归还全部租约。
+
+发行前历史预核：BK、BL 与 BL-R1 集中复审通过，功能基准 `adcd49e1af0f34d280d6e7bec8fb484a3752ed08` 与当时远端一致，0.9.105 本地及远端标签、正式 Release 和输出目录当时不存在；当时最新正式发行和安装版本为 0.9.104，登记 source=vsix、pinned。`BKBL-delivery-checks` 的版本及运行资源闭包、真实隔离 MCP initialize/list/read_context 和七项发行工具检查均 exit 0；业务进程连接前核专属 FakeHost、精确虚构根及非默认端点。
 
 ### BL 连续修订标记
 

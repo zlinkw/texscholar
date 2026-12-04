@@ -1,6 +1,6 @@
 # TeXScholar 实施索引
 
-BK、BL 与 BL-R1 已通过最终复审，按授权准备发行 0.9.105；实际发行安装结果以[执行记录](question-mode-parity/execution.md)为准。
+BK、BL 与 BL-R1 已通过最终复审，[0.9.105](https://github.com/zlinkw/texscholar/releases/tag/v0.9.105) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BI、BJ 与 BI-R1 已通过最终复审，[0.9.104](https://github.com/zlinkw/texscholar/releases/tag/v0.9.104) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
