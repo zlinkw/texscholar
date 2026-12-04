@@ -159,6 +159,12 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
 }
 
+test('review opens its empty page before any review state exists', async () => {
+    const f=hostFixture({state:false,questionStore:true});await f.ui.ready;
+    await f.ui.open();assert.equal(f.panels,1);
+    assert.equal(fs.existsSync(path.join(f.root,'.codex-review','state.json')),false);
+});
+
 test('review list batch commands use only exact selected review rows', async () => {
     const f=hostFixture({autoPDF:false}); await f.ui.ready;
     const tree=f.ui.reviewList, row=f.rows()[0].children[0], group=f.rows()[0];
@@ -464,6 +470,7 @@ test('workbench follows selected project without mixing matching item ids', asyn
     f.vscode.window.activeTextEditor={...f.editor,document:{...f.document,uri:uri(path.join(empty,'paper.tex'))}};
     await f.ui.open();assert.equal(f.ui.records.size,0);assert.match(f.packets.findLast(m=>m.type==='unavailable').message,/尚无审核状态/);
     f.vscode.window.activeTextEditor=f.editor;await f.ui.open();assert.equal(f.ui.records.get('1').c.repo,f.root);
+    await f.receive({type:'ready',instance:'page-again'});
     f.vscode.workspace.workspaceFolders=[folderB];f.workspaceChanged({removed:[folderA],added:[]});assert.equal(f.ui.records.size,0);
     assert.match(f.packets.findLast(m=>m.type==='unavailable').message,/项目已关闭/);
     const packetsBefore=f.packets.length;await f.receive({type:'ready',instance:'stale-page'});assert.equal(f.packets.length,packetsBefore);

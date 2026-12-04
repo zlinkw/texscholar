@@ -2,6 +2,39 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {createWorkbench, html, filterItems, batchEligible, staleBatchSelections} = require('./review_workbench');
 
+test('final review is available with and without a candidate',async()=>{
+    let receive;const calls=[],messages=[];
+    const c={repo:'/fixture',owner:'state',id:'1',version:'v1'};
+    const data={original:'old',source_match:true,edit:{file:'main.tex',kind:'manuscript',versions:['v1'],requests:[],questions:[]},options:[]};
+    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>panel}};
+    const state={get:(_,fallback)=>fallback,update:async()=>{}};
+    const services={read:async()=>data,session:()=> 's',style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],questions:()=>[],
+        finalReview:async scope=>{calls.push(['review',scope.repo]);return 'done';},editFinalRequirements:async scope=>calls.push(['requirements',scope.repo])};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:state},services);
+    view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'finalReview',instance:'page',repo:c.repo,owner:c.owner});
+    await receive({type:'editFinalRequirements',instance:'page',repo:'/other',owner:c.owner});
+    await view.showEmpty(c);await receive({type:'emptyReady',instance:'empty'});
+    await receive({type:'editFinalRequirements',instance:'empty',repo:c.repo,owner:c.owner,session:'s'});
+    await receive({type:'finalReview',instance:'empty',repo:c.repo,owner:c.owner,session:'s'});
+    assert.deepEqual(calls,[['review','/fixture'],['requirements','/fixture'],['review','/fixture']]);
+    assert.equal(messages.findLast(m=>m.type==='emptyResult').message,'done');
+});
+
+test('empty review without a session still initializes final review controls',async()=>{
+    let receive, called=false;const messages=[];
+    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>panel}};
+    const services={session:()=>undefined,questions:()=>[],directory:()=>[],finalReview:async()=>{called=true;}};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,fallback)=>fallback}},services);
+    await view.showEmpty({repo:'/fixture',owner:'state'});
+    await receive({type:'emptyReady',instance:'page'});
+    assert.equal(messages.findLast(m=>m.type==='emptyContent').scope.repo,'/fixture');
+    await receive({type:'finalReview',instance:'page',repo:'/fixture',owner:'state'});
+    assert.equal(called,true);
+});
+
 test('batch eligibility excludes deferred, conflicting and unready items', () => {
     assert.equal(batchEligible({}),true);
     for (const item of [{postponed:true},{conflict:true},{source_match:false},{readiness:{ready:false}}]) assert.equal(batchEligible(item),false);
