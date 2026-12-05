@@ -1383,6 +1383,30 @@ test('a batch writer starting during sync preflight retains its lock and defers 
     for(const item of f.context.subscriptions)item.dispose();
 });
 
+test('a finished sync refresh cannot make a later batch writer look like synchronization', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    f.select(f.rows()[0].children.filter(row=>row.reviewTarget));
+    let refreshStart,releaseRefresh,writeStart,releaseWrite,synced=false,writes=0,secondDone=false;
+    const refreshRunning=new Promise(r=>refreshStart=r),refreshGate=new Promise(r=>releaseRefresh=r);
+    const writeRunning=new Promise(r=>writeStart=r),writeGate=new Promise(r=>releaseWrite=r);
+    f.syncHook=async()=>{synced=true;return {changed:false,items:[],conflicts:[]};};
+    f.cardsHook=async()=>{if(synced){synced=false;refreshStart();await refreshGate;}};
+    f.batchHook=async()=>{if(++writes===1){writeStart();await writeGate;}return {accepted:[]};};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    t.mock.timers.tick(300000);await refreshRunning;
+    const first=f.handlers.get('localLatex.reviewCheckedAccept')();await writeRunning;
+    const second=f.handlers.get('localLatex.reviewCheckedAccept')().then(()=>{secondDone=true;});
+    try {
+        await waitUntil(()=>secondDone || f.notices.some(n=>n.includes('等待正文同步')));
+        assert(secondDone,'a real batch writer must be rejected immediately');
+        assert(f.notices.some(n=>n.includes('本次操作未执行')));
+        assert(!f.notices.some(n=>n.includes('等待正文同步')));
+    } finally {releaseWrite();releaseRefresh();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
+    assert.equal(writes,1,'the rejected click must not execute after the refresh');
+});
+
 test('finishing a sync refresh does not release a concurrent batch write lock', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;

@@ -785,7 +785,7 @@ function createInlineReview(vscode, context, execute = run) {
                             if (watchedScope !== scope || batch !== session) continue;
                             for (const file of dueFiles) if (dueSync.get(file)===revisions.get(file) && !deferred.some(rel=>sameFile(file,path.join(scope.repo,rel)))) dueSync.delete(file);
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
-                            busy = false; syncWriteHeld = false;
+                            busy = false; syncWriteHeld = false; syncWait = undefined;
                             await refresh(scope, false, true);
                             if (stale || watchedScope !== scope || batch !== session) continue;
                             for (const rel of deferred) deferredFiles.add(path.join(watchedScope.repo, rel));
