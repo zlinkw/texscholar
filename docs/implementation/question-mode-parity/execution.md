@@ -1,6 +1,8 @@
 # 问题审核能力对照执行记录
 
-### BO-R2 批量接收再次报告忙碌（待总控复审）
+### BO-R2 批量接收再次报告忙碌（集中复审通过，已发行安装）
+
+BO-R2 及锁归属返修通过集中复审。0.9.109 唯一构建源码 `65e84981fcb44c53bd33f84636de42553bee6fca`；版本资格、隔离 MCP 初始化／工具列表／上下文及七项发行工具测试均 exit 0，`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.109` 对象 `d0b442c5e7dc7702ac576313e68afd29523e3148` 指向该源码，注释记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.109) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `202382dc1187a6d55cfe6ada83ccef1c2dc90224e4f7e41e136e039f0ba6c0d2`，源码包 `f31ee15c1b3a775ac41ca0700b1a3b0282eacbfc497d687b03410a622bed402e`，SHA256SUMS `c7f4afd239e3bc627e58630f722ad2217e85ec1e9b5b89cfb2b29f64829ea104`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.109、source=vsix、pinned；安装出现 Node DEP0169 警告。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BOR2-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保留且未入包。
 
 复审返修：同步写入释放锁后、只读刷新仍在进行时，另一批真实写入若持锁，后续点击原会错误等待已完成的同步。`BO-r3-red` 在该交错下重现未立即拒绝，exit 1；现在同步释放写锁时停止向新请求发布等待句柄，已取得句柄的请求仍等原同步刷新完成并重新核对。`BO-r3-green` 12 项 exit 0，覆盖即时拒绝、无延迟写入、原同步等待继续、失败与版本保护，以及其他写入的锁归属。未改发行版本。
 

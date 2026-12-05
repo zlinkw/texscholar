@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BO-R2 及锁归属返修通过集中复审，[0.9.109](https://github.com/zlinkw/texscholar/releases/tag/v0.9.109) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。用户现场先行操作及真实 Stable 全链未验证，活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
+
 BO 与 BO-R1 通过集中复审，[0.9.108](https://github.com/zlinkw/texscholar/releases/tag/v0.9.108) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。用户现场先行操作及真实 Stable 全链未验证，活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BN 审核项切换修复通过集中复审，[0.9.107](https://github.com/zlinkw/texscholar/releases/tag/v0.9.107) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。真实 Stable 完整切换链未验证，活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
