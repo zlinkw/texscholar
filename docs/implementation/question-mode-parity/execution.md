@@ -1,6 +1,8 @@
 # 问题审核能力对照执行记录
 
-### BP 备份快照与连续接收（待集中复审）
+### BP 备份快照与连续接收（集中复审通过，已发行安装）
+
+BP 与 BPR1 集中复审通过。0.9.110 唯一构建源码 `268e5dd57458ace76a7f1a0e9a8f4f0a45b8126f`；发行资格、隔离 MCP 初始化／工具列表／上下文及七项发行工具测试均 exit 0，`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.110` 对象 `f0ea5dcb062a17b8cef35bde84a125b21087eb3f` 指向该源码并记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.110) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `7e2e2407362587866596e9ca2e02b46155e9e2410c61ecb31ab7415c91784488`，源码包 `028e0050d0284cce468cb81a4ae3a6ec148f41aad3f5b2adb2884d59d05acdeb`，SHA256SUMS `a9b32440a83233da038ae1722719e82a21a8ff3e7a99ec860a76473169c329b7`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.110、source=vsix、pinned；安装出现 Node DEP0169 警告。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BP-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保留且未入包。
 
 集中复审返修：持续写锁等待改为可取消的进度通知；取消在再次发出决定前生效并释放操作锁，已发出的写入按实际结果结算。手动精简在双锁下先读取并校验待合并账本，再落盘审核状态；损坏账本不覆盖。`BPR1-manual` 使用真实隔离 checkpoint 和本地虚构 Git 远端，核损坏账本拒绝后正文、状态与 pending_backup 不变，有效账本保留新增字段，exit 0；未运行清理。`BPR1-node` 三种入口的等待取消与短等待恢复 6 项 exit 0；额外覆盖写入发出后取消仍按实际成功结算。最终 `BPR1-regression` 263 项 exit 0，未运行性能用例；真实用户 Stable 全链未测。
 

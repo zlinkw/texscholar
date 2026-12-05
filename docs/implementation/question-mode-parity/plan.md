@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+BP 与 BPR1 通过集中复审，[0.9.110](https://github.com/zlinkw/texscholar/releases/tag/v0.9.110) 已正式发行并安装同一 VSIX。唯一构建源码 `268e5dd57458ace76a7f1a0e9a8f4f0a45b8126f`，附注标签指向该源码；安装登记为 0.9.110、source=vsix、pinned。用户现场持锁方及真实 Stable 全链未知，活动宿主和 MCP 未重载，加载状态未知。
+
 BO-R2 及锁归属返修通过集中复审，[0.9.109](https://github.com/zlinkw/texscholar/releases/tag/v0.9.109) 已正式发行并安装同一 VSIX。唯一构建源码 `65e84981fcb44c53bd33f84636de42553bee6fca`，附注标签指向该源码；安装登记为 0.9.109、source=vsix、pinned。用户现场先行操作及真实 Stable 全链未验证，活动宿主和 MCP 未重载，加载状态未知。
 
 BO 与 BO-R1 已通过集中复审，[0.9.108](https://github.com/zlinkw/texscholar/releases/tag/v0.9.108) 已正式发行并安装同一 VSIX。唯一构建源码 `b922f9b36a4d34111bf394a092428e88b567e516`，附注标签指向该源码；安装登记为 0.9.108、source=vsix、pinned。用户现场先行操作及真实 Stable 全链未验证，活动宿主和 MCP 未重载，加载状态未知。
