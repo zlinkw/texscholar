@@ -764,12 +764,14 @@ function createInlineReview(vscode, context, execute = run) {
                         syncInFlight=true;publishSyncStatus();
                         const coordinatingScope = {...watchedScope};
                         workbench.coordinating(coordinatingScope, true);
+                        let syncWriteHeld = true;
                         try {
                             const revisions=new Map(dueFiles.map(file=>[file,dueSync.get(file)]));
                             const {sources = {}, deferred = [], stale = false} = dueFiles.length ? await synchronizeSaved(scope, dueFiles, scope, session, revisions) || {} : {};
                             if (watchedScope !== scope || batch !== session) continue;
                             for (const file of dueFiles) if (dueSync.get(file)===revisions.get(file) && !deferred.some(rel=>sameFile(file,path.join(scope.repo,rel)))) dueSync.delete(file);
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
+                            busy = false; syncWriteHeld = false;
                             await refresh(scope, false, true);
                             if (stale || watchedScope !== scope || batch !== session) continue;
                             for (const rel of deferred) deferredFiles.add(path.join(watchedScope.repo, rel));
@@ -779,7 +781,7 @@ function createInlineReview(vscode, context, execute = run) {
                                 if (record && crypto.createHash('sha256').update(record.data.source.text, 'utf8').digest('hex') !== revision) deferredFiles.add(file);
                             }
                         }
-                        finally {busy = false;syncInFlight=false;publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
+                        finally {if (syncWriteHeld) busy = false;syncInFlight=false;publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
                     if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
@@ -1293,7 +1295,7 @@ function createInlineReview(vscode, context, execute = run) {
         workbench.sync(new Map(records), c);
     }
     async function exclusive(action) {
-        if (busy) throw new Error('当前审核操作尚未结束。');
+        if (busy) throw new Error('另一项审核或正文同步操作正在进行；本次操作未执行，请等待完成后核对状态。');
         busy = true;
         try {return await action();} finally {busy = false; await flushRefresh();}
     }
@@ -1989,9 +1991,13 @@ function createInlineReview(vscode, context, execute = run) {
                 try {args = [decisionContext(args[0])];} catch (error) {return vscode.window.showErrorMessage(error.message);}
             }
             await startup;
-            if (busy && !displayOnly) return vscode.window.showWarningMessage('当前审核操作尚未结束。');
+            if (busy && !displayOnly) return vscode.window.showWarningMessage('另一项审核或正文同步操作正在进行；本次操作未执行，请等待完成后核对状态。');
             if (!displayOnly) busy = true;
-            try { return await handler(...args); } catch (error) { vscode.window.showErrorMessage(error.message); }
+            try { return await handler(...args); } catch (error) {
+                if (error.locateDraft) {
+                    void vscode.window.showWarningMessage(error.message, '定位').then(choice => {if (choice === '定位') error.locateDraft();});
+                } else vscode.window.showErrorMessage(error.message);
+            }
             finally { if (!displayOnly) {busy = false; await flushRefresh();} }
         }));
     }

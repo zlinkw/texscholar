@@ -248,6 +248,9 @@ function status(message, error = false, action) {
 function feedbackFor(button) {
     return {item: JSON.stringify([current.repo, current.owner, current.id]), anchor:button.closest('.optionActions') || button};
 }
+function noteChanged() {
+    return editingNote ? $('note').value !== editingNote.previousText || $('notePurpose').value !== (editingNote.previousPurpose || 'revision') : !!$('note').value.trim();
+}
 function dirty() {
     const candidateDirty = options.some(o => drafts.has(o.label) && drafts.get(o.label) !== o.after.replace(/\r\n/g, '\n'));
     if (!candidateDirty) candidateDraftStale = false;
@@ -255,7 +258,7 @@ function dirty() {
     draftWarning();
     const changed = candidateDirty || sourceDraftStale ||
         !!data?.block && $('blockSource').value !== data.block.text.replace(/\r\n/g, '\n');
-    send('dirty', {dirty: changed, noteDirty: !!$('note').value.trim() || !!editingNote || !!$('batchNote').value.trim(), state: remember(false)}, false);
+    send('dirty', {dirty: changed, noteDirty: noteChanged() || !!$('batchNote').value.trim(), state: remember(false)}, false);
     buttons(); return changed;
 }
 function draftWarning() {
@@ -529,7 +532,7 @@ function selectedCount() {
     const scoped = [...batchSelection.values()].filter(item=>inQuestion.has(item.id));
     const shared=scoped.filter(item=>questionRows.filter(row=>row.entries.some(entry=>entry.id===item.id)).length>1).length;
     $('questionSelectionScope').textContent='本题已选 '+scoped.length+' 项；其他项 '+(batchSelection.size-scoped.length)+' 项'+(shared?'；其中 '+shared+' 项与其他问题共享，取消也影响其他关联问题':'');
-    const unsaved=options.some(hasDraft) || candidateDraftStale || sourceDraftStale || !!data?.block && $('blockSource').value!==data.block.text.replace(/\r\n/g,'\n') || !!$('note').value.trim() || !!editingNote || !!$('batchNote').value.trim();
+    const unsaved=options.some(hasDraft) || candidateDraftStale || sourceDraftStale || !!data?.block && $('blockSource').value!==data.block.text.replace(/\r\n/g,'\n') || noteChanged() || !!$('batchNote').value.trim();
     const currentButton = document.querySelector('[data-action="questionAccept"]'), allButton = document.querySelector('[data-action="questionAcceptAll"]');
     currentButton.textContent = '接收当前问题已选 ' + scoped.length + ' 项';
     allButton.textContent = '接收全部已选 ' + batchSelection.size + ' 项（范围外 ' + (batchSelection.size-scoped.length) + ' 项）';
@@ -1572,6 +1575,24 @@ window.addEventListener('message', ({data: message}) => {
         renderQuestionStage(message.questionKey);
         status(message.message);
         if (message.unavailable) {$('empty').textContent=message.message; $('empty').hidden=false; $('review').hidden=true; buttons();}
+        return;
+    }
+    if (message.type === 'locateDraft') {
+        if (!current || message.session !== currentSession || !['repo','owner','id','version'].every(k => message.c[k] === current[k])) return;
+        if ($('batchNote').value.trim()) {
+            if (!$('directoryDialog').open) $('directoryDialog').showModal();
+            $('batchNote').closest('details').open = true;
+            $('batchNote').focus();
+        } else {
+            for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+            if (noteChanged()) {openComposer(); $('note').focus();}
+            else if (sourceDraftStale || data?.block && $('blockSource').value !== data.block.text.replace(/\r\n/g,'\n')) {
+                reviewMode='paragraph'; renderQuestionMode(); $('blockEditor').open=true; $('blockSource').focus();
+            } else {
+                const option=options.find(hasDraft);
+                if (option) {reviewMode='paragraph'; renderQuestionMode(); revealCandidate(option.label); $('editor-'+option.label).hidden=false; $('edit-'+option.label).focus();}
+            }
+        }
         return;
     }
     if (message.type === 'openAdaptation') {

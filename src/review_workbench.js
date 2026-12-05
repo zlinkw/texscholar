@@ -1197,7 +1197,8 @@ function createWorkbench(vscode, context, services) {
                     if (uiState.batchNote?.trim() && Array.isArray(uiState.batchItems)) batchItems = uiState.batchItems.map(item => ({...item}));
                     if (uiState.selected?.side === 'translation') uiState.selectionStale = true;
                     dirty = Object.keys(uiState.drafts).length > 0 || uiState.blockDraft !== undefined && uiState.blockDraft !== loaded.block?.text.replace(/\r\n/g, '\n');
-                    noteDirty = !!uiState.note?.trim() || !!uiState.editingNote;
+                    noteDirty = uiState.editingNote ? uiState.note !== uiState.editingNote.previousText || (uiState.purpose || 'revision') !== (uiState.editingNote.previousPurpose || 'revision') : !!uiState.note?.trim();
+                    noteDirty ||= !!uiState.batchNote?.trim();
                     sendContent(false);
                     post({type:'result',message:'草稿已恢复到当前页；尚未保存或接收。'});
                 }
@@ -1363,7 +1364,7 @@ function createWorkbench(vscode, context, services) {
             } else if (message.type === 'retryBackup') {
                 services.retryBackup(c);
             } else if (message.type === 'acceptBatch') {
-                if (dirty || noteDirty) throw new Error('请先保存候选和批注，再批量接收。');
+                if (dirty || noteDirty) throw draftBlocker();
                 const items = message.items;
                 const session = services.session(c);
                 if (!session || message.session !== session) throw new Error('审核批次已变化，请重新选择；未接收任何项。');
@@ -1435,6 +1436,7 @@ function createWorkbench(vscode, context, services) {
             else throw new Error('不支持的审核操作。');
             post({type: 'result', message: ''});
         } catch (error) {
+            if (error.locateDraft) void vscode.window.showWarningMessage(error.message, '定位').then(choice => {if (choice === '定位') error.locateDraft();});
             const interrupted = message.type === 'acceptBatch' && error.message.includes('审核宿主事务失败');
             if (panel === operationPanel) post({type: interrupted ? 'unavailable' : ['manageFeedback','handoffSelected','adaptFeedback'].includes(message.type) ? 'feedbackManaged' : 'result', transaction:interrupted, error: true, message: error.message});
             else vscode.window.showErrorMessage(error.message);
@@ -1492,6 +1494,15 @@ function createWorkbench(vscode, context, services) {
         await show(target,undefined,false,true);
         focusQuestion({repo:scope.repo,owner:scope.owner,session:services.session(scope),questionKey,id:entry.id,version:entry.version});
     }
+    function draftBlocker() {
+        const target = {...active}, session = services.session?.(target), targetPanel = panel;
+        const error = new Error('审核页有未保存草稿；未更改所选项。');
+        error.locateDraft = () => {
+            if (panel !== targetPanel || !active || !valid(target) || !validHandoff(target) || services.session?.(target) !== session || !(dirty || noteDirty)) return;
+            panel.reveal(); post({type:'locateDraft',c:target,session});
+        };
+        return error;
+    }
     return {show, showEmpty, openQuestion, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
         projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'emptyResult':'unavailable',message});closedScope=true;showRequest++;}},
         setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
@@ -1514,7 +1525,8 @@ function createWorkbench(vscode, context, services) {
             if (dirty || noteDirty) throw new Error('审核页有未保存的候选编辑或返修批注，已停止重载；请先保存或明确放弃。');
         },
         assertBatchSafe() {
-            if (handling || dirty || noteDirty) throw new Error('审核页有未完成操作或未保存草稿，请先处理；未更改所选项。');
+            if (handling) throw new Error('审核页操作正在进行；本次操作未执行，请等待完成后核对状态。');
+            if (dirty || noteDirty) throw draftBlocker();
         },
         isPostponed(c) {
             return !!context.workspaceState && !!services.session?.(c) && postponed(c).includes(c.id);
