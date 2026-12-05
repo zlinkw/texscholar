@@ -14,6 +14,7 @@ const batchSelection = new Map();
 let batchProblems = [];
 const noteSelection = new Map();
 let feedbackRows = [];
+let adaptingFeedback = false;
 const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse']);
 const feedbackTargets = new Map();
 const drafts = new Map(), colorWarnings = new Map(), colorRevisions = new Map(), models = new WeakMap(), translatedText = new Map(), rendered = new WeakMap(), differences = new WeakMap();
@@ -202,11 +203,19 @@ function renderFeedbackManager() {
     }
     const visibleKeys=new Set(rows.map(noteKey)), outside=[...noteSelection.keys()].filter(key=>!visibleKeys.has(key)).length;
     const selectedIds = new Set([...noteSelection.values()].map(row => row.id));
-    const handoffCount = feedbackRows.filter(row => selectedIds.has(row.id) && row.note.id && row.note.version).length;
-    $('notesCount').textContent = ` 已选 ${noteSelection.size} 条；交接包含 ${selectedIds.size} 项、${handoffCount} 条；当前结果外 ${outside} 条仍保留`;
+    const outgoing = adaptingFeedback ? selectedAdaptationNotes()
+        : feedbackRows.filter(row => selectedIds.has(row.id) && row.currentHandoff);
+    const button = $('sendSelectedNotes');
+    button.disabled = !outgoing.length;
+    button.textContent = adaptingFeedback ? '所选批注按现稿适配 → Agent' : '所选审核项新增批注 → Agent';
+    $('notesCount').textContent = ` 已选 ${noteSelection.size} 条；交接包含 ${new Set(outgoing.map(row => row.id)).size} 项、${outgoing.length} 条${adaptingFeedback ? '指定批注' : '新增批注'}；当前结果外 ${outside} 条仍保留`;
+}
+function selectedAdaptationNotes() {
+    return [...noteSelection.values()].filter(row => row.id === current.id && row.version === current.version && adaptationState(row.note) === '需要重新适配');
 }
 function openAdaptation() {
     if (!current) {status('审核项正在载入，请稍后再试。'); return;}
+    adaptingFeedback = true;
     noteSelection.clear(); saveNoteSelection(); $('notesScope').value = 'current';
     renderFeedbackManager();
     const rows = feedbackRows.filter(noteInScope);
@@ -292,7 +301,7 @@ function buttons() {
     const noteReason = selectionStale ? '请重新选择已变化的文字，或明确改为整项批注。' : staleNote ? '原批注版本已变化；请取消编辑后重新填写。'
         : !$('note').value.trim() ? '请先填写返修要求。' : editingNote && $('note').value === editingNote.previousText && $('notePurpose').value === (editingNote.previousPurpose || 'revision') ? '批注未修改，无需保存。' : '';
     for (const button of document.querySelectorAll('[data-action="note"],[data-action="noteHandoff"]')) {
-        button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后按设置交接本项全部有效批注；不自动发送');
+        button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后按设置交接本项当前版本的新增批注；不自动发送');
     }
     selectedCount();
 }
@@ -1004,10 +1013,10 @@ function adaptationButton(n) {
     return adaptationState(n) === '需要重新适配' && n.id && n.version
         ? '<button class="secondary" data-action="adaptNote" data-note-id="' + esc(n.id) + '" data-note-version="' + esc(n.version) + '">按现稿适配</button>' : '';
 }
-function handoffNoteButton(n) {
+function handoffNoteButton(n, count) {
     if (!n.id || !n.version) return '';
-    const count = feedbackRows.filter(row => row.id === current.id && row.note.id && row.note.version).length;
-    const tip = '按设置交接本项 ' + count + ' 条批注；不自动发送';
+    if (!count) return '';
+    const tip = '按设置交接本项当前版本的 ' + count + ' 条新增批注；不自动发送';
     return '<button class="secondary" data-action="handoffNote" data-note-id="' + esc(n.id) + '" data-note-version="' + esc(n.version) + '" data-tip="' + esc(tip) + '" aria-label="发送本项批注给 Agent。' + esc(tip) + '">发送本项批注给 Agent</button>';
 }
 function fulfillmentText(n) {
@@ -1019,20 +1028,21 @@ function fulfillmentText(n) {
 function visibleFeedback(note) {
     return note.held || !['resolved', 'closed-by-author-acceptance', 'closed-by-author-rejection'].includes(note.status);
 }
-function renderPreviousNotes() {
+function renderPreviousNotes(handoffCount) {
     const container = $('previousNotes');
     const heldPrevious = new Set((data.edit.previous_feedback?.requests || []).filter(n => n.held).map(n => JSON.stringify([n.id,n.version])));
     const active = new Set((data.edit.requests || []).filter(n => visibleFeedback(n) || heldPrevious.has(JSON.stringify([n.id,n.version]))).map(n => JSON.stringify([n.id, n.version])));
     const notes = (data.edit.previous_feedback?.requests || []).filter(n => visibleFeedback(n) && !active.has(JSON.stringify([n.id, n.version])));
     $('previousFeedback').hidden = !notes.length;
-    const signature = JSON.stringify([notes, current.version, feedbackRows.filter(row => row.id === current.id).length, notes.map(n => [data.edit.versions.indexOf(n.version), adaptationState(n)]), data.fulfillment, data.feedback_associations, options, data.source_match]);
+    const signature = JSON.stringify([notes, current.version, handoffCount, notes.map(n => [data.edit.versions.indexOf(n.version), adaptationState(n)]), data.fulfillment, data.feedback_associations, options, data.source_match]);
     if (container.dataset.signature === signature) return;
     container.dataset.signature = signature;
     container.innerHTML = notes.map(n => '<div class="note"><strong>' + esc(noteOrigin(n)) + '</strong><div class="review-text">' + esc(n.text) + '</div>' +
-        ((n.display_context?.quote ?? n.quote) ? '<details><summary>此前选区</summary><div class="review-text">' + esc(n.display_context?.quote ?? n.quote) + '</div></details>' : '') + '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + handoffNoteButton(n) + fulfillmentText(n) + '</div>').join('');
+        ((n.display_context?.quote ?? n.quote) ? '<details><summary>此前选区</summary><div class="review-text">' + esc(n.display_context?.quote ?? n.quote) + '</div></details>' : '') + '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + handoffNoteButton(n, handoffCount) + fulfillmentText(n) + '</div>').join('');
 }
 function renderNotes(requests) {
-    renderPreviousNotes();
+    const handoffCount = feedbackRows.filter(row => row.id === current.id && row.currentHandoff).length;
+    renderPreviousNotes(handoffCount);
     const heldPrevious = new Set((data.edit.previous_feedback?.requests || []).filter(n => n.held).map(n => JSON.stringify([n.id,n.version])));
     requests = requests.filter(n => visibleFeedback(n) || heldPrevious.has(JSON.stringify([n.id,n.version])))
         .map(n => heldPrevious.has(JSON.stringify([n.id,n.version])) ? {...n, held:true} : n);
@@ -1045,7 +1055,7 @@ function renderNotes(requests) {
         let node = [...container.children].find(node => node.dataset.noteId === n.id);
         if (!node) {node = document.createElement('div'); node.className = 'note'; node.dataset.noteId = n.id; container.appendChild(node);}
         const mappings = (data.fulfillment || []).filter(m => m.request === n.id && m.request_version === n.version && m.request_text === n.text);
-        const signature = JSON.stringify([n, n.version === current.version, feedbackRows.filter(row => row.id === current.id).length, mappings, adaptationState(n), data.feedback_associations, options, data.source_match]);
+        const signature = JSON.stringify([n, n.version === current.version, handoffCount, mappings, adaptationState(n), data.feedback_associations, options, data.source_match]);
         if (node.dataset.signature === signature) continue;
         node.dataset.signature = signature;
         if (node.contains($('noteComposer'))) $('notes').before($('noteComposer'));
@@ -1053,7 +1063,7 @@ function renderNotes(requests) {
         const origin = noteOrigin(n);
         node.innerHTML = '<strong>' + esc(origin) + ' · ' + esc(n.status) + (n.held ? ' · 暂留' : '') + (n.source_stale ? ' · 原批注，内容已变' : '') + '</strong><div class="review-text">' + esc(n.text) + '</div><details><summary>查看批注选区</summary><button class="secondary noteQuote" data-action="locateNote" title="定位并高亮本条批注的准确范围">' + esc(context?.quote ?? n.quote) + '</button></details>' +
             (n.status === 'open' && n.version === current.version ? '<button class="secondary" data-action="editNoteOpen">编辑批注</button>' : '') +
-            '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + handoffNoteButton(n) + fulfillmentText(n);
+            '<p>' + esc(adaptationState(n)) + '</p>' + adaptationButton(n) + handoffNoteButton(n, handoffCount) + fulfillmentText(n);
     }
     placeComposer();
     buttons();
@@ -1377,18 +1387,23 @@ document.addEventListener('click', event => {
     if (type === 'toolbarSave') {$('toolbarStatus').textContent='正在保存…'; send(type,{toolbar:toolbarDraft},false); return;}
     if (type === 'adaptOldFeedback') {openAdaptation(); return;}
     if (type === 'manageNotes' || type === 'handoff' || type === 'handoffSelected') {
+        adaptingFeedback = false;
         if (type !== 'manageNotes') {noteSelection.clear(); saveNoteSelection(); $('notesScope').value=type==='handoffSelected' ? 'selected' : 'all'; if (type==='handoffSelected') $('directoryDialog').close();}
         renderFeedbackManager(); $('notesDialog').showModal(); return;
     }
     if (type === 'closeNotes') {$('notesDialog').close(); return;}
     if (type === 'clearNotes') {for (const [key,row] of noteSelection) if (noteInScope(row)) noteSelection.delete(key); saveNoteSelection(); renderFeedbackManager(); return;}
     if (type === 'selectNotes') {for (const row of feedbackRows.filter(row => row.note.id && row.note.version && noteInScope(row))) if (!noteSelection.has(noteKey(row))) noteSelection.set(noteKey(row),row); saveNoteSelection(); renderFeedbackManager(); return;}
-    if (type === 'sendSelectedNotes') {if (!noteSelection.size) {$('notesStatus').textContent='请先选择要交接的批注。';return;} send('handoffSelected',{items:[...noteSelection.values()],session:currentSession}); return;}
+    if (type === 'sendSelectedNotes') {
+        const items = adaptingFeedback ? selectedAdaptationNotes() : [...noteSelection.values()];
+        if (items.length) send(adaptingFeedback ? 'adaptFeedback' : 'handoffSelected',{items,session:currentSession});
+        return;
+    }
     if (type === 'adaptNote' || type === 'handoffNote') {
         const row = feedbackRows.find(r => r.id === current.id && r.version === current.version && r.note.id === button.dataset.noteId && r.note.version === button.dataset.noteVersion);
         const displayed = [...(data.edit.requests || []), ...(data.edit.previous_feedback?.requests || [])].find(n => n.id === button.dataset.noteId && n.version === button.dataset.noteVersion && JSON.stringify(n) === JSON.stringify(row?.note));
         if (!row || !displayed || type === 'adaptNote' && adaptationState(displayed) !== '需要重新适配') {status('批注已变化，请重新核对。', true); return;}
-        send('handoffSelected',{items:[row],session:currentSession}); return;
+        send(type === 'adaptNote' ? 'adaptFeedback' : 'handoffSelected',{items:[row],session:currentSession}); return;
     }
     if (['holdNotes','releaseNotes','deleteNotes'].includes(type)) {
         if (!noteSelection.size) {$('notesStatus').textContent='请先选择批注。'; return;}

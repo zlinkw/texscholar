@@ -660,22 +660,22 @@ test('selected earlier feedback is handed off for current-source adaptation with
     f.edit.versions=['old-generation','v1']; f.edit.previous_feedback={requests:[old]}; f.edit.requests=[other];
     const row={id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:'previous_feedback',note:old};
     const before=structuredClone(f.edit);
-    await f.ui.addRequests(current,[row],'batch');
+    await f.ui.addRequests(current,[row],'batch',true);
     const file=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
     const text=fs.readFileSync(file,'utf8');
     assert.match(text,/此前内容，需结合现稿重新定位/); assert.match(text,/read_context/);
     assert.match(text,/旧内容，不能直接套用于新文字/); assert.match(text,/无法唯一对应时保留要求/);
     assert.match(text,/fulfillment 契约/); assert.match(text,/部分处理或需要作者、证据时如实标记/);
     assert.match(text,/不自动接收、关闭批注或覆盖现稿/); assert.match(text,/"version":"old-generation"/);
-    assert(text.includes('保留这条要求')); assert(text.includes('同项另一方案')); assert.deepEqual(f.edit,before);
+    assert(text.includes('保留这条要求')); assert(!text.includes('同项另一方案')); assert.deepEqual(f.edit,before);
     const sent=f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length;
     let observed=0; f.statusHook=()=>{if (++observed===1) f.edit.versions.push('new-generation');};
-    await assert.rejects(f.ui.addRequests(current,[row],'batch'),/候选已更新或批次已变化/);
+    await assert.rejects(f.ui.addRequests(current,[row],'batch',true),/候选已更新或批次已变化/);
     assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,sent);
     assert.equal(old.version,'old-generation'); assert.equal(other.text,'同项另一方案');
     f.edit.versions=['old-generation','v1']; observed=0;
     f.statusHook=()=>{if (++observed===1) f.statusSession='new-batch';};
-    await assert.rejects(f.ui.addRequests(current,[row],'batch'),/候选已更新或批次已变化/);
+    await assert.rejects(f.ui.addRequests(current,[row],'batch',true),/候选已更新或批次已变化/);
     assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,sent);
 });
 
@@ -708,7 +708,7 @@ test('selected discussion and revision handoffs preserve purpose and do not writ
     assert.deepEqual({...f.edit,requests:[{...note,purpose:'discussion'}]},before);
 });
 
-test('any note hands off the entire item and retry rereads its latest notes', async () => {
+test('any note hands off only current new notes and retry rereads them', async () => {
     const f=hostFixture();await f.ui.ready;
     const c=f.rows()[0].children[0].command.arguments[0];
     const notes=[
@@ -717,20 +717,31 @@ test('any note hands off the entire item and retry rereads its latest notes', as
         {id:'whole',version:'v1',side:'original',start:0,end:5,quote:'First',text:'整项意见',status:'open',purpose:'discussion'}
     ];
     f.edit.requests=notes;
+    const heldHistory={...notes[0],id:'held-old',version:'v0',held:true,text:'旧版本暂留'};
+    const addressed={...notes[0],id:'addressed',status:'addressed-pending-review',text:'已处理待审核'};
+    const old={...notes[0],id:'old',version:'v0',text:'旧版本要求'};
+    notes.push(heldHistory,addressed);
+    f.edit.versions=['v0','v1'];
+    f.edit.previous_feedback={requests:[old]};
     f.allCards['2']={...f.data,edit:{...f.edit,file:'other.tex',requests:[{...notes[0],id:'other',text:'干扰项哨兵'}]}};
-    const row=note=>({id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:'requests',note});
-    for (const selected of [notes[0],notes[1],notes[2]]) {
+    const row=note=>({id:'1',version:'v1',file:f.edit.file,kind:f.edit.kind,source:note===old?'previous_feedback':'requests',note});
+    for (const selected of [notes[0],notes[1],notes[2],old]) {
         await f.ui.addRequests(c,[row(selected)],'batch');
         const text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
         const request=JSON.parse(text.match(/read_feedback (\{[^\n]*?\})；/)[1]);
         assert.deepEqual(request.notes.map(n=>n.request),['a','b','whole']);
         assert.equal((text.match(/作者意见：同一意见/g)||[]).length,2);
-        assert(text.includes('所选 1 项，共 3 条') && !text.includes('干扰项哨兵'));
+        assert(text.includes('所选 1 项，共 3 条') && !/干扰项哨兵|旧版本|已处理待审核/.test(text));
     }
     notes.push({id:'new',version:'v1',side:'original',start:6,end:14,quote:'sentence',text:'后来新增',status:'open'});
     await f.ui.addRequests(c,null,'batch');
     const text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
     assert(text.includes('所选 1 项，共 4 条') && text.includes('后来新增') && !text.includes('干扰项哨兵'));
+    f.edit.requests=[heldHistory,addressed];
+    const sent=f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length;
+    await assert.rejects(f.ui.addRequests(c,null,'batch'),/没有.*新增批注/);
+    await assert.rejects(f.ui.addRequests(c,[row(old)],'batch'),/没有.*新增批注/);
+    assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,sent);
 });
 
 test('selected question annotation handoff retains exact question identity', async () => {
@@ -1629,7 +1640,7 @@ for (const decision of ['accept', 'reject']) for (const autoPDF of [true, false]
     const second={id:'2',version:'v1',file:'second.tex',kind:f.edit.kind,source:'requests',note:f.allCards['2'].edit.requests[0]};
     await f.ui.addRequests(c, [exact,second], 'batch');
     const selected = fs.readFileSync(f.calls.findLast(c => c[0] === 'chatgpt.addFileToThread')[1].fsPath, 'utf8');
-    assert.equal((selected.match(/作者意见：请更准确。/g) || []).length,2); assert(selected.includes('旧批注'));
+    assert.equal((selected.match(/作者意见：请更准确。/g) || []).length,2); assert(selected.includes('旧批注'), 'an open note held on the current candidate keeps its hold status');
     assert(!selected.includes('Note 4') && !selected.includes('other item') && !selected.includes('Candidate 4'));
     const selectedCount = f.calls.filter(c => c[0] === 'chatgpt.addFileToThread').length;
     await assert.rejects(f.ui.addRequests(c, [exact], 'old-batch'), /批次已变化/);

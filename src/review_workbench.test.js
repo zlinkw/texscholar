@@ -224,10 +224,11 @@ test('page actions pass displayed project to handoff and backup retry', async ()
 test('adaptation picker starts empty and explains when no request needs adaptation', () => {
     const vm=require('node:vm'), fs=require('node:fs'), source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
     const elements={notesScope:{value:'all'},notesStatus:{},notesDialog:{open:false,showModal(){this.open=true;}}};
-    const selected=new Map([['other',{}]]), context={current:{id:'1'},noteSelection:selected,saveNoteSelection(){},renderFeedbackManager(){},
+    const selected=new Map([['other',{}]]), context={current:{id:'1'},noteSelection:selected,adaptingFeedback:false,saveNoteSelection(){},renderFeedbackManager(){},
         feedbackRows:[],noteInScope:()=>true,adaptationState:n=>n.state,$:id=>elements[id]};
     const start=source.indexOf('function openAdaptation()'),end=source.indexOf('\nfunction send(',start);
     vm.runInNewContext(source.slice(start,end),context); context.openAdaptation();
+    assert.equal(context.adaptingFeedback,true);
     assert.equal(selected.size,0); assert.equal(elements.notesScope.value,'current');
     assert.match(elements.notesStatus.textContent,/没有待处理批注/); assert(elements.notesDialog.open);
     context.feedbackRows=[{note:{state:'适配结果待审核'}}]; context.openAdaptation();
@@ -578,12 +579,17 @@ test('selected feedback handoff uses the displayed batch and exact selected iden
     const data = {version:'v1',original:'Old',source_match:true,edit:{file:'main.tex',kind:'manuscript',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A',changes:[]}]};
     const vscode = {Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
     const selectedNote={id:'2',version:'v1',file:'main.tex',source:'requests',note:{id:'n2',version:'v1',text:'same'}};
-    const services = {read:async()=>data,session:()=>session,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],feedbackRows:()=>[selectedNote],handoff:async(...args)=>calls.push(args)};
+    const oldNote={...selectedNote,id:'1',source:'previous_feedback',note:{id:'old',version:'v0',text:'previous'}};
+    const services = {read:async()=>data,session:()=>session,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],feedbackRows:()=>[selectedNote,oldNote],handoff:async(...args)=>calls.push(args)};
     const view = createWorkbench(vscode,{subscriptions:[]},services);
     view.setRecords(new Map([['1',{c,data}],['2',{c:{...c,id:'2'},data}]])); await view.show(c); await receive({type:'ready',instance:'page'});
     const action = {type:'handoffSelected',instance:'page',id:'1',version:'v1',session:'batch1',items:[selectedNote]};
     await receive(action); assert.equal(calls.length,1); assert.deepEqual(calls[0],[c,action.items,'batch1']);
-    session = 'batch2'; await receive(action); assert.equal(calls.length,1);
+    await receive({...action,type:'adaptFeedback',items:[oldNote]});
+    assert.deepEqual(calls[1],[c,[oldNote],'batch1',true]);
+    await receive({...action,type:'adaptFeedback'});
+    assert.equal(calls.length,2);
+    session = 'batch2'; await receive(action); assert.equal(calls.length,2);
     assert(messages.some(m=>m.error && m.message.includes('变化')));
 });
 

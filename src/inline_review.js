@@ -1298,8 +1298,10 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function feedbackRows(state) {
         return Object.entries(state.edits).flatMap(([id, edit]) => {
-            return unresolvedFeedback(edit)
-                .map(row => ({...row, id, version:edit.versions.at(-1) ?? null, file:edit.file, kind:edit.kind}));
+            const version = edit.versions.at(-1) ?? null;
+            return unresolvedFeedback(edit).map(row => ({...row, id, version, file:edit.file, kind:edit.kind,
+                currentHandoff: OPEN.has(edit.status) && row.source === 'requests' && !!row.note.id &&
+                    row.note.version === version && row.note.status === 'open'}));
         });
     }
     async function manageFeedback(c, items, session, action) {
@@ -1902,33 +1904,36 @@ function createInlineReview(vscode, context, execute = run) {
         await fs.access(file);
         await require('./pdf_navigation').openFloating(vscode, vscode.Uri.file(file));
     }
-    async function addRequests(target, selected, session) {
+    async function addRequests(target, selected, session, adapt = false) {
         await vscode.commands.executeCommand('localLatex.checkMCPVersion', false);
         const c = target || await discover();
         const status = await backend(c, ['status']);
         const available = feedbackRows(status).filter(row => row.note.id && row.note.version);
+        const current = available.filter(row => row.currentHandoff);
         if (selected === null) {
-            selected = available.filter(row => row.id === target.id);
-            if (!selected.length) throw new Error('本项没有可交接的已保存批注。');
-            if (selected.some(row => row.version !== target.version)) throw new Error('审核项版本已变化，请核对新版后交接。');
+            if (status.edits[target.id]?.versions.at(-1) !== target.version ||
+                status.session !== session) throw new Error('候选已更新或批次已变化，请核对新版再交接。');
+            selected = current.filter(row => row.id === target.id);
         } else if (!selected) {
             const grouped = new Map();
-            for (const row of available.filter(row => !target?.id || row.id === target.id)) {
+            for (const row of current.filter(row => !target?.id || row.id === target.id)) {
                 if (!grouped.has(row.id)) grouped.set(row.id, []);
                 grouped.get(row.id).push(row);
             }
-            const picks = await vscode.window.showQuickPick([...grouped.values()].map(rows => ({label:`${rows[0].id} · ${rows[0].file}`, description:`${rows.length} 条批注`, detail:'交接本审核项全部已保存的有效批注', rows})), {canPickMany:true, title:'选择要交接的审核项', placeHolder:'每个所选审核项包含其全部有效批注'});
+            if (!grouped.size) return vscode.window.showInformationMessage('没有可交接的新增批注。');
+            const picks = await vscode.window.showQuickPick([...grouped.values()].map(rows => ({label:`${rows[0].id} · ${rows[0].file}`, description:`${rows.length} 条新增批注`, rows})), {canPickMany:true, title:'选择要交接的审核项', placeHolder:'交接所选审核项当前版本的新增批注'});
             if (!picks || !picks.length) return;
             selected = picks.flatMap(pick => pick.rows);
             session = status.session;
         }
-        if (!selected.length || new Set(selected.map(row => JSON.stringify([row.id,row.note?.id,row.note?.version]))).size !== selected.length || selected.some(row => !available.some(now => now.id===row.id && now.version===row.version && now.file===row.file && now.source===row.source && JSON.stringify(now.note)===JSON.stringify(row.note)))) throw new Error('所选批注已变化或不可交接，请重新选择。');
-        const requested = [...new Map(selected.map(row => [row.id,{id:row.id,version:row.version}])).values()];
-        const chosenIds = new Set(requested.map(item => item.id));
-        selected = available.filter(row => chosenIds.has(row.id));
+        if (new Set(selected.map(row => JSON.stringify([row.id,row.note?.id,row.note?.version]))).size !== selected.length || selected.some(row => !available.some(now => now.id===row.id && now.version===row.version && now.file===row.file && now.source===row.source && JSON.stringify(now.note)===JSON.stringify(row.note)))) throw new Error('所选批注已变化或不可交接，请重新选择。');
+        const chosen = new Map(selected.map(row => [row.id, row.version]));
+        if (!adapt) selected = current.filter(row => chosen.has(row.id));
+        if (!selected.length) throw new Error('所选审核项当前版本没有可交接的新增批注。');
+        const ids = [...new Set(selected.map(row => row.id))];
         const state = status;
         const verify = result => {
-            if (result.session !== session || requested.some(item => result.edits?.[item.id]?.versions.at(-1) !== item.version))
+            if (result.session !== session || [...chosen].some(([id,version]) => result.edits?.[id]?.versions.at(-1) !== version))
                 throw new Error('候选已更新或批次已变化，请核对新版再交接。');
         };
         verify(state);
@@ -1949,12 +1954,10 @@ function createInlineReview(vscode, context, execute = run) {
                 return `${n.option ? '方案 ' + n.option : '整项／全部方案'} · ${d ? d.kind === 'translation' ? '中文译文' : '审稿问题' : n.side === 'original' ? '原文' : '候选'}选区：${d?.quote ?? n.quote}\n批注状态：${n.held ? '暂留 · ' : ''}${n.status === 'open' ? '待处理' : n.status}\n意见用途：${n.purpose || 'revision'}\n作者意见：${n.text}\n定位：${JSON.stringify({id:n.id,version:n.version,side:n.side,option:n.option,start:n.start,end:n.end,segments:n.segments,display_context:display})}`;
             }).join('\n\n')
         );
-        if (!notes.length) return vscode.window.showInformationMessage('没有待处理的批注。');
         const parent = path.join(c.repo, '.codex-review', 'requests');
         await fs.mkdir(parent, {recursive: true});
         const folder = await fs.mkdtemp(path.join(parent, 'batch-'));
         const file = path.join(folder, '返修批注.txt');
-        const ids = requested ? requested.map(item => item.id) : [...new Set(items.map(item => item.id))];
         const readRequest = {project:c.repo,state:c.owner,ids,include_feedback:false,expected_plugin_version:require('../package.json').version};
         const feedbackRequest = {project:c.repo,state:c.owner,notes:selected.map(row=>({id:row.id,version:row.note.version,request:row.note.id})),expected_plugin_version:require('../package.json').version};
         const responseItems = ids.filter(id => state.edits[id]?.kind === 'response');
@@ -1966,7 +1969,7 @@ function createInlineReview(vscode, context, execute = run) {
             const stages = (cards.question_stages || []).filter(stage => questions.some(q => ['id','file','quote'].every(k => q[k] === stage.question[k])));
             responseContext = `\n精确关联问题和阶段：${JSON.stringify(stages)}\n每次撰写或返修回复先用 read_review_question 按精确身份查关联，再用 read_context 按真实正文来源和范围读取最新现稿。区分已写入正文与待审方案；关联不足如实说明，不猜测，也不阻断作者决定。\n`;
         }
-        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n所选 ${requested.length} 项，共 ${selected.length} 条已保存有效批注。先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。核对这些批注的原始上下文：read_feedback ${JSON.stringify(feedbackRequest)}；不默认读取其他审核项。${responseContext}\n结合作者当前要求、批注用途、状态、已确认角色、实际位置、版本及依赖判断任务；暂留、仅讨论、上版仍有效和待作者核对均保留原语义，不自动当作新的修改指令或重启已关闭历史。讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。按 MCP 的实际版本提示区分更新旧附件与重启旧服务，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
+        await fs.writeFile(file, `插件版本：${require('../package.json').version}\n审核批次：${state.session}\n所选 ${ids.length} 项，共 ${selected.length} 条${adapt ? '明确选定用于适配的批注' : '当前版本的新增批注'}。先按所选编号读取当前保存正文、当前候选和相关稳定块：read_context ${JSON.stringify(readRequest)}。核对这些批注的原始上下文：read_feedback ${JSON.stringify(feedbackRequest)}；仅处理附件列出的批注。${responseContext}\n结合作者当前要求、批注用途、状态、已确认角色、实际位置、版本及依赖判断任务；暂留、仅讨论、上版仍有效和待作者核对均保留原语义，不自动当作新的修改指令或重启已关闭历史。讨论或规则诊断只在其范围内处理，不自动改写。审稿返修读取完整问题及相关回复关系；回复措辞也读取相关正文，读取不授权修改正文。\n此前内容的批注应保留原意，结合现稿重新理解并精确定位；原来的偏移只描述旧内容，不能直接套用于新文字。无法唯一对应时保留要求并说明具体冲突。获授权返修且确认位置后按原编号形成待审候选，不自动接收、关闭批注或覆盖现稿。对普通返修要求，若候选中确有对应内容，按 rework_options 的 fulfillment 契约填写原批注身份、文本、方案、精确范围、实际状态与说明；部分处理或需要作者、证据时如实标记，不以登记冒称完成。暂留和其他用途遵循原有处理约定。\n涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。按需读取 get_instructions 的 feedback 模块、read_file_roles、read_personal_prompts 与 read_paper_background；作者约定仍须遵守。附件是批注快照，不是完整原文或候选，不传 known_feedback。按 MCP 的实际版本提示区分更新旧附件与重启旧服务，不混用另一版本 CLI。\n\n${notes.join('\n\n')}\n`, 'utf8');
         const verifyHandoff = async () => {
             const fresh = await backend(c, ['status']);
             verify(fresh);
@@ -1974,7 +1977,7 @@ function createInlineReview(vscode, context, execute = run) {
         };
         const delivery = await require('./agent_handoff').feedbackHandoff(vscode, file, verifyHandoff);
         const message = delivery.cancelled ? '已取消交接；批注仍保留，未发送。' :
-            `${requested.length} 项、${selected.length} 条批注：${delivery.destination}；请检查后自行发送。`;
+            `${ids.length} 项、${selected.length} 条${adapt ? '指定批注' : '新增批注'}：${delivery.destination}；请检查后自行发送。`;
         vscode.window.showInformationMessage(message);
         return message;
     }
