@@ -1,6 +1,12 @@
 # 问题审核能力对照执行记录
 
-### BU 接收时相关文件误报（待集中复审）
+### BU 0.9.115 正式交付
+
+BU 通过集中复审，唯一版本源码 `dde84576808bb0cc987746a6dbce08d26afba0ce`。预核远端 master、上一发行及安装、目标 tag、Release 和输出；目标 Release 原为 404。资格检查、七项发行工具检查和专属 FakeHost、虚构根、非默认管道的真实 MCP stdio 初始化、工具列表、读取上下文均 exit 0；唯一正式构建 exit 0。源码包成员与版本提交字节一致，运行资源入包，三个历史未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BU115-*`。
+
+附注标签 `v0.9.115` 指向唯一版本源码并记录双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.115) 三附件 API 摘要与本地一致：VSIX `f2634576cfec4283f6d05f0f5909320c6e4c80878ddbf7c9c82b1b2026645eed`，源码包 `9997ff418ee3b7fe3c9c22f3ced7997106bb71ef7dc3c9772da2b41764986996`，SHA256SUMS `68470de10eca8118cbb292119c78b7781540a76652dfa661168a9971f5950bb1`。Stable CLI 无 force 安装同一 VSIX exit 0；CLI、manifest 和 extensions.json 核对 0.9.115、source=vsix、pinned；stderr 有 Node DEP0169 警告。未做包后冒烟或真实项目接收，未重载活动宿主及 MCP，加载状态未知。
+
+### BU 接收时相关文件误报
 
 经用户明确授权，只读检查 ol、om 的必要候选元数据及其引用范围；两项分别关联不同的已接收正文块，正文无待审项。未将真实内容写入仓库、日志或交付物。结构脱敏夹具 `BU-shape-red3` 使用 0.9.114 实际公开接收路径和真实隔离 Python，复现“相关文件已变化”且正文、状态未写入；这证明该结构可触发误报，不能证明用户现场同时不存在其他变化。
 

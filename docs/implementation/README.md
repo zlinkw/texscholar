@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BU 接收相关文件误报修复通过集中复审，[0.9.115](https://github.com/zlinkw/texscholar/releases/tag/v0.9.115) 已正式发行并安装同一 VSIX，三附件摘要与本地一致。用户授权的结构脱敏后已验证，真实项目未接收或修改；活动宿主和 MCP 未重载。[执行记录](question-mode-parity/execution.md)
+
 BT 与 BT-R1 的审核 PDF 相邻分组及导言误拦截修复通过集中复审，[0.9.114](https://github.com/zlinkw/texscholar/releases/tag/v0.9.114) 已正式发行并安装同一 VSIX，三附件摘要与本地一致。脱敏结构已验证，未编译真实项目；活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BS 审核 PDF 分组边界修复通过集中复审，[0.9.113](https://github.com/zlinkw/texscholar/releases/tag/v0.9.113) 已正式发行并安装同一 VSIX，三附件摘要与本地一致。用户现场 pk、pl 及其他分组形式未验证；活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
