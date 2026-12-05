@@ -1208,9 +1208,11 @@ function createInlineReview(vscode, context, execute = run) {
                 if (nextBytes.has(file)) continue;
                 cleanBuffers(c,file);
                 const raw=await fs.readFile(path.join(c.repo,file)),text=raw.toString('utf8').replace(/^\uFEFF/,'');
-                const expected=fresh.sources[file] ?? fresh.excerpt_sources?.[file];
-                const observed=fresh.sources[file]===undefined ? positions.view(text)?.body : text;
-                if (expected===undefined || observed!==expected) throw new Error('相关文件已变化：'+file+'；未接收任何项。');
+                const exact=fresh.acceptance_sources?.[file];
+                const expected=fresh.acceptance_sources ? exact : fresh.sources[file] ?? fresh.excerpt_sources?.[file];
+                const observed=exact!==undefined || fresh.sources[file]!==undefined ? text : positions.view(text)?.body;
+                if (expected===undefined) throw new Error('无法核实相关文件：'+file+'；未接收任何项。');
+                if (observed!==expected) throw new Error('相关文件已变化：'+file+'；未接收任何项。');
                 const shown=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,path.join(c.repo,file)));
                 if (shown && shown.getText()!==text) throw new Error('编辑区与磁盘不一致：'+file+'；未接收任何项。');
                 nextBytes.set(file,raw);
@@ -1251,11 +1253,12 @@ function createInlineReview(vscode, context, execute = run) {
         let result;
         const attempt = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
         const attemptKey=uncertaintyKey(attempt); uncertainBatches.set(attemptKey,attempt);
-        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256), revalidate);}
+        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c), expected_sources:Object.fromEntries([...sourceBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]))}, state.sha256), revalidate);}
         catch (error) {
             if (error.decisionNotStarted) {uncertainBatches.delete(attemptKey);throw error;}
             let detail;
             try {detail=JSON.parse(error.message);} catch {error.decisionUnknown=true;throw error;}
+            if (error.exitCode===2 && detail.code==='decision_source_changed_before_start') {uncertainBatches.delete(attemptKey);throw new Error(detail.error);}
             if (error.exitCode!==2 || typeof detail.error!=='string' || !detail.error.startsWith('Batch preflight failed; no decisions saved: ') ||
                 !Array.isArray(detail.conflicts) || !detail.conflicts.length || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) {error.decisionUnknown=true;throw error;}
             uncertainBatches.delete(attemptKey);error.batchConflicts=detail.conflicts;throw error;
@@ -1489,7 +1492,8 @@ function createInlineReview(vscode, context, execute = run) {
             if (seen.has(key)) return; seen.add(key);
             const edit=state.edits[key]; if (!edit) {related[key]=null;return;}
             const {source_match,response_readiness,...stored}=edit;
-            related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : state.sources?.[edit.file]};
+            related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : state.sources?.[edit.file],
+                valid:state.acceptance_dependencies?.[key]};
             for (const dep of edit.deps || []) visit(typeof dep==='string' ? dep : dep.id);
         }
         visit(id);
@@ -1512,6 +1516,13 @@ function createInlineReview(vscode, context, execute = run) {
         function visit(key) {if(seen.has(key))return;seen.add(key);const edit=state.edits[key];if(!edit)return;
             files.add(edit.file);for(const dep of edit.deps || [])visit(typeof dep==='string' ? dep : dep.id);}
         visit(id);return files;
+    }
+    function invalidAcceptanceDependency(state,id) {
+        const seen=new Set();
+        function visit(key) {if(seen.has(key))return false;seen.add(key);
+            if(state.acceptance_dependencies?.[key]===false)return true;
+            return (state.edits[key]?.deps || []).some(dep=>visit(typeof dep==='string' ? dep : dep.id));}
+        return visit(id);
     }
     const captureAcceptance=(item,session,record)=>({key:intentKey(item,session),item,session,sha256:record.data.sha256,
         file:record.data.edit.file,source:record.data.source.text,snapshot:acceptanceSnapshot({...latestReviewState,
@@ -1550,7 +1561,7 @@ function createInlineReview(vscode, context, execute = run) {
                     const current=fresh.edits[row.item.id], file=row.file;
                     const unchanged=(fresh.cards?.[row.item.id]?.block || fresh.sources[file]===row.source) && row.snapshot &&
                         row.snapshot===acceptanceSnapshot(fresh,row.item.id,fresh.cards?.[row.item.id]);
-                    if (!current || current.file!==file || !OPEN.has(current.status) || current.versions.at(-1)!==row.item.version || !unchanged) invalid.push(row);
+                    if (!current || current.file!==file || !OPEN.has(current.status) || current.versions.at(-1)!==row.item.version || !unchanged || invalidAcceptanceDependency(fresh,row.item.id)) invalid.push(row);
                 }
                 if(invalid.length) {
                     const ids=invalid.map(row=>row.item.id).join('、');
@@ -1563,7 +1574,7 @@ function createInlineReview(vscode, context, execute = run) {
                 }
                 const guardSources={};
                 for(const item of items) for(const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id]))
-                    guardSources[file]=fresh.sources[file] ?? fresh.excerpt_sources?.[file];
+                    guardSources[file]=fresh.acceptance_sources ? fresh.acceptance_sources[file] : fresh.sources[file] ?? fresh.excerpt_sources?.[file];
                 const guard={sha256:fresh.sha256,sources:guardSources,snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
                 return await exclusive(async release=>{

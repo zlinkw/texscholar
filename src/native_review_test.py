@@ -30,6 +30,42 @@ class WriterLockErrors(unittest.TestCase):
 
 
 class NativeReview(unittest.TestCase):
+    def test_cards_include_exact_saved_dependency_and_excerpt_sources(self):
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+        main=self.root/'main.tex';main.write_bytes(b'\xef\xbb\xbf'+main.read_bytes().replace(b'\n',b'\r\n'))
+        r=review();source=r.read('main.tex');start=source.index('The model is strong and fast.');end=source.index('\n',start)+1
+        depblock=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source)})
+        dep=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':depblock['block_id'],'before':'The model is strong and fast.','after':'The model is reliable.'})['id']
+        r=review();apply('decide',[dep],[],{dep:r.state['edits'][dep]['versions'][-1]})
+        ref='\\TSExcerpt{main.tex}{'+depblock['block_id']+'}\n'
+        reply=self.root/'reply.tex';reply.write_text('\\documentclass{article}\n\\begin{document}\nThank you.\n'+ref+'\\end{document}\n',encoding='utf8',newline='')
+        r=review();source=r.read('reply.tex');start=source.index('Thank you.');end=source.index(ref,start)+len(ref)
+        block=apply('prepare_block',{'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source)})
+        item=apply('propose',{'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Thank you.','after':'Thank you very much.','deps':[dep]})
+        packet=review().cards();self.assertEqual(packet['cards'][item['id']]['excerpt_files'],['main.tex'])
+        self.assertNotIn('main.tex',packet['sources']);self.assertIn('main.tex',packet['excerpt_sources'])
+        self.assertEqual(packet['acceptance_sources']['main.tex'],main.read_bytes().decode('utf-8-sig'))
+        self.assertEqual(packet['acceptance_sources']['reply.tex'],reply.read_bytes().decode('utf-8-sig'))
+        self.assertTrue(packet['acceptance_dependencies'][dep])
+        main.write_bytes(main.read_bytes()+b'Unrelated saved text.\r\n')
+        self.assertTrue(review().cards()['acceptance_dependencies'][dep])
+        main.write_bytes(main.read_bytes().replace(b'The model is reliable.',b'The model has changed.'))
+        self.assertFalse(review().cards()['acceptance_dependencies'][dep])
+
+    def test_legacy_cards_include_raw_owner_and_accepted_dependency(self):
+        def apply(method,*args):
+            r=self.review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+        dep=apply('propose',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','after':'The model is reliable.'})['id']
+        r=self.review();apply('decide',[dep],[],{dep:r.state['edits'][dep]['versions'][-1]})
+        item=apply('propose',{'file':'reply.tex','kind':'response','before':'Thank you.','after':'Thank you very much.','deps':[dep]})
+        packet=self.review().cards();self.assertIn(item['id'],packet['cards']);self.assertNotIn('main.tex',packet['sources'])
+        self.assertEqual(packet['acceptance_sources']['main.tex'],(self.root/'main.tex').read_bytes().decode('utf-8-sig'))
+        self.assertEqual(packet['acceptance_sources']['reply.tex'],(self.root/'reply.tex').read_bytes().decode('utf-8-sig'))
+        self.assertTrue(packet['acceptance_dependencies'][dep])
+
     def test_list_replacement_and_slot_are_atomic_and_plain_multiparagraph_is_explicit(self):
         self.install_sidecar(dict(self.review().state,schema=3))
         def review():return Review(self.root,'.codex-review/state.json','missing-git')

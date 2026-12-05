@@ -108,6 +108,10 @@ class DecisionEntryBusy(Conflict):
     pass
 
 
+class DecisionSourceChanged(Conflict):
+    pass
+
+
 @contextmanager
 def writer_lock_at(parent, name='writer.lock'):
     """Share the existing project writer lock with metadata-only configuration."""
@@ -2845,7 +2849,7 @@ class Review:
         self.assert_ready()
         self._read_cache = {}
         result = copy.deepcopy(self.state)
-        result.update(sha256=digest(self.raw), cards={}, sources={}, excerpt_sources={}, **self.backup_packet())
+        result.update(sha256=digest(self.raw), cards={}, sources={}, excerpt_sources={}, acceptance_sources={}, acceptance_dependencies={}, **self.backup_packet())
         result['question_stages'] = []
         questions = []
         for edit in self.state['edits'].values():
@@ -2918,6 +2922,33 @@ class Review:
             for view in data.get('excerpt_views', []):
                 result['excerpt_sources'][view['file']] = self.read(view['file'])
             result['cards'][id_] = data
+        # Decisions also guard files of referenced, already accepted items.
+        # Return the same raw-text projection for every such file, including
+        # excerpt sources, so the host can compare it to its disk snapshot.
+        related, pending = set(), [id_ for id_, edit in self.state['edits'].items() if edit['status'] in PENDING]
+        while pending:
+            id_ = pending.pop()
+            if id_ in related or id_ not in self.state['edits']:
+                continue
+            related.add(id_)
+            edit = self.state['edits'][id_]
+            pending.extend(dep if isinstance(dep, str) else dep['id'] for dep in edit.get('deps', []))
+            try:
+                self.read(edit['file'])
+            except FileNotFoundError:
+                if edit['status'] == 'accepted':
+                    result['acceptance_dependencies'][id_] = False
+                continue
+            result['acceptance_sources'][edit['file']] = self._raw_sources[edit['file']]
+            if edit['status'] == 'accepted':
+                try:
+                    self.locate_edit(self.read(edit['file']), edit)
+                except Conflict:
+                    result['acceptance_dependencies'][id_] = False
+                else:
+                    result['acceptance_dependencies'][id_] = True
+        for file in result['excerpt_sources']:
+            result['acceptance_sources'][file] = self._raw_sources[file]
         if any(self.path(rel).read_bytes() != raw for rel, raw in self.original.items()):
             raise Conflict('审核卡片读取期间原文发生变化，请重新打开；未修改正文或决定。')
         if any(self.question_source(rel) != raw for rel, raw in self.question_original.items()):
@@ -3262,6 +3293,18 @@ def dispatch(r, args):
             if not isinstance(items, list) or not items or any(not isinstance(i, dict) or
                     not all(isinstance(i.get(k), str) and i[k] for k in ('id', 'version', 'option')) for i in items):
                 raise Conflict('Provide nonempty items with exact id/version/option')
+            expected_sources = spec.get('expected_sources', {})
+            if not isinstance(expected_sources, dict) or any(not isinstance(rel, str) or not isinstance(value, str) or
+                    not re.fullmatch(r'[a-f0-9]{64}', value) for rel, value in expected_sources.items()):
+                raise Conflict('Invalid expected source digests')
+            for rel, expected in expected_sources.items():
+                try:
+                    raw = r.path(rel).read_bytes()
+                except FileNotFoundError as error:
+                    raise DecisionSourceChanged('无法核实相关文件：' + rel + '；未接收任何项。') from error
+                if digest(raw) != expected:
+                    raise DecisionSourceChanged('相关文件已变化：' + rel + '；未接收任何项。')
+                r.original[rel] = raw
             updated, result = r.decide([i['id'] for i in items], [],
                                       {i['id']: i['version'] for i in items}, {i['id']: i['option'] for i in items})
         else:
@@ -3296,6 +3339,8 @@ if __name__ == "__main__":
         result = {"error": str(exc)}
         if isinstance(exc, DecisionEntryBusy):
             result['code'] = 'decision_writer_busy_before_start'
+        if isinstance(exc, DecisionSourceChanged):
+            result['code'] = 'decision_source_changed_before_start'
         if isinstance(exc, BatchConflict):
             result['conflicts'] = exc.conflicts
         print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
