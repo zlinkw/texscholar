@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+BQ 连续接收功能批已完成执行验证，待总控复审；尚未发行安装。单项按首个明确意图开启固定一分钟窗口，显式批量保持独立原子请求，写入串行且登记后可继续审核；未提交请求可撤销，状态或上下文变化须重新核对。实际证据与局限见执行记录。
+
 BP 与 BPR1 通过集中复审，[0.9.110](https://github.com/zlinkw/texscholar/releases/tag/v0.9.110) 已正式发行并安装同一 VSIX。唯一构建源码 `268e5dd57458ace76a7f1a0e9a8f4f0a45b8126f`，附注标签指向该源码；安装登记为 0.9.110、source=vsix、pinned。用户现场持锁方及真实 Stable 全链未知，活动宿主和 MCP 未重载，加载状态未知。
 
 BO-R2 及锁归属返修通过集中复审，[0.9.109](https://github.com/zlinkw/texscholar/releases/tag/v0.9.109) 已正式发行并安装同一 VSIX。唯一构建源码 `65e84981fcb44c53bd33f84636de42553bee6fca`，附注标签指向该源码；安装登记为 0.9.109、source=vsix、pinned。用户现场先行操作及真实 Stable 全链未验证，活动宿主和 MCP 未重载，加载状态未知。

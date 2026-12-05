@@ -245,6 +245,13 @@ function createInlineReview(vscode, context, execute = run) {
     let deleted = vscode.window.createTextEditorDecorationType({color: style().removedColor, textDecoration: style().strikeDeleted ? 'line-through' : 'none'});
     const protectedBlock = vscode.window.createTextEditorDecorationType({isWholeLine: true, borderWidth: '0 0 0 2px', borderStyle: 'solid', borderColor: new vscode.ThemeColor('editorWarning.foreground')});
     let activeScope, busy = false, startup = Promise.resolve(), ownerAfterWrite, batch;
+    const idleWaiters=[];
+    function signalIdle() {if (!busy) for (const resolve of idleWaiters.splice(0)) resolve();}
+    async function waitForIdle() {while(busy) {
+        const syncing=syncWait;
+        if (syncing) {if (!await syncing) throw new Error('正文同步未完成；本次未接收。');}
+        else await new Promise(resolve=>idleWaiters.push(resolve));
+    }}
     let selectedSourceEditor = vscode.window.activeTextEditor;
     let selectedSourceColumn = selectedSourceEditor?.viewColumn;
     let sourceEditorGeneration = 0;
@@ -788,7 +795,7 @@ function createInlineReview(vscode, context, execute = run) {
                             if (watchedScope !== scope || batch !== session) continue;
                             for (const file of dueFiles) if (dueSync.get(file)===revisions.get(file) && !deferred.some(rel=>sameFile(file,path.join(scope.repo,rel)))) dueSync.delete(file);
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
-                            busy = false; syncWriteHeld = false; syncWait = undefined;
+                            busy = false; signalIdle(); syncWriteHeld = false; syncWait = undefined;
                             await refresh(scope, false, true);
                             if (stale || watchedScope !== scope || batch !== session) continue;
                             for (const rel of deferred) deferredFiles.add(path.join(watchedScope.repo, rel));
@@ -799,7 +806,7 @@ function createInlineReview(vscode, context, execute = run) {
                             }
                             syncCompleted = true;
                         }
-                        finally {if (syncWriteHeld) busy = false;syncInFlight=false;syncWait=undefined;finishSyncWait(syncCompleted);publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
+                        finally {if (syncWriteHeld) {busy = false;signalIdle();}syncInFlight=false;syncWait=undefined;finishSyncWait(syncCompleted);publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
                     if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
@@ -1097,7 +1104,7 @@ function createInlineReview(vscode, context, execute = run) {
         const option = c.option || (data.explicit_options && data.options.length === 1 ? data.options[0].label : undefined);
         const checkScope = () => {
             if (!session || batch !== session || !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner ||
-                c.workbench && (!workbench.active || ['repo','owner','id','version'].some(k => workbench.active[k] !== c[k])))
+                !records.get(c.id) || records.get(c.id).c.version !== c.version)
                 throw new Error('项目或审核批次已变化；未接收，请重新核对。');
         };
         const revalidate = async () => {
@@ -1149,7 +1156,7 @@ function createInlineReview(vscode, context, execute = run) {
             {git: cfg.get('gitPath', 'git'), gh: cfg.get('ghPath', 'gh'), python: cfg.get('pythonPath', 'python'), storage:context.globalStorageUri?.fsPath},
             value => diagnostics?.appendLine(JSON.stringify({stage:'git_backup',...value})), undefined, trigger);
     }
-    async function acceptBatch(items, session, verifyScope, ownWorkbench = false, releaseWrite) {
+    async function acceptBatch(items, session, verifyScope, ownWorkbench = false, releaseWrite, initialGuard) {
         if (!Array.isArray(items) || !items.length) throw new Error('请明确选择接收项及方案。');
         const c = decisionContext(items[0]);
         workbench.assertAcceptable(items);
@@ -1178,6 +1185,8 @@ function createInlineReview(vscode, context, execute = run) {
             const file=state.edits[item.id].file;
             if (!sourceBytes.has(file)) sourceBytes.set(file, await fs.readFile(path.join(c.repo,file)));
         }
+        if (initialGuard && (state.sha256!==initialGuard.sha256 || [...sourceBytes].some(([file,raw])=>raw.toString('utf8').replace(/^\uFEFF/,'')!==initialGuard.sources[file])))
+            throw new Error('待接收期间审核状态或正文已变化；未接收任何项。');
         if (verifyScope) verifyScope();
         workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
         for (const item of items) cleanBuffers(c,state.edits[item.id].file);
@@ -1215,7 +1224,7 @@ function createInlineReview(vscode, context, execute = run) {
         acceptedNotice(c,session,completed.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
         rememberAcceptedPDFs(c,session,jobs);
         scheduleBackup(c);
-        releaseWrite?.();
+        releaseWrite?.(result,state);
         try {
             await invalidateReviewPDF(completed, session, true);
             if (result.cards_error) throw new Error(result.cards_error);
@@ -1264,6 +1273,7 @@ function createInlineReview(vscode, context, execute = run) {
         const request=action==='prepare' ? ++openRequest : undefined;
         const epoch=writeEpoch;
         const items = captured || selectedReviewItems(clicked, supplied), c = decisionContext(items[0]), session = items[0].session;
+        if (action==='accept' && items.some(item=>acceptPending(item,item.id))) throw new Error('所选项已有待接收请求；请先撤销或等待完成，本次批量未执行。');
         const checkScope = () => {
             if (!session || batch !== session || !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner ||
                 items.some(item => !sameFile(item.repo,c.repo) || item.owner !== c.owner || item.session !== session))
@@ -1396,8 +1406,123 @@ function createInlineReview(vscode, context, execute = run) {
         if (busy) throw new Error('另一项审核或正文同步操作正在进行；本次操作未执行，请等待完成后核对状态。');
         busy = true;
         let held = true;
-        const release = () => {if (held) {held = false;busy = false;void flushRefresh();}};
-        try {return await action(release);} finally {if (held) {busy = false; await flushRefresh();}}
+        const release = () => {if (held) {held = false;busy = false;signalIdle();void flushRefresh();}};
+        try {return await action(release);} finally {if (held) {busy = false;signalIdle(); await flushRefresh();}}
+    }
+    let acceptanceWindow, acceptanceTail = Promise.resolve(), acceptanceJobs = 0;
+    const acceptanceIntents = new Map();
+    const waitingAcceptances = new Set();
+    const clearIntent = row => {if (acceptanceIntents.get(row.key) === row) acceptanceIntents.delete(row.key);};
+    const intentKey = (c,session) => JSON.stringify([c.repo,c.owner,session,c.id]);
+    function acceptPending(c, id) {
+        return acceptanceIntents.has(intentKey({...c,id},batch));
+    }
+    function cancelPendingAcceptances(reason = '审核页已关闭') {
+        for(const run of [...waitingAcceptances]) run.cancel(reason);
+    }
+    context.subscriptions.push({dispose:()=>cancelPendingAcceptances('审核宿主已关闭')});
+    function submitAcceptance(run) {
+        const priorWrite=acceptanceTail;let resolveWrite, finished=false;
+        acceptanceJobs++;
+        acceptanceTail=new Promise(resolve=>resolveWrite=resolve);
+        const finishWrite=value=>{if(!finished){finished=true;acceptanceJobs--;resolveWrite(value);}};
+        const verify=()=>{if (!activeScope || !sameFile(activeScope.repo,run.repo) || activeScope.owner!==run.owner || batch!==run.session)
+            throw new Error('项目或审核批次已变化；未接收任何项。');};
+        return (async()=>{
+            try {
+                const checkCancelled=()=>{if(run.cancelled) {const error=new Error(run.cancelled);error.cancelled=true;throw error;}};
+                const previous=await priorWrite;checkCancelled();await waitForIdle();checkCancelled();
+                verify();if (uncertainBatch) throw new Error('上一批结果尚未确认；请先核对，未接收本批。');
+                const items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
+                const fresh=await backend(items[0],['cards','--reuse-diffs'],reusableVersions(items[0]));checkCancelled();verify();
+                for (const row of run.entries) {
+                    const current=fresh.edits[row.item.id], file=row.file;
+                    const unchanged=fresh.sha256===row.sha256 && fresh.sources[file]===row.source;
+                    const ownPrevious=previous && previous.before===row.sha256 && previous.sources[file]===row.source &&
+                        previous.after?.sha256===fresh.sha256 && previous.after.sources?.[file]===fresh.sources[file];
+                    if (!current || current.file!==file || !OPEN.has(current.status) || current.versions.at(-1)!==row.item.version || !unchanged && !ownPrevious)
+                        throw new Error(`待接收的 ${row.item.id} 或正文已变化；未接收任何项。`);
+                }
+                const guard={sha256:fresh.sha256,sources:fresh.sources};await waitForIdle();checkCancelled();verify();
+                run.started=true;waitingAcceptances.delete(run);run.progressDone?.();
+                return await exclusive(release=>acceptBatch(items,run.session,verify,false,(saved,state)=>{
+                    const after=saved.cards_packet;
+                    if (after && after.sources && after.edits && state.sources && after.session===run.session) for(const pending of acceptanceIntents.values()) {
+                        const edit=after.edits[pending.item.id], file=pending.file;
+                        if (pending.session===run.session && sameFile(pending.item.repo,run.repo) && pending.item.owner===run.owner &&
+                            pending.sha256===state.sha256 && pending.source===state.sources[file] && typeof after.sources[file]==='string' &&
+                            edit && OPEN.has(edit.status) && edit.versions.at(-1)===pending.item.version) {
+                            pending.sha256=after.sha256;pending.source=after.sources[file];
+                        }
+                    }
+                    release();finishWrite({before:state.sha256,sources:state.sources,after:saved.cards_packet});
+                },guard));
+            } catch(error) {finishWrite();throw error;}
+            finally {for(const row of run.entries) clearIntent(row);}
+        })();
+    }
+    function enqueueAcceptance(arg) {
+        const c=decisionContext(arg), session=batch, record=records.get(c.id);
+        if (!session || !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner!==c.owner || !record ||
+            record.c.repo!==c.repo || record.c.owner!==c.owner || record.c.version!==c.version)
+            throw new Error('审核项或批次已变化；本次接收未执行。');
+        workbench.assertBatchSafe(!!c.workbench);workbench.assertAcceptable([c]);cleanBuffers(c,record.data.edit.file);
+        const options=record.data.options || [], option=c.option || (record.data.explicit_options && options.length===1 ? options[0].label : undefined);
+        if (options.length>1 && !option) return openWorkbench(c);
+        if (option && !options.some(o=>o.label===option)) throw new Error('接收方案已变化；本次接收未执行。');
+        const item={...c,option}, key=intentKey(c,session), prior=acceptanceIntents.get(key);
+        if (prior) throw new Error(prior.item.option===option ? '该项已待接收；本次操作未执行，未重复提交。' : '该项已有其他方案待接收；本次未执行，请核对。');
+        if (acceptanceWindow && (!sameFile(acceptanceWindow.repo,c.repo) || acceptanceWindow.owner!==c.owner || acceptanceWindow.session!==session))
+            cancelPendingAcceptances('项目或审核批次已切换');
+        let run=acceptanceWindow;
+        if (!run) {
+            run=acceptanceWindow={repo:c.repo,owner:c.owner,session,deadline:Date.now()+60000,entries:[]};
+            waitingAcceptances.add(run);
+            const settle=error=>{for(const row of run.entries) clearIntent(row);if(error) vscode.window.showWarningMessage(`${run.entries.map(row=>row.item.id).join('、')} 未接收：${error.message}`);};
+            run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;if(acceptanceWindow===run)acceptanceWindow=undefined;
+                waitingAcceptances.delete(run);clearTimeout(run.timer);settle(new Error(`${reason}；本批未接收。`));run.progressDone?.();};
+            const commit=()=>{
+                if (acceptanceWindow===run) acceptanceWindow=undefined;
+                void submitAcceptance(run).catch(error=>{if(!run.cancelled)settle(error);}).finally(()=>{waitingAcceptances.delete(run);run.progressDone?.();});
+            };
+            void vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'待接收：一分钟后合并提交',cancellable:true},async(progress,token)=>{
+                run.progress=progress;
+                await new Promise(resolve=>{
+                    let finished=false, subscription;
+                    run.progressDone=()=>{if(finished)return;finished=true;subscription?.dispose();resolve();};
+                    run.timer=setTimeout(()=>{progress.report?.({message:`${run.entries.length} 项等待写入；可撤销`});commit();},Math.max(0,run.deadline-Date.now()));
+                    subscription=token.onCancellationRequested(()=>run.cancel('已撤销待接收'));
+                    if(run.cancelled || token.isCancellationRequested) {if(!run.cancelled)run.cancel('已撤销待接收');else {clearTimeout(run.timer);run.progressDone();}}
+                });
+            });
+        }
+        const row={key,item,session,sha256:record.data.sha256,file:record.data.edit.file,source:record.data.source.text};run.entries.push(row);acceptanceIntents.set(key,row);
+        run.progress?.report?.({message:`${run.entries.length} 项，${new Date(run.deadline).toLocaleTimeString()} 提交；可撤销`});
+        return Promise.resolve({queued:true});
+    }
+    function enqueueExplicitAcceptance(items,session) {
+        if (!items.length || !session || session!==batch) throw new Error('审核批次已变化；本次批量未执行。');
+        const c=decisionContext(items[0]);
+        if (!activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner!==c.owner) throw new Error('项目已变化；本次批量未执行。');
+        workbench.assertBatchSafe(true);workbench.assertAcceptable(items);
+        const seen=new Set(), entries=items.map(input=>{
+            const item=decisionContext(input),record=records.get(item.id),key=intentKey(item,session);
+            if (!sameFile(item.repo,c.repo) || item.owner!==c.owner || seen.has(key) || !record || !sameFile(record.c.repo,c.repo) || record.c.owner!==c.owner || record.c.version!==item.version)
+                throw new Error('审核项已变化或重复；本次操作未执行。');
+            if (acceptanceIntents.has(key)) throw new Error('所选项已有待接收请求；请先撤销或等待完成，本次操作未执行。');
+            if (!input.option || !record.data.options.some(o=>o.label===input.option)) throw new Error('批量方案已变化；本次未执行。');
+            seen.add(key);cleanBuffers(item,record.data.edit.file);
+            return {key,item:{...item,option:input.option},session,sha256:record.data.sha256,file:record.data.edit.file,source:record.data.source.text};
+        });
+        const run={repo:c.repo,owner:c.owner,session,entries};for(const row of entries) acceptanceIntents.set(row.key,row);
+        waitingAcceptances.add(run);
+        run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;waitingAcceptances.delete(run);
+            for(const row of entries) clearIntent(row);vscode.window.showWarningMessage(`${entries.map(row=>row.item.id).join('、')} 未接收：${reason}。`);run.progressDone?.();};
+        if (busy || acceptanceJobs) void vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:`${entries.length} 项批量等待接收`,cancellable:true},async(_,token)=>{
+            await new Promise(resolve=>{let subscription;run.progressDone=()=>{subscription?.dispose();resolve();};
+                subscription=token.onCancellationRequested(()=>run.cancel('已撤销待接收'));if(run.cancelled || token.isCancellationRequested){if(!run.cancelled)run.cancel('已撤销待接收');else run.progressDone();}});
+        });
+        return submitAcceptance(run).finally(()=>{waitingAcceptances.delete(run);run.progressDone?.();});
     }
     async function batchExclusive(action) {
         if (pendingBatch) throw new Error('已有批量接收正在等待正文同步；本次操作未执行。');
@@ -1625,16 +1750,10 @@ function createInlineReview(vscode, context, execute = run) {
             try {await refresh(c);} catch (error) {vscode.window.showErrorMessage('共同批注已保存，但刷新失败；不要重复保存：' + error.message);}
         }),
         manageFeedback: (c, items, session, action) => exclusive(() => manageFeedback(c, items, session, action)),
-        accept: c => exclusive(release => accept(c, release)), reject: c => exclusive(() => reject(c)),
+        accept: enqueueAcceptance, acceptPending, cancelPendingAcceptances, reject: c => exclusive(() => reject(c)),
         queueChanged: updateList,
         acceptBatch: (items, session) => {
-            const origin = {...workbench.active};
-            return batchExclusive(release => acceptBatch(items, session, () => {
-                const c = items[0], shown = workbench.active;
-                if (!c || !shown || !sameFile(shown.repo,origin.repo) || shown.owner !== origin.owner || shown.id !== origin.id || shown.version !== origin.version ||
-                    !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner || batch !== session)
-                    throw new Error('项目或审核批次已变化，请重新选择；未接收任何项。');
-            }, true, release));
+            return enqueueExplicitAcceptance(items,session);
         },
         async checkLastBatch(c) {
             const attempt = uncertainBatch;
@@ -2117,7 +2236,7 @@ function createInlineReview(vscode, context, execute = run) {
                     void vscode.window.showWarningMessage(error.message, '定位').then(choice => {if (choice === '定位') error.locateDraft();});
                 } else vscode.window.showErrorMessage(error.message);
             }
-            finally { if (!displayOnly) {busy = false; await flushRefresh();} }
+            finally { if (!displayOnly) {busy = false;signalIdle(); await flushRefresh();} }
         }));
     }
     command('localLatex.inlineReview', () => select(), true);
@@ -2250,11 +2369,13 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.inlineReviewAt', c => open(c), true);
     command('localLatex.inlineNext', arg => select(true, arg), true);
     command('localLatex.inlineSelectCard', openWorkbench, true);
-    command('localLatex.inlineAccept', c => exclusive(release => accept(c, release)), true);
+    command('localLatex.inlineAccept', enqueueAcceptance, true);
     command('localLatex.inlineReject', reject);
     command('localLatex.reviewListAccept', (item, items) => {
         const captured=selectedReviewItems(item,items);
-        return batchExclusive(release => selectedBatch('accept', undefined, undefined, captured, release));
+        const task=enqueueExplicitAcceptance(captured.map(c=>({...c,option:'A'})),captured[0].session);
+        void task.catch(error=>{if(!error.cancelled)vscode.window.showErrorMessage('批量未接收：'+error.message);});
+        return {queued:true};
     }, true);
     command('localLatex.reviewListPrepare', (item, items) => selectedBatch('prepare', item, items), true);
     command('localLatex.reviewListReject', (item, items) => selectedBatch('reject', item, items));
@@ -2263,7 +2384,9 @@ function createInlineReview(vscode, context, execute = run) {
         command('localLatex.reviewChecked' + name, () => {
             if (action !== 'accept') return selectedBatch(action);
             const captured=selectedReviewItems();
-            return batchExclusive(release => selectedBatch(action, undefined, undefined, captured, release));
+            const task=enqueueExplicitAcceptance(captured.map(c=>({...c,option:'A'})),captured[0].session);
+            void task.catch(error=>{if(!error.cancelled)vscode.window.showErrorMessage('批量未接收：'+error.message);});
+            return {queued:true};
         }, action === 'prepare' || action === 'accept');
     command('localLatex.inlineAnnotate', annotate);
     command('localLatex.inlineEditCandidate', arg => openWorkbench(contextFor(arg)), true);

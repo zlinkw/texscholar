@@ -271,19 +271,19 @@ function draftWarning() {
 function cardButtonDisabled(button) {
     const targetCurrent = current && button.dataset.target === current.id && button.dataset.targetVersion === current.version;
     const mismatch = button.dataset.targetMismatch === 'true' || targetCurrent && data?.source_match === false;
-    return !!waiting || button.dataset.intent === 'accept' && (coordinating || transactionBlocked || mismatch || button.dataset.postponed==='true' || button.dataset.responseBlocked==='true' || targetCurrent && (unavailable || conflict)) ||
+    return !!waiting || button.dataset.intent === 'accept' && (transactionBlocked || mismatch || button.dataset.postponed==='true' || button.dataset.responseBlocked==='true' || targetCurrent && (unavailable || conflict)) ||
         button.dataset.intent === 'preview' && mismatch;
 }
 function buttons() {
     $('note').readOnly = !!waiting;
     $('blockSource').readOnly = !!waiting;
     for (const b of document.querySelectorAll('[data-action="newNote"],[data-action="cancelNote"],[data-action="editNoteOpen"]')) b.disabled = waiting;
-    for (const button of document.querySelectorAll('button[data-write]')) button.disabled = waiting || coordinating && button.dataset.action !== 'acceptBatch' || unavailable || conflict;
+    for (const button of document.querySelectorAll('button[data-write]')) button.disabled = waiting || coordinating && !['accept','acceptBatch'].includes(button.dataset.action) || unavailable || conflict;
     for (const button of document.querySelectorAll('button[data-action]')) {
         if (actionNames[button.dataset.action] || button.dataset.action === 'directory') button.disabled =
-            !!(waiting && !passiveActions.has(button.dataset.action) && button.dataset.action !== 'directory') || !!(button.hasAttribute('data-write') && (coordinating && button.dataset.action !== 'acceptBatch' || unavailable || conflict));
+            !!(waiting && !passiveActions.has(button.dataset.action) && button.dataset.action !== 'directory') || !!(button.hasAttribute('data-write') && (coordinating && !['accept','acceptBatch'].includes(button.dataset.action) || unavailable || conflict));
         if (passiveActions.has(button.dataset.action)) button.disabled = sideBusy.has(button.dataset.action);
-        if (coordinating && coordinatedWrites.has(button.dataset.action) && button.dataset.action !== 'acceptBatch') button.disabled = true;
+        if (coordinating && coordinatedWrites.has(button.dataset.action) && !['accept','acceptBatch'].includes(button.dataset.action)) button.disabled = true;
     }
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
     $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
@@ -292,7 +292,7 @@ function buttons() {
     $('acceptRecommended').title = options.some(o => o.label === 'A') ? noteWarning : '当前审核项没有方案 A';
     for (const button of document.querySelectorAll('[data-action="questionCard"]')) button.disabled = cardButtonDisabled(button);
     document.querySelector('[data-action="restoreStash"]').disabled ||= !stashes.find(item => item.id === $('stashChoice').value)?.exact;
-    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在协调已保存的正文，完成后可继续写入。' : !unavailable && data?.edit?.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : !unavailable && data?.response_readiness ? (data.response_readiness.reason || '回复可审核') : '';
+    $('operationStatus').textContent = waiting ? current.id + ' · ' + (actionNames[waiting] || '审核操作') + '…' : coordinating ? '正在同步正文；接收可加入待处理队列。' : !unavailable && data?.edit?.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (data.edit.deps?.length ? ' · 关联 ' + data.edit.deps.join('、') : '') : !unavailable && data?.response_readiness ? (data.response_readiness.reason || '回复可审核') : '';
     for (const node of document.querySelectorAll('textarea.edit')) node.readOnly = !!waiting;
     for (const button of document.querySelectorAll('[data-action="save"]')) {
         const o = options.find(o => o.label === button.dataset.option);

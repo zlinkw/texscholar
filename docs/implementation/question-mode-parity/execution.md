@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+### BQ 连续接收合并（待集中复审）
+
+单项明确选择按项目和批次登记，一分钟从首项起算且不随继续点击延长；到期调用既有批量事务。写入期间新意图进入下一窗口，明确的批量保持独立并可等待前一事务；待写可撤销，实际写入保持互斥及草稿、版本、正文、暂缓和未知结果保护。已确认的前一事务可更新后续队列的状态基准；项目或批次变化、外部变更及冲突不自动覆盖或重放。
+
+`BQ-red` 旧路径复现忙碌，exit 1。`BQ-regression7` 最终受影响 Node 测试 279 项 exit 0，含可控时钟、队列、撤销后重新登记、同步、冲突和既有入口；先前 `BQ-regression`、`BQ-regression2` 至 `BQ-regression5` 失败及实际输出保留。`BQ-python2` 隔离真实 CLI 单项后跨文件批量成功，`BQ-python3` 同文件 9 后批量 7、8 成功，均 exit 0；后者脚本末尾沿用了“不同文件”的错误文字，以实际卡片文件和状态为准。首次 `BQ-python3` 从命令字符串运行因无 `__file__` exit 1，改用脚本运行；`BQ-python` 的冲突首败 exit 1 保留。所有业务调用使用虚构项目和私有隔离。
+
+`BQ-headless8` 真实产品审核页及测试宿主消息桥，在第一批写入门闩未释放时继续点击，并核后续独立批量和下一窗口的真实宿主调用顺序，exit 0；截图已查看。测试浏览器拒绝夹具中的 KaTeX 资源 URI，不能验证公式或真实 Stable 宿主全链；`BQ-headless`、`BQ-headless3` 至 `BQ-headless5` 的失败及日志保留。未触用户论文、窗口或默认管道，未执行性能测试、删除、构建或发行。
+
 ### BP 备份快照与连续接收（集中复审通过，已发行安装）
 
 BP 与 BPR1 集中复审通过。0.9.110 唯一构建源码 `268e5dd57458ace76a7f1a0e9a8f4f0a45b8126f`；发行资格、隔离 MCP 初始化／工具列表／上下文及七项发行工具测试均 exit 0，`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.110` 对象 `f0ea5dcb062a17b8cef35bde84a125b21087eb3f` 指向该源码并记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.110) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `7e2e2407362587866596e9ca2e02b46155e9e2410c61ecb31ab7415c91784488`，源码包 `028e0050d0284cce468cb81a4ae3a6ec148f41aad3f5b2adb2884d59d05acdeb`，SHA256SUMS `a9b32440a83233da038ae1722719e82a21a8ff3e7a99ec860a76473169c329b7`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.110、source=vsix、pinned；安装出现 Node DEP0169 警告。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BP-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保留且未入包。

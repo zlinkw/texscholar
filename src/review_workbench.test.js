@@ -309,7 +309,7 @@ test('question card controls reflect coordination and their own target state', (
     context.data.source_match=true;assert(disabled(button('1','accept')));assert(!disabled(button('1','preview')));assert(!disabled(button('2','accept')));
     assert(disabled(button('2','accept',true)));assert(disabled(button('2','preview',true)));
     assert(!disabled(button('2','editToggle',true)));assert(!disabled(button('2','optionNote',true)));
-    context.coordinating=true;assert(disabled(button('2','accept')));assert(!disabled(button('2','preview')));assert(!disabled(button('2','editToggle')));assert(!disabled(button('2','optionNote')));
+    context.coordinating=true;assert(!disabled(button('2','accept')));assert(!disabled(button('2','preview')));assert(!disabled(button('2','editToggle')));assert(!disabled(button('2','optionNote')));
     context.waiting=true;for(const intent of ['accept','preview','editToggle','optionNote']) assert(disabled(button('2',intent)));
     context.waiting=false;context.coordinating=false;assert(!disabled(button('2','accept')));
     context.transactionBlocked=true;assert(disabled(button('2','accept')));assert(!disabled(button('2','preview')));

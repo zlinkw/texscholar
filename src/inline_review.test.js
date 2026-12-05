@@ -57,7 +57,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [], acceptedStatus = {show() {}, dispose() {}};
-    let receive, panelDispose, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
+    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -81,7 +81,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         TextEditorRevealType: {InCenterIfOutsideViewport: 1}, ProgressLocation: {Notification: 15},
         window: {activeTextEditor: editor, visibleTextEditors: [editor], tabGroups: {all: [pdfGroup], activeTabGroup: pdfGroup}, createStatusBarItem:()=>acceptedStatus,
             registerWebviewViewProvider(id, supplied) {trees.push(id);supplied.resolveWebviewView({webview:{options:{},postMessage:m=>listPackets.push(m),onDidReceiveMessage:f=>{viewReceive=f;}},onDidDispose:disposable});return disposable();},
-            createWebviewPanel() {panels++; return {visible: true, onDidChangeViewState: disposable, webview: {html: '', cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}), postMessage: m => packets.push(m), onDidReceiveMessage: f => {receive = f;}}, reveal() {}, onDidDispose(f) {panelDispose=f;}, dispose() {panelDispose?.();}};},
+            createWebviewPanel() {panels++; return panelObject={visible: true, onDidChangeViewState: disposable, webview: {html: '', cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}), postMessage: m => packets.push(m), onDidReceiveMessage: f => {receive = f;}}, reveal() {}, onDidDispose(f) {panelDispose=f;}, dispose() {panelDispose?.();}};},
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
             async showTextDocument(target, options) {calls.push(['showTextDocument', target, options]); return editor;},
@@ -130,7 +130,16 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
                 items: ids.length ? items.filter(item => ids.includes(item.id)) : items,
                 known_feedback: [{id: '1', version: 'v1', fingerprint: 'first-receipt'}, {id: 'other', version: 'v9', fingerprint: 'other-receipt'}]});
         }
-        if (args.includes('decide-batch')) return JSON.stringify(await batchHook(args,input));
+        if (args.includes('decide-batch')) {
+            if(batchHook) return JSON.stringify(await batchHook(args,input));
+            for(const item of input.items) {
+                if(decideHook) await decideHook();
+                const target=allCards[item.id] || data;target.edit.status='accepted';
+                value=value.replace(target.original,target.options.find(o=>o.label===item.option).after);
+            }
+            fs.writeFileSync(file,value,'utf8');for(const card of Object.values(allCards))card.source.text=value;
+            return JSON.stringify({accepted:input.items.map(i=>i.id)});
+        }
         if (args.includes('review-batch')) return JSON.stringify(await batchHook(args,input));
         if (args.includes('decide')) {if (decideHook) await decideHook(); const action=args.includes('--accept')?'--accept':'--reject', target=allCards[args[args.indexOf(action)+1]] || data;
             target.edit.status = action === '--accept' ? 'accepted' : 'rejected';
@@ -157,7 +166,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
-        changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panels() {return panels;}};
+        changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
 }
 
 test('review opens its empty page before any review state exists', async () => {
@@ -211,9 +220,10 @@ test('single acceptance reports a saved decision when the subsequent refresh fai
     const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     f.cardsHook=async()=>{if(f.edit.status==='accepted')throw Error('fixture refresh failed');};
     await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});
+    t.mock.timers.tick(60000);await waitUntil(()=>f.notices.some(p=>p.includes('fixture refresh failed')));
     assert.equal(f.edit.status,'accepted');assert.match(f.value,/Better sentence/);
-    assert.match(f.packets.findLast(p=>p.type==='unavailable').message,/接收已保存.*勿重复接收.*fixture refresh failed/);
-    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    assert.match(f.notices.findLast(p=>p.includes('fixture refresh failed')),/接收已保存.*勿重复接收.*fixture refresh failed/);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -228,12 +238,14 @@ test('PDF update and recovery remain available after a committed single decision
     await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     f.cardsHook=async()=>{if(f.edit.status==='accepted')throw Error('fixture refresh failed');};
     await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});
+    t.mock.timers.tick(60000);
+    await waitUntil(()=>f.notices.some(message=>message.includes('fixture refresh failed')));
     await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     assert.equal(f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).length,1);
-    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     f.cardsHook=undefined;await f.receive({type:'recoverReview',id:'1',version:'v1',instance:'page'});
     assert.equal(f.ui.records.get('2').c.version,'v2');
-    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -244,9 +256,10 @@ test('single acceptance preserves the real precommit error without reporting a s
     const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     f.decideHook=async()=>{throw Error('fixture write failed');};
     await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});
+    t.mock.timers.tick(60000);await waitUntil(()=>f.notices.some(p=>p.includes('fixture write failed')));
     assert.equal(f.edit.status,'pending');assert.equal(f.value,f.original);
-    assert.match(JSON.stringify(f.packets),/fixture write failed/);assert.doesNotMatch(JSON.stringify(f.packets),/接收已保存/);
-    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide')).length,1);
+    assert.match(JSON.stringify(f.notices),/fixture write failed/);assert.doesNotMatch(JSON.stringify(f.notices),/接收已保存/);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -258,9 +271,11 @@ test('successful decisions accumulate one expandable saved summary with exact ch
     const c=f.rows()[0].children.find(row=>row.reviewTarget?.id==='1').command.arguments[0];
     await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     await f.receive({type:'accept',id:'1',version:'v1',option:'B',instance:'page'});
+    t.mock.timers.tick(60000);await waitUntil(()=>f.edit.status==='accepted');
     f.batchHook=async()=>{f.allCards['2'].edit.status='accepted';return {accepted:['2']};};
     f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     await f.handlers.get('localLatex.reviewListAccept')();
+    await waitUntil(()=>f.acceptedStatus.text?.includes('2 项'));
     assert.match(f.acceptedStatus.text,/已接收 2 项/);assert(!f.notices.some(message=>/已接收并保存/.test(message)));
     let details;f.vscode.window.showQuickPick=async choices=>{details=choices;};
     await f.handlers.get('localLatex.reviewAcceptedDetails')();
@@ -281,6 +296,7 @@ for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated
     await f.context.workspaceState.update('reviewPDFMeta',meta);
     f.batchHook=async()=>{for(const item of items)f.allCards[item.id].edit.status='accepted';return {accepted:['1','2']};};
     f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1]));await f.handlers.get('localLatex.reviewListAccept')();
+    await waitUntil(()=>f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).length===(onlySecond?1:2));
     await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     const calls=f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py')));
     assert.deepEqual(calls.map(call=>[call.args[call.args.indexOf('--document')+1],call.args[call.args.indexOf('--id')+1],call.args[call.args.indexOf('--version')+1]]).sort(),onlySecond?[['two.tex','2','v2']]:[['one.tex','1','v1'],['two.tex','2','v2']]);
@@ -299,7 +315,7 @@ test('batch schedules both associated PDFs even when returned cards fail', async
     }
     await f.context.workspaceState.update('reviewPDFMeta',meta);
     f.batchHook=async()=>{f.edit.status='accepted';f.allCards['2'].edit.status='accepted';return {accepted:['1','2'],cards_error:'fixture cards failed'};};
-    f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1]));await f.handlers.get('localLatex.reviewListAccept')();await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
+    f.ui.reviewList.selection=rows;f.check(f.ui.reviewList.selection.map(row=>[row,1]));await f.handlers.get('localLatex.reviewListAccept')();await waitUntil(()=>f.notices.some(message=>message.includes('fixture cards failed')));await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     assert.match(f.notices.findLast(message=>message.includes('fixture cards failed')),/接收已保存/);
     assert.deepEqual(f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).map(call=>call.args[call.args.indexOf('--id')+1]).sort(),['1','2']);
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
@@ -315,6 +331,7 @@ test('multi-selection survives page reveal and passes all exact targets in one b
     await f.ui.open(one.command.arguments[0]);
     assert.deepEqual(tree.selection,[one,two]);
     await f.handlers.get('localLatex.reviewListAccept')();
+    await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('decide-batch')));
     const call=f.backendCalls.findLast(c=>c.args.includes('decide-batch'));
     assert.deepEqual(call.input.items,[{id:'1',version:'v1',option:'A'},{id:'2',version:'v2',option:'A'}]);
     await f.handlers.get('localLatex.reviewListReject')(two,[one,two]);
@@ -336,6 +353,7 @@ test('checkboxes and explicit multi-selection retain exact targets while browsin
     assert.match(f.ui.reviewList.message,/已勾选 2 项/);
     f.batchHook=async()=>{throw Error('decision boundary');};
     await f.handlers.get('localLatex.reviewCheckedAccept')(rows[3]);
+    await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('decide-batch')));
     assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('decide-batch')).input.items.map(item=>item.id).sort(),['1','2']);
     rows=f.rows()[0].children.filter(row=>row.reviewTarget);
     f.check([[rows[0],0],[rows[1],0]]);
@@ -358,6 +376,7 @@ test('list batch cannot accept postponed items until the author restores them', 
     await f.ui.open(c); await f.receive({type:'restorePostponed',instance:'page',id:c.id,version:c.version});
     f.ui.reviewList.selection=[f.rows()[0].children.find(value=>value.reviewTarget?.id==='1')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
     await f.handlers.get('localLatex.reviewListAccept')();
+    await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide-batch')));
     assert(f.backendCalls.some(call=>call.args.includes('decide-batch')));
 });
 
@@ -1038,6 +1057,7 @@ test('batch preflight reuses only immutable display data and still sends exact d
     f.batchHook = async () => {throw new Error('fixture stopped at decision boundary');};
     const start = f.backendCalls.length;
     await f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'B'}]});
+    await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide-batch')));
     const calls = f.backendCalls.slice(start), preflight = calls.find(call => call.args.includes('cards'));
     assert(preflight.args.includes('--reuse-diffs')); assert.deepEqual(preflight.input, {'1':'v1'});
     const decide = calls.find(call => call.args.includes('decide-batch'));
@@ -1057,8 +1077,8 @@ test('batch uses owner-verified current records while retaining buffer and sessi
     await f.ui.refresh({repo:f.root,owner:'reply.tex'});const c=f.rows()[0].children[0].command.arguments[0];
     await f.ui.open(c);await f.receive({type:'ready',instance:'page'});f.batchHook=async()=>{throw Error('stop at decision');};
     const msg={type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'B'}]};
-    let start=f.backendCalls.length;await f.receive(msg);let calls=f.backendCalls.slice(start);
-    assert(!calls.some(x=>x.args.includes('cards')));assert.deepEqual(calls.find(x=>x.args.includes('decide-batch')).input.items,msg.items);
+    let start=f.backendCalls.length;await f.receive(msg);await waitUntil(()=>f.backendCalls.slice(start).some(x=>x.args.includes('decide-batch')));let calls=f.backendCalls.slice(start);
+    assert(calls.some(x=>x.args.includes('cards')));assert.deepEqual(calls.find(x=>x.args.includes('decide-batch')).input.items,msg.items);
     f.document.isDirty=true;start=f.backendCalls.length;await f.receive(msg);calls=f.backendCalls.slice(start);
     assert(!calls.some(x=>x.args.includes('decide-batch')));assert(f.packets.some(x=>x.error&&x.message.includes('未保存编辑')));
     f.document.isDirty=false;start=f.backendCalls.length;await f.receive({...msg,session:'old'});
@@ -1244,7 +1264,7 @@ for (const entry of ['list', 'directory']) test(`first ${entry} batch acceptance
     try {
         const decision=entry==='list' ? f.handlers.get('localLatex.reviewCheckedAccept')() :
             f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'},{id:'2',version:'v1',option:'A'}]});
-        await decision;
+        await decision;await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide-batch')));
         assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
         assert(!f.notices.some(n=>n.includes('本次操作未执行')));
         assert(!f.packets.some(p=>p.error && p.message?.includes('本次操作未执行')));
@@ -1276,7 +1296,7 @@ for (const entry of ['list', 'directory']) test(`first ${entry} batch acceptance
     let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
     f.syncHook=async()=>{started();await gate;return {changed:false,items:[],conflicts:[]};};
     f.batchHook=async()=>{f.edit.status='accepted';f.allCards['2'].edit.status='accepted';return {accepted:['1','2']};};
-    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();t.mock.timers.tick(300000);await running;
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');for(const card of Object.values(f.allCards))card.source.text=f.value;await f.saved();t.mock.timers.tick(300000);await running;
     const decide=()=>entry==='list' ? f.handlers.get('localLatex.reviewCheckedAccept')() :
         f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'},{id:'2',version:'v1',option:'A'}]});
     const first=decide();await new Promise(r=>setImmediate(r));
@@ -1284,7 +1304,8 @@ for (const entry of ['list', 'directory']) test(`first ${entry} batch acceptance
         assert(!f.notices.some(n=>n.includes('本次操作未执行')));
         assert(!f.packets.some(p=>p.error && p.message?.includes('本次操作未执行')));
         assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,0);
-    } finally {release();await first;for(const item of f.context.subscriptions)item.dispose();}
+    } finally {release();await first;}
+    await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide-batch')));for(const item of f.context.subscriptions)item.dispose();
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1,JSON.stringify(f.packets.filter(p=>p.error)));
 });
 
@@ -1296,17 +1317,17 @@ for (const change of ['duplicate','selection','version','buffer','session','fail
     let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
     f.syncHook=async()=>{started();await gate;if(change==='failed sync')throw Error('fixture sync failed');return {changed:false,items:[],conflicts:[]};};
     f.batchHook=async()=>({accepted:['1','2']});
-    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();t.mock.timers.tick(300000);await running;
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');for(const card of Object.values(f.allCards))card.source.text=f.value;await f.saved();t.mock.timers.tick(300000);await running;
     const first=f.handlers.get('localLatex.reviewCheckedAccept')();await new Promise(r=>setImmediate(r));
     if(change==='duplicate') await f.handlers.get('localLatex.reviewCheckedAccept')();
     if(change==='selection') {const rows=f.rows()[0].children.filter(row=>row.reviewTarget);f.check([[rows[0],0]]);}
     if(change==='version') {f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];}
     if(change==='buffer') f.document.isDirty=true;
     if(change==='session') {f.cardsTransform=packet=>({...packet,session:'new-batch'});await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});}
-    release();await first;
+    release();await first;await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide-batch')) || f.notices.some(n=>/变化|未同步|未保存|未完成/.test(n)));
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,['duplicate','selection'].includes(change)?1:0);
     if(change==='selection') assert.deepEqual(f.backendCalls.findLast(call=>call.args.includes('decide-batch')).input.items.map(i=>i.id),['1','2']);
-    if(change==='duplicate') assert(f.notices.some(n=>n.includes('已有批量接收')));
+    if(change==='duplicate') assert(f.notices.some(n=>n.includes('已有待接收')));
     else if(change!=='selection') assert(f.notices.some(n=>/变化|未同步|未保存|未完成/.test(n)));
     for(const item of f.context.subscriptions)item.dispose();
 });
@@ -1332,20 +1353,160 @@ test('a saved batch refreshing its display does not block an independent selecte
     } finally {release();releaseSecond();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
 });
 
-for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance cancels a persistent writer wait and releases the operation`, async () => {
+test('one fixed window merges explicitly chosen single items at 60 seconds', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    for(const id of ['2','3']) f.allCards[id]=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget),target=id=>rows.find(row=>row.reviewTarget.id===id).reviewTarget;
+    let started;const entered=new Promise(r=>started=r);f.batchHook=async(_,input)=>{started();for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    const click=(id,option)=>f.handlers.get('localLatex.inlineAccept')({...target(id),option});
+    const first=click('1','A');await new Promise(r=>setImmediate(r));t.mock.timers.tick(30000);
+    const second=click('2','B'),third=click('3','C');await new Promise(r=>setImmediate(r));
+    t.mock.timers.tick(29999);assert.equal(f.backendCalls.filter(c=>c.args.includes('decide-batch')).length,0);
+    t.mock.timers.tick(1);await entered;await Promise.all([first,second,third]);await waitUntil(()=>f.allCards['3'].edit.status==='accepted');
+    const calls=f.backendCalls.filter(c=>c.args.includes('decide-batch'));assert.equal(calls.length,1);
+    assert.deepEqual(calls[0].input.items.map(({id,option})=>[id,option]),[['1','A'],['2','B'],['3','C']]);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a second fixed window waits for the previous write and keeps its own exact items', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    for(const id of ['2','3']) f.allCards[id]=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget),target=id=>rows.find(row=>row.reviewTarget.id===id).reviewTarget;
+    let release,started,calls=0;const entered=new Promise(r=>started=r);
+    f.batchHook=async(_,input)=>{if(++calls===1)await new Promise(r=>{release=r;started();});for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    const click=id=>f.handlers.get('localLatex.inlineAccept')({...target(id),option:'A'});
+    const first=click('1');await new Promise(r=>setImmediate(r));t.mock.timers.tick(60000);await entered;
+    const second=click('2'),third=click('3');await new Promise(r=>setImmediate(r));t.mock.timers.tick(60000);await new Promise(r=>setImmediate(r));assert.equal(calls,1);
+    release();await Promise.all([first,second,third]);await waitUntil(()=>calls===2);assert.equal(calls,2);
+    assert.deepEqual(f.backendCalls.filter(c=>c.args.includes('decide-batch')).map(c=>c.input.items.map(i=>i.id)),[['1'],['2','3']]);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('cancelling the pending window prevents all writes and permits a new request', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);let cancel;
+    f.vscode.window.withProgress=async(options,action)=>{assert(options.cancellable);let listener;const token={isCancellationRequested:false,onCancellationRequested:fn=>{listener=fn;return disposable();}};cancel=()=>{token.isCancellationRequested=true;listener();};return action({report(){}},token);};
+    const click=()=>f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});
+    const pending=click();await waitUntil(()=>!!cancel);cancel();await pending;t.mock.timers.tick(60000);
+    assert.equal(f.backendCalls.filter(c=>c.args.includes('decide-batch')).length,0);assert(f.notices.some(n=>n.includes('已撤销')&&n.includes('未接收')));
+    let started;const entered=new Promise(r=>started=r);f.batchHook=async(_,input)=>{started();f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const next=click();await new Promise(r=>setImmediate(r));t.mock.timers.tick(60000);await entered;await next;await waitUntil(()=>f.edit.status==='accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const change of ['source','state','version','session','buffer','draft','duplicate','different option']) test(`pending one-minute acceptance protects ${change}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);if(change==='draft'){await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
+    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const click=option=>f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option});const pending=click('A');await new Promise(r=>setImmediate(r));
+    if(change==='source'){f.value+=' changed';fs.writeFileSync(f.file,f.value,'utf8');}
+    if(change==='state')f.cardsTransform=packet=>({...packet,sha256:'different'});
+    if(change==='version')f.edit.versions.push('v2');
+    if(change==='session')f.cardsTransform=packet=>({...packet,session:'different'});
+    if(change==='buffer')f.document.isDirty=true;
+    if(change==='draft')await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:false});
+    if(change==='duplicate'||change==='different option')await click(change==='duplicate'?'A':'B');
+    t.mock.timers.tick(60000);await pending;await waitUntil(()=>calls>0 || f.notices.some(n=>/未接收|未保存/.test(n)));
+    if(change==='duplicate'||change==='different option'){assert.equal(calls,1);assert(f.notices.some(n=>n.includes(change==='duplicate'?'未重复提交':'其他方案')));}
+    else {assert.equal(calls,0);assert.equal(f.edit.status,'pending');assert(f.notices.some(n=>/未接收|未保存/.test(n)));}
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('explicit batch is immediate and rejects any item already waiting', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const rows=f.rows()[0].children.filter(row=>row.reviewTarget),one=rows.find(r=>r.reviewTarget.id==='1'),two=rows.find(r=>r.reviewTarget.id==='2');
+    const pending=f.handlers.get('localLatex.inlineAccept')({...one.reviewTarget,option:'A'});await new Promise(r=>setImmediate(r));
+    f.select([one]);await f.handlers.get('localLatex.reviewCheckedAccept')();assert.equal(f.backendCalls.filter(c=>c.args.includes('decide-batch')).length,0);assert(f.notices.some(n=>n.includes('已有待接收')));
+    f.check([[one,false],[two,true]]);let calls=0;f.batchHook=async(_,input)=>{calls++;f.allCards[input.items[0].id].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.reviewCheckedAccept')();await waitUntil(()=>calls===1);assert.equal(f.allCards['2'].edit.status,'accepted');
+    f.context.subscriptions.forEach(item=>item.dispose());await pending;assert.equal(f.allCards['1'].edit.status,'pending');
+});
+
+test('visible workbench and explicit batch register during a held write in transaction order', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;for(const id of ['2','3'])f.allCards[id]=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const rows=f.rows()[0].children.filter(r=>r.reviewTarget);
+    await f.ui.open(rows[0].reviewTarget);await f.receive({type:'ready',instance:'page'});
+    let release,started,calls=0;const entered=new Promise(r=>started=r);
+    f.batchHook=async(_,input)=>{if(++calls===1)await new Promise(r=>{release=r;started();});for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.receive({type:'accept',instance:'page',id:'1',version:'v1',option:'A'});assert.equal(f.ui.workbench.active.id,'2');
+    t.mock.timers.tick(60000);await entered;
+    await f.receive({type:'accept',instance:'page',id:'2',version:'v1',option:'B'});assert.equal(f.ui.workbench.active.id,'3');
+    f.select([rows.find(r=>r.reviewTarget.id==='3')]);await f.handlers.get('localLatex.reviewCheckedAccept')();
+    t.mock.timers.tick(60000);await new Promise(r=>setImmediate(r));assert.equal(calls,1);
+    release();await waitUntil(()=>calls===3);
+    const callsMade=f.backendCalls.filter(c=>c.args.includes('decide-batch')).map(c=>c.input.items.map(i=>[i.id,i.option]));
+    assert.deepEqual(callsMade,[[['1','A']],[['3','A']],[['2','B']]]);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('an expired second window remains cancellable while an earlier write is held', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const rows=f.rows()[0].children.filter(r=>r.reviewTarget),cancels=[];
+    f.vscode.window.withProgress=async(_,action)=>{let listener;const token={isCancellationRequested:false,onCancellationRequested:fn=>{listener=fn;return disposable();}};cancels.push(()=>{token.isCancellationRequested=true;listener?.();});return action({report(){}},token);};
+    let release,started,calls=0;const entered=new Promise(r=>started=r);
+    f.batchHook=async(_,input)=>{calls++;if(calls===1)await new Promise(r=>{release=r;started();});for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...rows[0].reviewTarget,option:'A'});t.mock.timers.tick(60000);await entered;
+    await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'B'});t.mock.timers.tick(60000);assert.equal(calls,1);cancels[1]();
+    await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'B'});
+    release();await waitUntil(()=>f.notices.some(n=>n.includes('已撤销')));for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r));
+    assert.equal(calls,1);assert.equal(f.allCards['2'].edit.status,'pending');
+    await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'B'});
+    assert(f.notices.some(n=>n.includes('已待接收')));
+    t.mock.timers.tick(60000);await waitUntil(()=>calls===2);assert.equal(f.allCards['2'].edit.status,'accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('later queued intent follows a verified earlier own commit without accepting external source changes', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const rows=f.rows()[0].children.filter(r=>r.reviewTarget);
+    let release,started,calls=0;const entered=new Promise(r=>started=r);
+    f.batchHook=async(_,input)=>{if(++calls===1){await new Promise(r=>{release=r;started();});f.edit.status='accepted';f.value+=' first accepted';fs.writeFileSync(f.file,f.value,'utf8');
+        f.cardsTransform=packet=>({...packet,sha256:'post-first',sources:{'paper.tex':f.value}});
+        return {accepted:['1'],cards_packet:{session:'batch',sha256:'post-first',sources:{'paper.tex':f.value},edits:{'1':f.edit,'2':f.allCards['2'].edit},cards:{}}};}
+        f.allCards['2'].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...rows[0].reviewTarget,option:'A'});t.mock.timers.tick(60000);await entered;
+    await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'B'});t.mock.timers.tick(60000);release();await waitUntil(()=>calls===2);
+    assert.equal(f.allCards['2'].edit.status,'accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('acceptance queues during saved source synchronization and writes after it releases', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');f.data.source.text=f.value;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(r=>r.reviewTarget);let started,release,calls=0;const entered=new Promise(r=>started=r);
+    f.syncHook=async()=>{await new Promise(r=>{release=r;started();});return {changed:false,items:[],conflicts:[]};};
+    f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.saved();t.mock.timers.tick(300000);await entered;
+    await f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});t.mock.timers.tick(60000);await new Promise(r=>setImmediate(r));assert.equal(calls,0);
+    release();await waitUntil(()=>calls===1);assert.equal(f.edit.status,'accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance cancels a persistent writer wait and releases the operation`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);let attempts=0, cancel, listener;
-    f.vscode.window.withProgress=async(options,action)=>{assert.equal(options.cancellable,true);const token={isCancellationRequested:false,onCancellationRequested:fn=>{listener=fn;return disposable();}};cancel=()=>{token.isCancellationRequested=true;listener?.();};return action({},token);};
+    f.vscode.window.withProgress=async(options,action)=>{assert.equal(options.cancellable,true);const token={isCancellationRequested:false,onCancellationRequested:fn=>{if(options.title.includes('写锁'))listener=fn;return disposable();}};if(options.title.includes('写锁'))cancel=()=>{token.isCancellationRequested=true;listener?.();};return action({report(){}},token);};
     if(mode==='directory') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
     const conflict=()=>{const e=new Error(JSON.stringify({error:'fixture writer busy',code:'decision_writer_busy_before_start'}));e.exitCode=2;return e;};
-    if(mode==='single') f.decideHook=async()=>{if(++attempts===1)throw conflict();};
-    else f.batchHook=async()=>{if(++attempts===1)throw conflict();f.edit.status='accepted';return {accepted:['1']};};
+    f.batchHook=async()=>{if(++attempts===1)throw conflict();f.edit.status='accepted';return {accepted:['1']};};
     const decide=()=>mode==='single'?f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'}):mode==='batch'?f.handlers.get('localLatex.reviewCheckedAccept')():
         f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
-    const pending=decide();await waitUntil(()=>!!listener);cancel();await pending;
+    const pending=decide();await pending;if(mode==='single')t.mock.timers.tick(60000);await waitUntil(()=>!!listener);cancel();
     assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
-    assert(f.notices.some(message=>message.includes('已取消等待') && message.includes('未执行')) || f.packets.some(packet=>JSON.stringify(packet).includes('已取消等待')));
-    await decide();assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');
+    await waitUntil(()=>f.notices.some(message=>message.includes('已取消等待')) || f.packets.some(packet=>JSON.stringify(packet).includes('已取消等待')));
+    await decide();if(mode==='single')t.mock.timers.tick(60000);await waitUntil(()=>attempts===2);assert.equal(f.edit.status,'accepted');
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -1355,14 +1516,13 @@ for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance re
     const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);let attempts=0;
     if(mode==='directory') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
     const conflict=()=>{const e=new Error(JSON.stringify({error:'fixture writer busy',code:'decision_writer_busy_before_start'}));e.exitCode=2;return e;};
-    if(mode==='single') f.decideHook=async()=>{if(++attempts===1)throw conflict();};
-    else f.batchHook=async()=>{if(++attempts===1)throw conflict();f.edit.status='accepted';return {accepted:['1']};};
+    f.batchHook=async()=>{if(++attempts===1)throw conflict();f.edit.status='accepted';return {accepted:['1']};};
     const decide=()=>mode==='single'?f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'}):mode==='batch'?f.handlers.get('localLatex.reviewCheckedAccept')():
         f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
-    const pending=decide();
+    const pending=decide();await pending;if(mode==='single')t.mock.timers.tick(60000);
     await waitUntil(()=>attempts===1);for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
     await decide();assert.equal(attempts,1);
-    t.mock.timers.tick(250);await pending;
+    t.mock.timers.tick(250);await waitUntil(()=>attempts===2);
     assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');
     for(const item of f.context.subscriptions)item.dispose();
 });
@@ -1370,11 +1530,11 @@ for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance re
 test('cancellation after a retried write starts preserves its actual result', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
-    const row=f.rows()[0].children.find(row=>row.reviewTarget);let attempts=0,cancel,listener,release;
-    f.vscode.window.withProgress=async(_,action)=>{const token={isCancellationRequested:false,onCancellationRequested:fn=>{listener=fn;return disposable();}};cancel=()=>{token.isCancellationRequested=true;listener?.();};return action({},token);};
-    f.decideHook=async()=>{if(++attempts===1){const e=new Error(JSON.stringify({code:'decision_writer_busy_before_start'}));e.exitCode=2;throw e;}await new Promise(r=>release=r);};
-    const pending=f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});await waitUntil(()=>!!listener);t.mock.timers.tick(250);await waitUntil(()=>!!release);
-    cancel();release();await pending;assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');assert(!f.notices.some(message=>message.includes('已取消等待')));
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);let attempts=0,cancel,listener,release,writeStarted;const writing=new Promise(r=>writeStarted=r);
+    f.vscode.window.withProgress=async(options,action)=>{const token={isCancellationRequested:false,onCancellationRequested:fn=>{if(options.title.includes('写锁'))listener=fn;return disposable();}};if(options.title.includes('写锁'))cancel=()=>{token.isCancellationRequested=true;listener?.();};return action({report(){}},token);};
+    f.batchHook=async()=>{if(++attempts===1){const e=new Error(JSON.stringify({code:'decision_writer_busy_before_start'}));e.exitCode=2;throw e;}await new Promise(r=>{release=r;writeStarted();});f.edit.status='accepted';return {accepted:['1']};};
+    const pending=f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});await pending;t.mock.timers.tick(60000);await waitUntil(()=>!!listener);t.mock.timers.tick(250);await writing;
+    cancel();release();await waitUntil(()=>f.edit.status==='accepted');assert.equal(attempts,2);assert(!f.notices.some(message=>message.includes('已取消等待')));
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -1383,8 +1543,8 @@ for (const change of ['unknown error','wrong exit','wrong code','source','buffer
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const row=f.rows()[0].children.find(row=>row.reviewTarget);let attempts=0;
     if(change==='draft') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
-    f.decideHook=async()=>{attempts++;const error=new Error(change==='unknown error'?'disconnected':JSON.stringify({error:'fixture',code:change==='wrong code'?'other':'decision_writer_busy_before_start'}));error.exitCode=change==='wrong exit'?1:2;throw error;};
-    const pending=f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});await waitUntil(()=>attempts===1);
+    f.batchHook=async()=>{attempts++;const error=new Error(change==='unknown error'?'disconnected':JSON.stringify({error:'fixture',code:change==='wrong code'?'other':'decision_writer_busy_before_start'}));error.exitCode=change==='wrong exit'?1:2;throw error;};
+    const pending=f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});await pending;t.mock.timers.tick(60000);await waitUntil(()=>attempts===1);
     for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
     if(change==='source') {f.value+=' changed';fs.writeFileSync(f.file,f.value,'utf8');}
     if(change==='buffer') f.document.isDirty=true;
@@ -1392,7 +1552,7 @@ for (const change of ['unknown error','wrong exit','wrong code','source','buffer
     if(change==='session') {f.cardsTransform=packet=>({...packet,session:'next'});await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});}
     if(change==='project') f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
     if(change==='draft') await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:false});
-    t.mock.timers.tick(250);await pending;assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
+    t.mock.timers.tick(250);await waitUntil(()=>f.notices.length>0);assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
     assert(f.notices.some(message=>/fixture|disconnected|变化|新版|未保存|失配|同步|草稿/.test(message)));
     for(const item of f.context.subscriptions)item.dispose();
 });
@@ -1402,21 +1562,22 @@ for (const mode of ['list','directory']) for (const change of ['source','buffer'
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);
     if(mode==='directory'||change==='draft') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
-    let attempts=0;f.batchHook=async()=>{attempts++;const e=new Error(change==='unknown'?'connection lost':JSON.stringify({error:'fixture',code:'decision_writer_busy_before_start'}));e.exitCode=2;throw e;};
+    let attempts=0,started;const entered=new Promise(r=>started=r);f.batchHook=async()=>{attempts++;started();const e=new Error(change==='unknown'?'connection lost':JSON.stringify({error:'fixture',code:'decision_writer_busy_before_start'}));e.exitCode=2;throw e;};
     const pending=mode==='list'?f.handlers.get('localLatex.reviewCheckedAccept')():f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
-    await waitUntil(()=>attempts===1);for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
+    await entered;for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
     if(change==='source') {f.value+=' changed';fs.writeFileSync(f.file,f.value,'utf8');}
     if(change==='buffer') f.document.isDirty=true;
     if(change==='version') f.edit.versions.push('v2');
     if(change==='session') {f.cardsTransform=packet=>({...packet,session:'next'});await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});}
     if(change==='project') f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
     if(change==='draft') await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:false});
-    t.mock.timers.tick(250);await pending;assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
+    t.mock.timers.tick(250);await pending;await waitUntil(()=>f.notices.length || f.packets.some(p=>p.error));assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
     assert(f.notices.length || f.packets.some(p=>p.error));
     for(const item of f.context.subscriptions)item.dispose();
 });
 
-test('a saved single acceptance refreshing its display does not block another exact acceptance', async () => {
+test('a saved single acceptance refreshing its display does not block another exact acceptance', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     const other=path.join(f.root,'other.tex');fs.writeFileSync(other,f.original,'utf8');
     f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.file='other.tex';
@@ -1428,10 +1589,11 @@ test('a saved single acceptance refreshing its display does not block another ex
     let refreshStart,releaseRefresh,secondStart,releaseSecond,block=false,calls=0;
     const refreshRunning=new Promise(r=>refreshStart=r),refreshGate=new Promise(r=>releaseRefresh=r),secondRunning=new Promise(r=>secondStart=r),secondGate=new Promise(r=>releaseSecond=r);
     f.cardsHook=async()=>{if(block){block=false;refreshStart();await refreshGate;}};
-    f.decideHook=async()=>{if(++calls===1)block=true;else if(calls===2){secondStart();await secondGate;}};
-    const first=f.handlers.get('localLatex.inlineAccept')(one);await refreshRunning;
+    f.batchHook=async(_,input)=>{if(++calls===1)block=true;else if(calls===2){secondStart();await secondGate;}for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const first=f.handlers.get('localLatex.inlineAccept')(one);await first;t.mock.timers.tick(60000);await refreshRunning;
     const second=f.handlers.get('localLatex.inlineAccept')(two);
     try {
+        await second;t.mock.timers.tick(60000);
         for(let i=0;i<1000 && calls!==2 && !f.notices.length;i++) await new Promise(r=>setImmediate(r));
         assert.equal(calls,2,JSON.stringify(f.notices));await secondRunning;releaseRefresh();await first;
         await f.handlers.get('localLatex.inlineAccept')(two);assert.equal(calls,2);
@@ -1542,7 +1704,7 @@ test('a stale selected version cannot enter batch acceptance', async () => {
     f.select(f.rows()[0].children);f.edit.versions.push('v2');f.data.version='v2';
     await f.handlers.get('localLatex.reviewCheckedAccept')();
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));
-    assert(f.notices.some(n=>n.includes('审核项已变化')));
+    await waitUntil(()=>f.notices.some(n=>n.includes('已变化')));
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -1583,10 +1745,9 @@ test('a read-only refresh does not block an independent acceptance or restore st
     let started,release;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
     f.cardsHook=async()=>{started();await gate;};
     f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');const pending=f.saved();await running;
-    const decision=f.handlers.get('localLatex.inlineAccept')(selected);
-    await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide') && call.args.includes('--accept')));
-    assert.equal(f.allCards['2'].edit.status,'accepted');assert(!f.notices.some(n=>n.includes('当前审核操作尚未结束')));
-    f.cardsHook=undefined;release();await Promise.all([pending,decision]);
+    const decision=f.handlers.get('localLatex.inlineAccept')(selected);await decision;t.mock.timers.tick(60000);
+    assert(!f.notices.some(n=>n.includes('当前审核操作尚未结束')));
+    f.cardsHook=undefined;release();await pending;await waitUntil(()=>f.allCards['2'].edit.status==='accepted');
     assert(!f.ui.records.has('2'));for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -1837,7 +1998,8 @@ test('migration requires confirmation of the displayed preview before applying',
     assert(applied.args.includes('preview-sha'));
 });
 
-test('manual PDF commands coalesce with accepted refresh without holding the decision busy state', async () => {
+test('manual PDF commands coalesce with accepted refresh without holding the decision busy state', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture(); await f.ui.ready;
     const c = f.rows()[0].children[0].command.arguments[0];
     await f.ui.preview(c); // Establish the document association before the next compilation.
@@ -1852,6 +2014,7 @@ test('manual PDF commands coalesce with accepted refresh without holding the dec
     await new Promise(resolve => setImmediate(resolve));
     try {
         await f.handlers.get('localLatex.inlineAccept')({...c, option: 'B'});
+        t.mock.timers.tick(60000);await waitUntil(()=>f.rows().length===0);
         assert.equal(f.edit.status, 'accepted', 'acceptance completes while the compiler is still waiting');
         assert.equal(builds, 1, 'pending manual and automatic requests cannot run alongside the active build');
         await f.ui.whenPDFPrepared();
@@ -2002,7 +2165,8 @@ test('formal PDF action remains available for a conflicted candidate and never c
     assert(!f.notices.some(message => /当前正文失配/.test(message)));
 });
 
-for (const decision of ['accept', 'reject']) for (const autoPDF of [true, false]) test(`fixed review ${decision}, auto PDF ${autoPDF}, exact notes and handoff without native boxes`, async () => {
+for (const decision of ['accept', 'reject']) for (const autoPDF of [true, false]) test(`fixed review ${decision}, auto PDF ${autoPDF}, exact notes and handoff without native boxes`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture({autoPDF}); await f.ui.ready;
     assert.deepEqual(f.notices, []);
     assert.deepEqual(f.trees, ['texscholar.reviewList']);
@@ -2075,11 +2239,11 @@ for (const decision of ['accept', 'reject']) for (const autoPDF of [true, false]
     assert.equal(f.calls.filter(c => c[0] === 'workbench.action.moveEditorToNewWindow').length, 1);
     f.document.isDirty = true; await assert.rejects(f.ui.accept({...c, option: 'B'}), /未保存/); f.document.isDirty = false;
     f.value += 'manual'; await assert.rejects(f.ui.accept({...c, option: 'B'}), /同步/); f.value = f.original;
-    await f.receive({type: decision, id: '1', version: 'v1', option: 'B'}); await f.ui.whenPDFIdle();
+    await f.receive({type: decision, id: '1', version: 'v1', option: 'B'});if(decision==='accept')t.mock.timers.tick(60000);await waitUntil(()=>f.rows().length===0); await f.ui.whenPDFPrepared(); await f.ui.whenPDFIdle();
     assert.equal(f.edit.status, decision === 'accept' ? 'accepted' : 'rejected');
     assert.equal(f.value, decision === 'accept' ? f.original.replace('First sentence.', 'Clearer sentence.') : f.original);
     assert.equal(f.rows().length, 0);
-    assert.equal(f.backendCalls.filter(c => c.args.includes('decide')).length, 1);
+    assert.equal(f.backendCalls.filter(c => c.args.includes(decision==='accept'?'decide-batch':'decide')).length, 1);
     assert.equal(f.backendCalls.filter(c => c.args.some(a => String(a).endsWith('review_pdf.py'))).length, 2 + Number(decision === 'accept' && autoPDF));
     assert.equal(fs.existsSync(path.join(f.root, '.git')), false);
     assert(!f.calls.some(c => c[0] === 'workbench.action.focusCommentsPanel'));
@@ -2116,18 +2280,21 @@ test('dependency freshness reaches directory and question entries without blocki
     assert.equal(packet.directory[0].freshness,'needs-recheck');assert.equal(packet.questions[0].entries[0].freshness,'needs-recheck');
 });
 
-test('single explicit option is sent while legacy single candidate keeps its contract', async () => {
+test('single explicit option is sent while legacy single candidate keeps its contract', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     for (const explicit of [true,false]) {
         const f=hostFixture({autoPDF:false});await f.ui.ready;
         f.data.options=[f.data.options[0]];f.data.explicit_options=explicit;
         await f.ui.refresh({repo:f.root,owner:'reply.tex'});
         const c=f.rows()[0].children[0].command.arguments[0];await f.handlers.get('localLatex.inlineAccept')(c);
-        const args=f.backendCalls.findLast(call=>call.args.includes('decide')).args;
-        assert.equal(args.includes('--option'),explicit);if(explicit) assert.equal(args[args.indexOf('--option')+1],'A');
+        t.mock.timers.tick(60000);await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('decide-batch')));
+        const call=f.backendCalls.findLast(call=>call.args.includes('decide-batch'));assert.equal(call.input.items[0].option,'A');
+        for(const item of f.context.subscriptions)item.dispose();
     }
 });
 
-test('accept shortcut binds the visible card instead of an unrelated editor cursor', async () => {
+test('accept shortcut binds the visible card instead of an unrelated editor cursor', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture({autoPDF:false}); await f.ui.ready;
     f.allCards.ds = structuredClone(f.data);
     await f.ui.refresh({repo:f.root,owner:'reply.tex'});
@@ -2138,12 +2305,13 @@ test('accept shortcut binds the visible card instead of an unrelated editor curs
     await f.handlers.get('localLatex.inlineAccept')();
     assert.equal(f.ui.workbench.active.id,'ds','shortcut may reopen the choice, never the cursor target');
     await f.receive({type:'accept',id:'ds',version:'v1',option:'B'});
-    const call = f.backendCalls.findLast(c=>c.args.includes('decide'));
-    assert.equal(call.args[call.args.indexOf('--accept')+1],'ds');
-    assert.equal(call.args[call.args.indexOf('--version')+1],'v1');
+    t.mock.timers.tick(60000);await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('decide-batch')));
+    const call = f.backendCalls.findLast(c=>c.args.includes('decide-batch'));
+    assert.deepEqual(call.input.items.map(({id,version,option})=>({id,version,option})),[{id:'ds',version:'v1',option:'B'}]);
 });
 
-test('accept reports a dirty source and accepts the selected version after it is saved', async () => {
+test('accept reports a dirty source and accepts the selected version after it is saved', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({autoPDF:false});await f.ui.ready;
     const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready'});
     const before=f.value;f.document.isDirty=true;
@@ -2152,10 +2320,9 @@ test('accept reports a dirty source and accepts the selected version after it is
     assert(!f.backendCalls.some(call=>call.args.includes('decide')));assert.equal(f.value,before);
     f.document.isDirty=false;
     await f.receive({type:'accept',id:c.id,version:c.version,option:'B'});
-    const call=f.backendCalls.findLast(row=>row.args.includes('decide'));
-    assert.equal(call.args[call.args.indexOf('--accept')+1],c.id);
-    assert.equal(call.args[call.args.indexOf('--version')+1],c.version);
-    assert.equal(call.args[call.args.indexOf('--option')+1],'B');
+    t.mock.timers.tick(60000);await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('decide-batch')));
+    const call=f.backendCalls.findLast(row=>row.args.includes('decide-batch'));
+    assert.deepEqual(call.input.items.map(({id,version,option})=>({id,version,option})),[{id:c.id,version:c.version,option:'B'}]);
 });
 
 test('a reveal in progress resolves against the live tree after a refresh', async () => {
@@ -2211,7 +2378,8 @@ test('rapid item switches select the latest live row after an in-flight reveal',
     assert.equal(f.reveals.at(-1).item,f.rows()[0].children[1]);
 });
 
-test('same-line items have separate IDs and event-driven versions switch one page without source navigation', async () => {
+test('same-line items have separate IDs and event-driven versions switch one page without source navigation', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture(); await f.ui.ready;
     const second = structuredClone(f.data);
     second.original = 'Second sentence.'; second.candidate = 'Updated second sentence.';
@@ -2258,6 +2426,7 @@ test('same-line items have separate IDs and event-driven versions switch one pag
     await f.receive({type: 'dirty', id: '2', version: 'v2', dirty: false, noteDirty: false});
     await f.receive({type: 'previous', id: '2', version: 'v2'});
     await f.receive({type: 'accept', id: '1', version: 'v1', option: 'A'});
+    t.mock.timers.tick(60000);await waitUntil(()=>f.edit.status==='accepted');
     await f.ui.whenPDFIdle();
     assert.equal(f.ui.workbench.active.id, '2');
     assert.equal(f.reveals.at(-1).item.command.arguments[0].id, '2', 'automatic advance selects the remaining row');

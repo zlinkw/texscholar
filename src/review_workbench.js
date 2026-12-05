@@ -446,7 +446,7 @@ function createWorkbench(vscode, context, services) {
     async function advanceAfter(ticket, action) {
         const {c, list, index, original, request, kind} = ticket;
         if (request !== showRequest) return;
-        const eligible = filterItems(directory(c), {...navigationFilter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && lastRecords.has(r.id));
+        const eligible = filterItems(directory(c), {...navigationFilter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && lastRecords.has(r.id) && !services.acceptPending?.(c,r.id));
         const row = original && questionTable(c).find(item => item.key === original.key);
         const related = row && eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         let next = related?.find(item => item.kind === 'manuscript');
@@ -522,7 +522,7 @@ function createWorkbench(vscode, context, services) {
             panel=vscode.window.createWebviewPanel('texscholarReview','论文审核',vscode.ViewColumn.One,{enableScripts:true,localResourceRoots:[vscode.Uri.file(path.join(__dirname,'vendor','katex'))],retainContextWhenHidden:false});
             panel.webview.onDidReceiveMessage(receive);
             panel.onDidChangeViewState(({webviewPanel})=>{if(!webviewPanel.visible)ready=false;});
-            panel.onDidDispose(()=>{panel=active=loaded=pending=sourceSelection=undefined;phaseOnly=ready=hasPending=dirty=noteDirty=handling=false;
+            panel.onDidDispose(()=>{services.cancelPendingAcceptances?.();panel=active=loaded=pending=sourceSelection=undefined;phaseOnly=ready=hasPending=dirty=noteDirty=handling=false;
                 lastRecords=new Map();pendingSynchronized.clear();showRequest++;uiState=notice=client=reading=relatedReturn=restoredDraft=batchScope=pendingCardAction=pendingQuestion=pendingAdaptation=undefined;
                 batchItems=[];translationEpoch++;translations.clear();questionTranslations.clear();questionVisible.clear();paragraphVisible.clear();questionView='';});
         } else panel.reveal();
@@ -620,7 +620,7 @@ function createWorkbench(vscode, context, services) {
                 {enableScripts: true, localResourceRoots: [vscode.Uri.file(path.join(__dirname, 'vendor', 'katex'))], retainContextWhenHidden: false});
             panel.webview.onDidReceiveMessage(receive);
             panel.onDidChangeViewState(({webviewPanel}) => {if (!webviewPanel.visible) {ready = false; translationRequested = retryTranslation = false;paragraphVisible.clear();questionVisible.clear();questionView='';translationEpoch++;}});
-            panel.onDidDispose(() => {panel = undefined; active = loaded = pending = sourceSelection = undefined;
+            panel.onDidDispose(() => {services.cancelPendingAcceptances?.();panel = undefined; active = loaded = pending = sourceSelection = undefined;
                 lastRecords = new Map(); hasPending = dirty = noteDirty = ready = handling = false; pendingSynchronized.clear(); showRequest++;
                 uiState = notice = client = reading = relatedReturn = restoredDraft = batchScope = pendingCardAction = pendingQuestion = pendingAdaptation = undefined; batchItems = []; translationEpoch++; translations.clear(); questionTranslations.clear(); questionVisible.clear(); paragraphVisible.clear(); questionView='';});
             const asset = name => panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname, 'vendor', 'katex', name))).toString();
@@ -1059,6 +1059,56 @@ function createWorkbench(vscode, context, services) {
             } catch (error) {post({type: 'actionResult', action: message.type, error: true, message: error.message});}
             return;
         }
+        if (message.type === 'acceptBatch' && services.acceptPending) {
+            try {
+                if (handling) throw new Error('当前审核操作仍在完成；本次批量未执行。');
+                if (client !== undefined && message.instance !== client || message.repo !== undefined && message.repo !== active.repo || message.owner !== undefined && message.owner !== active.owner || message.version !== active.version || message.id !== active.id || !valid(active))
+                    throw new Error('当前项已更新，旧操作已停止；请核对新版。');
+                if (dirty || noteDirty) throw draftBlocker();
+                const c={...active},session=services.session(c),items=message.items;
+                if (!session || message.session!==session || !Array.isArray(items) || !items.length) throw new Error('审核批次或选择已变化；未接收任何项。');
+                const deferred=context.workspaceState ? postponed(c) : [];
+                const conflicts=items.flatMap(item=>{const record=lastRecords.get(item.id);const reason=!record || record.c.version!==item.version ? '选中项已过期，请重新核对。' : deferred.includes(item.id) ? '本项已暂缓，请先恢复。' : record.data.source_match===false ? (record.data.conflict || '原文位置冲突，请先核对。') : undefined;return reason ? [{id:item.id,error:reason}] : [];});
+                if (conflicts.length) {post({type:'batchConflicts',conflicts,message:'预检未通过，未接收任何项。'});return;}
+                if (message.questionOnly) {
+                    const rows=questionTable(c), ids=message.questionKey==='__unbound__' ? new Set(directory().filter(item=>!rows.some(row=>row.entries.some(entry=>entry.id===item.id))).map(item=>item.id)) : new Set(rows.find(row=>row.key===message.questionKey)?.entries.map(entry=>entry.id) || []);
+                    if (!message.questionKey || items.some(item=>!ids.has(item.id))) throw new Error('问题范围已变化，请重新选择；未接收任何项。');
+                }
+                const operation=services.acceptBatch(items.map(i=>({...c,...i,repo:c.repo,owner:c.owner})),session);
+                post({type:'result',message:`${items.length} 项批量待接收。`});
+                void operation.then(result=>{const completed=items.filter(item=>result.accepted.includes(item.id));
+                    if(batchScope===selectionScope(c,session))batchItems=batchItems.filter(selected=>!completed.some(item=>item.id===selected.id && item.version===selected.version));
+                    if(panel && active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)post({type:'batchAccepted',items:completed,session,repo:c.repo,owner:c.owner});
+                }).catch(error=>{if(error.cancelled)return;if(error.batchConflicts && active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)
+                    post({type:'batchConflicts',conflicts:error.batchConflicts,message:'预检未通过，未接收任何项。'});else vscode.window.showErrorMessage('批量未接收：'+error.message);});
+            } catch(error) {if(error.locateDraft)void vscode.window.showWarningMessage(error.message,'定位').then(choice=>{if(choice==='定位')error.locateDraft();});post({type:'result',error:true,message:error.message});}
+            finally {post({type:'busy',action:false});}
+            return;
+        }
+        if (message.type === 'accept' && services.acceptPending) {
+            try {
+                if (handling) throw new Error('当前审核操作仍在完成；本次接收未执行。');
+                if (client !== undefined && message.instance !== client || message.repo !== undefined && message.repo !== active.repo || message.owner !== undefined && message.owner !== active.owner || message.version !== active.version || message.id !== active.id || !valid(active))
+                    throw new Error('当前项已更新，旧操作已停止；请核对新版。');
+                if (dirty || noteDirty) throw new Error('请先保存候选和返修要求，再接收。');
+                if (!options(loaded).some(o => o.label === message.option)) throw new Error('请选择具体接收方案。');
+                const c={...active,option:message.option,workbench:true}, ticket=captureAdvance(c);
+                const operation=services.accept(c);
+                post({type:'result',message:`${c.id}（${c.option}）待接收。`});
+                void operation.then(result=>{
+                    if (result?.refresh_error && active && active.repo===c.repo && active.owner===c.owner && active.id===c.id && active.version===c.version)
+                        post({type:'unavailable',transaction:true,message:result.refresh_error});
+                }).catch(error=>{
+                    if (active && active.repo===c.repo && active.owner===c.owner && active.id===c.id && active.version===c.version)
+                        post({type:'result',error:true,message:`${c.id} 未接收：${error.message}`});
+                    else vscode.window.showErrorMessage(`${c.id} 未接收：${error.message}`);
+                });
+                const next=filterItems(directory(c), {...navigationFilter,queue:'active'}).some(item=>item.id!==c.id && item.source_match!==false && !services.acceptPending(c,item.id));
+                if (next) await advanceAfter(ticket,'accept');
+            } catch (error) {post({type:'result',error:true,message:error.message});}
+            finally {post({type:'busy',action:false});}
+            return;
+        }
         if (handling) return post({type: 'actionResult', error: true, message: '当前审核操作仍在完成，未保存内容保留。'});
         const operationPanel = panel;
         handling = message.type; notice = undefined;
@@ -1277,7 +1327,14 @@ function createWorkbench(vscode, context, services) {
                 }
                 if (message.type === 'saveAccept') {
                     if (dirty || noteDirty) throw new Error('候选已保存；保存期间产生的新草稿尚未保存，未接收。');
-                    try {await decideAndAdvance({...active}, 'accept', message.option);}
+                    try {
+                        if (services.acceptPending) {
+                            const target={...active,option:message.option,workbench:true};
+                            const operation=services.accept(target);
+                            post({type:'result',message:`方案已保存；${target.id}（${target.option}）待接收。`});
+                            void operation.catch(error=>vscode.window.showErrorMessage(`${target.id} 未接收：${error.message}`));
+                        } else await decideAndAdvance({...active}, 'accept', message.option);
+                    }
                     catch (error) {throw new Error('候选保存步骤已完成，接收或跳转返回错误：' + error.message + '；请核对当前状态，不要重复保存。');}
                 } else {
                     autoTranslate(); services.saved(active, message.option, !!message.compare);
