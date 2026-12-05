@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### 0.9.112 发行与安装
+
+BQ-R3/R4、BR 与聚焦返修集中复审通过。唯一版本源码 `2fe2b8ab02633c9eb832477248e5dc7a46197a8f`，资格、七项发行工具测试及专属 FakeHost、虚构根和非默认管道上的真实 MCP stdio 初始化、列工具和读取上下文均 exit 0；唯一正式构建 exit 0。源码包成员与该提交字节一致，运行资源入包，三个既有未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BR112-delivery-*` 及 `BR112-artifacts.json`。
+
+附注标签 `v0.9.112` 指向该源码并记录双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.112) 的三个附件 API 摘要与本地相同：VSIX `6ef034afc3dc866b16c494391d2162159969bdf99791154295c0cf53a9486661`，源码包 `1d4d1c8431e7e34ce48e431346d4e8c7d1896097ea10606577b841ef915f3b2a`，SHA256SUMS `645129f4b7a7c491c5ea6ecda9a090d3cb9b57b63dceb13533d9501393c056ae`。Stable CLI 无 force 安装同一 VSIX exit 0，CLI、manifest 和 extensions.json 核对 0.9.112、source=vsix、pinned；stderr 有 Node DEP0169 警告。未做包后冒烟或重载，活动宿主及 MCP 加载状态未知；用户现场触发条件、真实 Stable 全链及本次 PDF 实窗聚焦未验证。
+
 ### BR 已有 PDF 窗口聚焦返修（待集中复审）
 
 打开全部 PDF 先补缺失标签，再至多激活当前审核所属的已有 PDF；目标已激活则不发命令，目标关闭或无法确认标签组时明确报错，不新建副本。`BR-focus-red1` 复现四页已有时漏掉聚焦，exit 1；`BR-focus-node1` 受影响 Node 测试 309 项 exit 0，覆盖四页已有、部分补页、并发、定位和目标消失；另以不同活动标签组验证已有 PDF 的激活，2 项 exit 0。日志在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BR-focus-*`。以上为产品命令路径与受控标签模型；本次返修未在真实 Stable 窗口实测，其他独立宿主的标签不在当前宿主可见范围。

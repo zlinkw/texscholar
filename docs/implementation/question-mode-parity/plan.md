@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+BQ-R3/R4、回复 PDF、列表跟随与 PDF 聚焦返修已集中复审并正式发行安装 [0.9.112](https://github.com/zlinkw/texscholar/releases/tag/v0.9.112)。唯一构建源码 `2fe2b8ab02633c9eb832477248e5dc7a46197a8f`，附注标签指向该源码；安装登记 source=vsix、pinned。真实 Stable 完整链及本次 PDF 实窗聚焦未验证，其他独立宿主标签不可见；活动宿主和 MCP 未重载。
+
 BQ 至 BQ-R2 已通过集中复审，[0.9.111](https://github.com/zlinkw/texscholar/releases/tag/v0.9.111) 已正式发行并安装同一 VSIX。唯一构建源码 `4eb6be7e934835d6af373d4f5ab4dcefcb288ba0`，附注标签指向该源码；安装登记为 0.9.111、source=vsix、pinned。真实 Stable 完整链和 KaTeX 未验证，活动宿主及 MCP 未重载，加载状态未知。单项按首个明确意图开启固定一分钟窗口，显式批量保持独立原子请求；相关内容或上下文变化须重新核对。
 
 BP 与 BPR1 通过集中复审，[0.9.110](https://github.com/zlinkw/texscholar/releases/tag/v0.9.110) 已正式发行并安装同一 VSIX。唯一构建源码 `268e5dd57458ace76a7f1a0e9a8f4f0a45b8126f`，附注标签指向该源码；安装登记为 0.9.110、source=vsix、pinned。用户现场持锁方及真实 Stable 全链未知，活动宿主和 MCP 未重载，加载状态未知。
