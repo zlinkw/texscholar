@@ -1,6 +1,8 @@
 # 问题审核能力对照执行记录
 
-### BN 审核项切换回跳（待总控复审）
+### BN 审核项切换回跳（集中复审通过，已发行安装）
+
+总控集中复审通过，另用产品列表 HTML 实际渲染，退出悬停后核选中背景及 237→238→237→238 鼠标序列，`BN-controller-visual` exit 0；该界面仍非真实 Stable 完整切换链。0.9.107 唯一构建源码 `e744a19107d36303684e61ca86a25af345b2249b`，发行资格、真实隔离 MCP 初始化、工具列表与上下文读取、发行工具七项均 exit 0；`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.107` 对象 `2e85e25455928c5b5e9c01d0b59616063b4b7c98` 指向构建源码，注释记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.107) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `8a2ce3beed12ec61c69e29114028c99e83f56f8994bb19ab77bf13755bf04d23`，源码包 `78dea9a9ebb69529a7b99cbac2828b51e7f664505a6488f3c6dfbf5b15851148`，SHA256SUMS `98627fbd478cb0cdd32f20e181be9f1ffb24f848b4f8be9a121646642a7b8bfa`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest、登记核为 0.9.107、source=vsix、pinned；安装出现 Node DEP0169 警告。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BN-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保持原样。
 
 普通点击同项目已加载的审核项时复用经状态、源文件和编辑缓冲校验的卡片；失配仍走实际 inspect。切换期间阻止后台刷新把高亮抢回旧项，取消草稿切换或失败时恢复实际当前项。列表普通点击仅更新选中状态，已有展开祖先的定位不重画；原有复选、修饰键、键盘和刷新路径保留。`BN-red` 在旧路径重现旧项选中序列；`BN-node1` 12 项、`BN-node2` 23 项 exit 0，覆盖点击、草稿取消、并发刷新、多选和版本等。`BN-headless3` 用产品实际生成的列表 HTML 及测试消息桥，在无头浏览器真实鼠标点击，DOM 选中序列为 237→238→237→238，刷新未回跳，Ctrl 与复选检查通过，exit 0；截图已实看。该测试不覆盖 Stable 宿主或中央工作台，中央卡片和取消草稿复用上述集成测试。
 

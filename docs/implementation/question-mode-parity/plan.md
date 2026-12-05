@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+BN 审核项切换修复已通过集中复审，[0.9.107](https://github.com/zlinkw/texscholar/releases/tag/v0.9.107) 已正式发行并安装同一 VSIX；唯一构建源码 `e744a19107d36303684e61ca86a25af345b2249b`，附注标签指向该源码。列表真实渲染与宿主集成测试已覆盖，真实 Stable 完整切换链未验证；界面失败及默认前台变化来源未知见执行记录。活动宿主及 MCP 未重载，加载状态未知。
+
 BK、BL 与 BL-R1 已通过集中复审，[0.9.105](https://github.com/zlinkw/texscholar/releases/tag/v0.9.105) 已正式发行并安装同一 VSIX。唯一构建源码 `909087f2218cacf87232a72cfb6fa20c523f60ba`，标签指向该源码；安装登记为 0.9.105、source=vsix、pinned。真实论文宏未测，实际验证与限制见执行记录；活动宿主及 MCP 未重载，加载状态未知。
 
 ## BK：批注交接默认目的地（已发行安装）
