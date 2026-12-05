@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### 0.9.114 发行与安装
+
+BT 与 BT-R1 通过集中复审，唯一版本源码 `143b0f6cb2e64ee62e4e00a56aefe45c6c8e24aa`。资格、七项发行工具测试及专属 FakeHost、虚构根与非默认管道下真实 MCP stdio 初始化、列工具、读取上下文均 exit 0；唯一正式构建 exit 0。源码包成员与该提交字节一致，运行资源入包，三个既有未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BT114-delivery-*` 及 `BT114-artifacts.json`。
+
+附注标签 `v0.9.114` 指向该源码并含双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.114) 三附件 API 摘要与本地一致：VSIX `409ad4336406d46509bab2bf69c5cf06ba62d7ed6bd0a3f9b57f51435a5e232e`，源码包 `e85579d2b036766c58d553c69203d061c07465099b4f0612bf95cd78d1341e68`，SHA256SUMS `cecaf9d9dd77ea96af98d2123c16ff725943186db2e9680d9010b61d0996d3ac`。Stable CLI 无 force 安装同一 VSIX exit 0；CLI、manifest 和 extensions.json 核对 0.9.114、source=vsix、pinned，stderr 有 Node DEP0169 警告。未做包后冒烟、编译真实项目或重载，活动宿主与 MCP 加载状态未知。
+
 ### BT-R1 导言环境宏误拦截（待集中复审）
 
 集中复审以合法导言宏定义、相邻完整分组及正文候选发现，BT 的相邻分组检查把导言中的环境命令当作活动环境，错误拒绝预览。`BT-review-qgczdx4u` 的虚构稿实际 pdflatex exit 0；`BTR1-red1` 以相同结构在真实 paragraph_span 复现误拒 exit 1。检查现限定在已有正文边界内，并将安全位置换算回全文偏移，不改变导言或扩大宏解析范围。
