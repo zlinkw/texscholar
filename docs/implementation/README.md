@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BQ 至 BQ-R2 通过集中复审，[0.9.111](https://github.com/zlinkw/texscholar/releases/tag/v0.9.111) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。真实 Stable 完整链及 KaTeX 未验证，活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
+
 BP 与 BPR1 通过集中复审，[0.9.110](https://github.com/zlinkw/texscholar/releases/tag/v0.9.110) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。用户现场持锁方及真实 Stable 全链未知，活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BO-R2 及锁归属返修通过集中复审，[0.9.109](https://github.com/zlinkw/texscholar/releases/tag/v0.9.109) 已正式发行并安装同一 VSIX；三个附件摘要与本地一致。用户现场先行操作及真实 Stable 全链未验证，活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
