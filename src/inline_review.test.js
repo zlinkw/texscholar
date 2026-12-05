@@ -1431,7 +1431,19 @@ test('unrelated state changes do not invalidate a precise queued intent', async 
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
-for(const change of ['dependency','candidate','excerpt']) test(`queued acceptance rejects a changed ${change}`,async t=>{
+test('queued acceptance compares authoritative reused cards rather than derived display fields',async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.data.options.forEach(option=>Object.assign(option,{scope:{sentences:1},fact_changes:[]}));
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children[0].reviewTarget;
+    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'B'});
+    f.cardsTransform=packet=>{const card=packet.cards['1'];delete card.source.text;card.diff_reused=true;
+        for(const option of card.options){delete option.changes;delete option.scope;delete option.fact_changes;}return packet;};
+    t.mock.timers.tick(60000);await waitUntil(()=>calls || f.notices.length);assert.equal(calls,1,JSON.stringify(f.notices));
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+for(const change of ['dependency','candidate','excerpt','evidence']) test(`queued acceptance rejects a changed ${change}`,async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
     if(change==='dependency')f.edit.deps=['2'];
@@ -1440,7 +1452,8 @@ for(const change of ['dependency','candidate','excerpt']) test(`queued acceptanc
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children.find(r=>r.reviewTarget.id==='1');
     await f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});
     f.cardsTransform=packet=>{packet.sha256='changed';if(change==='dependency')packet.edits['2'].location='changed';
-        if(change==='candidate')packet.cards['1'].options[0].after='changed';if(change==='excerpt')packet.excerpt_sources={'excerpt.tex':'new'};return packet;};
+        if(change==='candidate')packet.cards['1'].options[0].after='changed';if(change==='excerpt')packet.excerpt_sources={'excerpt.tex':'new'};
+        if(change==='evidence')packet.cards['1'].fact_evidence=[{status:'changed'}];return packet;};
     t.mock.timers.tick(60000);await waitUntil(()=>f.notices.some(n=>n.includes('未接收')));
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));f.context.subscriptions.forEach(item=>item.dispose());
 });
@@ -1580,16 +1593,31 @@ test('later queued intent follows a verified earlier own commit without acceptin
     for(const item of f.context.subscriptions)item.dispose();
 });
 
+test('an own commit cannot advance a queued item whose block content changed',async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].block={id:'block-2',start:0,end:1,marker_start:0,marker_end:1,text:'old',source_revision:'before'};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const rows=f.rows()[0].children.filter(r=>r.reviewTarget);
+    let release,started,calls=0;const entered=new Promise(r=>started=r);
+    f.batchHook=async(_,input)=>{calls++;if(calls===1){await new Promise(r=>{release=r;started();});f.edit.status='accepted';
+        f.allCards['2'].block.text='changed';f.cardsTransform=packet=>({...packet,sha256:'after'});
+        return {accepted:['1'],cards_packet:{session:'batch',sha256:'after',sources:{'paper.tex':f.value},edits:{'1':f.edit,'2':f.allCards['2'].edit},cards:{'2':f.allCards['2']}}};}
+        return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...rows[0].reviewTarget,option:'A'});t.mock.timers.tick(60000);await entered;
+    await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'B'});t.mock.timers.tick(60000);release();
+    await waitUntil(()=>f.notices.some(n=>n.includes('未接收')));assert.equal(calls,1);assert.equal(f.allCards['2'].edit.status,'pending');
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('acceptance queues during saved source synchronization and writes after it releases', async t => {
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');f.data.source.text=f.value;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
-    const row=f.rows()[0].children.find(r=>r.reviewTarget);let started,release,calls=0;const entered=new Promise(r=>started=r);
+    const row=f.rows()[0].children.find(r=>r.reviewTarget);let started,release,written,calls=0;const entered=new Promise(r=>started=r),writeDone=new Promise(r=>written=r);
     f.syncHook=async()=>{await new Promise(r=>{release=r;started();});return {changed:false,items:[],conflicts:[]};};
-    f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';written();return {accepted:input.items.map(i=>i.id)};};
     await f.saved();t.mock.timers.tick(300000);await entered;
     await f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});t.mock.timers.tick(60000);await new Promise(r=>setImmediate(r));assert.equal(calls,0);
-    release();await waitUntil(()=>calls===1);assert.equal(f.edit.status,'accepted');
+    release();await writeDone;assert.equal(calls,1);assert.equal(f.edit.status,'accepted');
     for(const item of f.context.subscriptions)item.dispose();
 });
 

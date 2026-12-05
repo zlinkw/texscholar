@@ -1461,9 +1461,18 @@ function createInlineReview(vscode, context, execute = run) {
         }
         visit(id);
         const excerpts=Object.fromEntries((card.excerpt_files || []).map(file=>[file,state.excerpt_sources?.[file]]));
+        const options=card.options?.map(({changes,scope,fact_changes,...option})=>option);
+        const source=card.source && {side:card.source.side,
+            start:ignoreSource && card.block ? card.source.start-card.block.start : card.source.start,
+            end:ignoreSource && card.block ? card.source.end-card.block.start : card.source.end};
+        let block=card.block;
+        if(ignoreSource && block) {
+            const {start,end,marker_start,marker_end,source_revision,...stable}=block;
+            block=stable;
+        }
         return JSON.stringify({related,accepted:ignoreSource ? undefined : state.accepted,excerpts,version:card.version,original:card.original,
-            options:card.options,explicit_options:card.explicit_options,source_match:card.source_match,
-            source:ignoreSource && card.source ? {...card.source,text:undefined} : card.source,block:card.block,excerpt_views:card.excerpt_views});
+            options,explicit_options:card.explicit_options,fact_evidence:card.fact_evidence,response_readiness:card.response_readiness,
+            source_match:card.source_match,source,block,excerpt_views:card.excerpt_views});
     }
     function acceptanceFiles(state,id,card) {
         const files=new Set(card.excerpt_files || []),seen=new Set();
@@ -1516,7 +1525,7 @@ function createInlineReview(vscode, context, execute = run) {
                     if (after && after.sources && after.edits && state.sources && after.session===run.session) for(const pending of acceptanceIntents.values()) {
                         const edit=after.edits[pending.item.id], file=pending.file;
                         if (pending.session===run.session && sameFile(pending.item.repo,run.repo) && pending.item.owner===run.owner &&
-                            pending.sha256===state.sha256 && pending.source===state.sources[file] && typeof after.sources[file]==='string' &&
+                            pending.source===state.sources[file] && typeof after.sources[file]==='string' &&
                             edit && OPEN.has(edit.status) && edit.versions.at(-1)===pending.item.version &&
                             pending.snapshot===acceptanceSnapshot(state,pending.item.id,state.cards?.[pending.item.id]) &&
                             acceptanceSnapshot(state,pending.item.id,state.cards?.[pending.item.id],true)===acceptanceSnapshot(after,pending.item.id,after.cards?.[pending.item.id],true)) {
