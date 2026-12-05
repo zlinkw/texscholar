@@ -504,13 +504,14 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function updateList() {
         if (listRevealActive) {listUpdatePending = true; return;}
-        const valid = new Set(orderedRecords().map(({c}) => checkedKey({...c, session:batch})));
+        const visible=orderedRecords().filter(({c})=>!acceptPending(c,c.id));
+        const valid = new Set(visible.map(({c}) => checkedKey({...c, session:batch})));
         for (const key of checkedReviewItems.keys()) if (!valid.has(key)) checkedReviewItems.delete(key);
         const previousFiles = new Map(fileRows.map(row => [row.id, row]));
         const previousItems = new Map(fileRows.flatMap(row => row.children).map(row => [row.id, row]));
         const previousNotes = new Map(fileRows.flatMap(row => row.children).flatMap(row => row.children).map(row => [row.id, row]));
         const files = new Map();
-        for (const record of orderedRecords()) {
+        for (const record of visible) {
             const {c, data} = record, file = data.edit.file;
             const entry = {key:file,label:file};
             if (!files.has(entry.key)) {
@@ -547,7 +548,7 @@ function createInlineReview(vscode, context, execute = run) {
             files.get(entry.key).children.push(item);
         }
         fileRows = [...files.values()];
-        listBaseMessage = records.size ? `${records.size} 项待审 · 点击编号在同一审核页切换` : '暂无待审候选。';
+        listBaseMessage = visible.length ? `${visible.length} 项待审 · 点击编号在同一审核页切换` : '暂无待审候选。';
         reviewList.setRows(fileRows);
         listCount();
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
@@ -1226,7 +1227,8 @@ function createInlineReview(vscode, context, execute = run) {
             if (error.decisionNotStarted) {uncertainBatches.delete(attemptKey);throw error;}
             let detail;
             try {detail=JSON.parse(error.message);} catch {error.decisionUnknown=true;throw error;}
-            if (!Array.isArray(detail.conflicts) || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) {error.decisionUnknown=true;throw error;}
+            if (error.exitCode!==2 || typeof detail.error!=='string' || !detail.error.startsWith('Batch preflight failed; no decisions saved: ') ||
+                !Array.isArray(detail.conflicts) || !detail.conflicts.length || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) {error.decisionUnknown=true;throw error;}
             uncertainBatches.delete(attemptKey);error.batchConflicts=detail.conflicts;throw error;
         }
         uncertainBatches.delete(attemptKey);
@@ -1442,6 +1444,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function queueChanged() {
         workbench.queueStatus?.();
+        updateList();
         if(!queueStatusBar)return;
         const state=queueState(activeScope),parts=[];
         if(state.pending)parts.push(`待接收 ${state.pending} 项${state.deadline ? ' · '+new Date(state.deadline).toLocaleTimeString() : ''}`);
@@ -1456,21 +1459,22 @@ function createInlineReview(vscode, context, execute = run) {
         function visit(key) {
             if (seen.has(key)) return; seen.add(key);
             const edit=state.edits[key]; if (!edit) {related[key]=null;return;}
-            related[key]={edit,source:ignoreSource ? undefined : state.sources?.[edit.file]};
+            const {source_match,response_readiness,...stored}=edit;
+            related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : state.sources?.[edit.file]};
             for (const dep of edit.deps || []) visit(typeof dep==='string' ? dep : dep.id);
         }
         visit(id);
         const excerpts=Object.fromEntries((card.excerpt_files || []).map(file=>[file,state.excerpt_sources?.[file]]));
         const options=card.options?.map(({changes,scope,fact_changes,...option})=>option);
         const source=card.source && {side:card.source.side,
-            start:ignoreSource && card.block ? card.source.start-card.block.start : card.source.start,
-            end:ignoreSource && card.block ? card.source.end-card.block.start : card.source.end};
+            start:card.block ? card.source.start-card.block.start : card.source.start,
+            end:card.block ? card.source.end-card.block.start : card.source.end};
         let block=card.block;
-        if(ignoreSource && block) {
+        if(block) {
             const {start,end,marker_start,marker_end,source_revision,...stable}=block;
             block=stable;
         }
-        return JSON.stringify({related,accepted:ignoreSource ? undefined : state.accepted,excerpts,version:card.version,original:card.original,
+        return JSON.stringify({related,excerpts,version:card.version,original:card.original,
             options,explicit_options:card.explicit_options,fact_evidence:card.fact_evidence,response_readiness:card.response_readiness,
             source_match:card.source_match,source,block,excerpt_views:card.excerpt_views});
     }
@@ -1482,10 +1486,14 @@ function createInlineReview(vscode, context, execute = run) {
     }
     const captureAcceptance=(item,session,record)=>({key:intentKey(item,session),item,session,sha256:record.data.sha256,
         file:record.data.edit.file,source:record.data.source.text,snapshot:acceptanceSnapshot({...latestReviewState,
-            sources:{...latestReviewState.sources,[record.data.edit.file]:record.data.source.text}},item.id,record.data)});
+            edits:{...latestReviewState.edits,[item.id]:record.data.edit},sources:{...latestReviewState.sources,[record.data.edit.file]:record.data.source.text}},item.id,record.data)});
     const intentKey = (c,session) => JSON.stringify([c.repo,c.owner,session,c.id]);
     function acceptPending(c, id) {
-        return acceptanceIntents.has(intentKey({...c,id},batch));
+        const target={...c,id},record=records.get(id),version=record?.c.version || c.version;
+        const pending=acceptanceIntents.get(intentKey(target,batch));
+        const uncertain=uncertainBatches.get(uncertaintyKey({...target,session:batch}));
+        return !!(pending && pending.item.version===version || uncertain?.items.some(item=>item.id===id && item.version===version) ||
+            completedDecisions.has(decisionKey({...target,version},batch)));
     }
     function cancelPendingAcceptances(reason = '审核页已关闭') {
         for(const run of [...waitingAcceptances]) run.cancel(reason);
@@ -1506,34 +1514,58 @@ function createInlineReview(vscode, context, execute = run) {
                 const checkCancelled=()=>{if(run.cancelled) {const error=new Error(run.cancelled);error.cancelled=true;throw error;}};
                 await priorWrite;checkCancelled();await waitForIdle();checkCancelled();
                 verify();if (uncertainBatches.has(uncertaintyKey(run))) throw new Error('上一批结果尚未确认；请在审核页点击“核对刚才这批”。本批未执行。');
-                const items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
+                let items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
                 const fresh=await backend(items[0],['cards','--reuse-diffs'],reusableVersions(items[0]));checkCancelled();verify();
+                const invalid=[];
                 for (const row of run.entries) {
                     const current=fresh.edits[row.item.id], file=row.file;
-                    const unchanged=fresh.sources[file]===row.source && row.snapshot &&
+                    const unchanged=(fresh.cards?.[row.item.id]?.block || fresh.sources[file]===row.source) && row.snapshot &&
                         row.snapshot===acceptanceSnapshot(fresh,row.item.id,fresh.cards?.[row.item.id]);
-                    if (!current || current.file!==file || !OPEN.has(current.status) || current.versions.at(-1)!==row.item.version || !unchanged)
-                        throw new Error(`待接收的 ${row.item.id} 或正文已变化；未接收任何项。`);
+                    if (!current || current.file!==file || !OPEN.has(current.status) || current.versions.at(-1)!==row.item.version || !unchanged) invalid.push(row);
+                }
+                if(invalid.length) {
+                    const ids=invalid.map(row=>row.item.id).join('、');
+                    if(run.atomic) throw new Error(`待接收的 ${ids} 或正文已变化；本批未接收任何项。`);
+                    await refresh(items[0],false,false,fresh);checkCancelled();verify();
+                    for(const row of invalid) clearIntent(row);
+                    run.entries=run.entries.filter(row=>!invalid.includes(row));items=items.filter(item=>!invalid.some(row=>row.item.id===item.id));
+                    vscode.window.showWarningMessage(`${ids} 未接收：审核项、相关内容或依赖已变化，请重新核对。`);queueChanged();
+                    if(!items.length) {finishWrite();return {accepted:[]};}
                 }
                 const guardSources={};
                 for(const item of items) for(const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id]))
                     guardSources[file]=fresh.sources[file] ?? fresh.excerpt_sources?.[file];
                 const guard={sha256:fresh.sha256,sources:guardSources};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
-                return await exclusive(release=>acceptBatch(items,run.session,verify,false,(saved,state)=>{
+                return await exclusive(async release=>{
+                    const completed=(saved,state)=>{
                     const after=saved.cards_packet;
                     if (after && after.sources && after.edits && state.sources && after.session===run.session) for(const pending of acceptanceIntents.values()) {
                         const edit=after.edits[pending.item.id], file=pending.file;
                         if (pending.session===run.session && sameFile(pending.item.repo,run.repo) && pending.item.owner===run.owner &&
-                            pending.source===state.sources[file] && typeof after.sources[file]==='string' &&
+                            (state.cards?.[pending.item.id]?.block || pending.source===state.sources[file]) && typeof after.sources[file]==='string' &&
                             edit && OPEN.has(edit.status) && edit.versions.at(-1)===pending.item.version &&
                             pending.snapshot===acceptanceSnapshot(state,pending.item.id,state.cards?.[pending.item.id]) &&
                             acceptanceSnapshot(state,pending.item.id,state.cards?.[pending.item.id],true)===acceptanceSnapshot(after,pending.item.id,after.cards?.[pending.item.id],true)) {
                             pending.sha256=after.sha256;pending.source=after.sources[file];pending.snapshot=acceptanceSnapshot(after,pending.item.id,after.cards[pending.item.id]);
                         }
                     }
-                    release();finishWrite({before:state.sha256,sources:state.sources,after:saved.cards_packet});
-                },guard));
+                        release();finishWrite({before:state.sha256,sources:state.sources,after:saved.cards_packet});
+                    };
+                    try {return await acceptBatch(items,run.session,verify,false,completed,guard);}
+                    catch(error) {
+                        if(run.atomic || !error.batchConflicts) throw error;
+                        const bad=new Set(error.batchConflicts.flatMap(row=>[row.id,row.other].filter(Boolean)));
+                        const remaining=items.filter(item=>!bad.has(item.id));
+                        if(!remaining.length || remaining.length===items.length) throw error;
+                        const rejected=run.entries.filter(row=>bad.has(row.item.id));
+                        for(const row of rejected)clearIntent(row);
+                        run.entries=run.entries.filter(row=>!bad.has(row.item.id));items=remaining;
+                        vscode.window.showWarningMessage(error.batchConflicts.map(row=>`${row.id}${row.other?'、'+row.other:''}：${row.error}`).join('；')+'；上述项未接收。');
+                        queueChanged();
+                        return await acceptBatch(items,run.session,verify,false,completed,guard);
+                    }
+                });
             } catch(error) {finishWrite();throw error;}
             finally {writingAcceptances.delete(run);for(const row of run.entries) clearIntent(row);queueChanged();}
         })();
@@ -1544,11 +1576,14 @@ function createInlineReview(vscode, context, execute = run) {
             record.c.repo!==c.repo || record.c.owner!==c.owner || record.c.version!==c.version)
             throw new Error('审核项或批次已变化；本次接收未执行。');
         workbench.assertBatchSafe(!!c.workbench);workbench.assertAcceptable([c]);cleanBuffers(c,record.data.edit.file);
-        const options=record.data.options || [], option=c.option || (record.data.explicit_options && options.length===1 ? options[0].label : undefined);
+        const displayed=c.reviewCard || record.data;
+        if(displayed.version!==c.version || displayed.edit.file!==record.data.edit.file) throw new Error('显示的审核项已变化；本次接收未执行。');
+        const options=displayed.options || [], option=c.option || (displayed.explicit_options && options.length===1 ? options[0].label : undefined);
         if (options.length>1 && !option) return openWorkbench(c);
         if (option && !options.some(o=>o.label===option)) throw new Error('接收方案已变化；本次接收未执行。');
         const item={...c,option}, key=intentKey(c,session), prior=acceptanceIntents.get(key);
         if (prior) throw new Error(prior.item.option===option ? '该项已待接收；本次操作未执行，未重复提交。' : '该项已有其他方案待接收；本次未执行，请核对。');
+        if (acceptPending(c,c.id)) throw new Error('该项已接收或结果待核对；本次操作未执行。');
         if (acceptanceWindow && (!sameFile(acceptanceWindow.repo,c.repo) || acceptanceWindow.owner!==c.owner || acceptanceWindow.session!==session))
             cancelPendingAcceptances('项目或审核批次已切换');
         let run=acceptanceWindow;
@@ -1565,7 +1600,7 @@ function createInlineReview(vscode, context, execute = run) {
             };
             run.timer=setTimeout(()=>{queueChanged();commit();},Math.max(0,run.deadline-Date.now()));
         }
-        const row=captureAcceptance(item,session,record);run.entries.push(row);acceptanceIntents.set(key,row);
+        const row=captureAcceptance(item,session,{...record,data:displayed});run.entries.push(row);acceptanceIntents.set(key,row);
         queueChanged();
         return Promise.resolve({queued:true});
     }
@@ -1578,15 +1613,15 @@ function createInlineReview(vscode, context, execute = run) {
             const item=decisionContext(input),record=records.get(item.id),key=intentKey(item,session);
             if (!sameFile(item.repo,c.repo) || item.owner!==c.owner || seen.has(key) || !record || !sameFile(record.c.repo,c.repo) || record.c.owner!==c.owner || record.c.version!==item.version)
                 throw new Error('审核项已变化或重复；本次操作未执行。');
-            if (acceptanceIntents.has(key)) throw new Error('所选项已有待接收请求；请先撤销或等待完成，本次操作未执行。');
+            if (acceptPending(item,item.id)) throw new Error('所选项已有待接收、已接收或待核对请求；请先核对，本次操作未执行。');
             if (!input.option || !record.data.options.some(o=>o.label===input.option)) throw new Error('批量方案已变化；本次未执行。');
             seen.add(key);cleanBuffers(item,record.data.edit.file);
             return captureAcceptance({...item,option:input.option},session,record);
         });
-        const run={repo:c.repo,owner:c.owner,session,entries};for(const row of entries) acceptanceIntents.set(row.key,row);
+        const run={repo:c.repo,owner:c.owner,session,entries,atomic:true};for(const row of entries) acceptanceIntents.set(row.key,row);
         waitingAcceptances.add(run);queueChanged();
         run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;waitingAcceptances.delete(run);
-            for(const row of entries) clearIntent(row);vscode.window.showWarningMessage(`${entries.map(row=>row.item.id).join('、')} 未接收：${reason}。`);run.progressDone?.();};
+            for(const row of entries) clearIntent(row);queueChanged();vscode.window.showWarningMessage(`${entries.map(row=>row.item.id).join('、')} 未接收：${reason}。`);run.progressDone?.();};
         if (busy || acceptanceJobs) void vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:`${entries.length} 项批量等待接收`,cancellable:true},async(_,token)=>{
             await new Promise(resolve=>{let subscription;run.progressDone=()=>{subscription?.dispose();resolve();};
                 subscription=token.onCancellationRequested(()=>run.cancel('已撤销待接收'));if(run.cancelled || token.isCancellationRequested){if(!run.cancelled)run.cancel('已撤销待接收');else run.progressDone();}});
@@ -1830,7 +1865,11 @@ function createInlineReview(vscode, context, execute = run) {
             const state = await backend(c, ['status']);
             const rows=reconcileBatch(attempt,c,uncertainBatches.get(key)===attempt && !busy && activeScope &&
                 sameFile(activeScope.repo,c.repo) && activeScope.owner===c.owner && batch===session ? state : undefined);
-            if (rows.every(row=>row.result!=='证据不足')) uncertainBatches.delete(key);
+            if (rows.every(row=>row.result!=='证据不足')) {
+                uncertainBatches.delete(key);
+                rememberDecisions(rows.filter(row=>row.result==='该版本及方案已接收').map(row=>({...c,...row})),session);
+                queueChanged();
+            }
             return rows;
         },
         relocate: c => exclusive(() => relocate(c)),

@@ -215,7 +215,7 @@ function createWorkbench(vscode, context, services) {
     const postponed = c => context.workspaceState.get('reviewPostponed', {})[queueKey(c)] || [];
     const directory = (scope = active) => {
         const set = new Set(scope && services.session && context.workspaceState ? postponed(scope) : []);
-        return services.directory().filter(item => lastRecords.has(item.id)).map(item => {
+        return services.directory().filter(item => lastRecords.has(item.id) && !services.acceptPending?.(scope,item.id)).map(item => {
             const record = lastRecords.get(item.id), unbound = !(record.data.edit.questions || []).length;
             return {...item, postponed: set.has(item.id), ...(unbound && record.c.version === item.version ? {versions:record.data.edit.versions, generation:record.data.edit.generation, card:{original:record.data.original,options:options(record.data),fact_evidence:record.data.fact_evidence || [],excerpt_views:record.data.excerpt_views || [],excerpt_conflict:record.data.excerpt_conflict,postponed:set.has(item.id)}} : {})};
         });
@@ -1097,7 +1097,7 @@ function createWorkbench(vscode, context, services) {
                     throw new Error('当前项已更新，旧操作已停止；请核对新版。');
                 if (dirty || noteDirty) throw new Error('请先保存候选和返修要求，再接收。');
                 if (!options(loaded).some(o => o.label === message.option)) throw new Error('请选择具体接收方案。');
-                const c={...active,option:message.option,workbench:true}, ticket=captureAdvance(c);
+                const c={...active,option:message.option,workbench:true,reviewCard:loaded}, ticket=captureAdvance(c);
                 const operation=services.accept(c);
                 post({type:'result',message:`${c.id}（${c.option}）待接收。`});
                 void operation.then(result=>{
@@ -1334,7 +1334,7 @@ function createWorkbench(vscode, context, services) {
                     if (dirty || noteDirty) throw new Error('候选已保存；保存期间产生的新草稿尚未保存，未接收。');
                     try {
                         if (services.acceptPending) {
-                            const target={...active,option:message.option,workbench:true};
+                            const target={...active,option:message.option,workbench:true,reviewCard:loaded};
                             const operation=services.accept(target);
                             post({type:'result',message:`方案已保存；${target.id}（${target.option}）待接收。`});
                             void operation.catch(error=>vscode.window.showErrorMessage(`${target.id} 未接收：${error.message}`));
@@ -1620,7 +1620,7 @@ function createWorkbench(vscode, context, services) {
         titles() {post({type:'titles', location: loaded?.edit.display_location || loaded?.edit.location, directory:directory()});},
         titleStatus(message) {post({type:'titleStatus',message});},
         backupStatus(value) {post({type: 'backupStatus', ...value});},
-        queueStatus() {if(active && services.queueState) post({type:'queueStatus',...services.queueState(active)});},
+        queueStatus() {if(active && services.queueState) {post({type:'queueStatus',...services.queueState(active)});post({type:'directory',directory:directory()});}},
         syncStatus(scope, message) {if (active && active.repo===scope.repo && active.owner===scope.owner) post({type:'syncStatus',message});},
         updateStyle() {if (active) post({type: 'style', style: services.style()});},
         settingsChanged() {if (active) {translationEpoch++; questionVisible.clear(); post({type:'questionTranslationReset'}); autoTranslate();}},
