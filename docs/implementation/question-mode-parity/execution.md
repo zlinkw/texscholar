@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### BO-R2 批量接收再次报告忙碌（待总控复审）
+
+用户现场先行操作未知，不能断言其原因。隔离宿主经公开入口复现三类可达阻挡：所选项只读准备未完成时，底部勾选及中央目录首次接收均被拒绝、未调用决定写入（`BO-r2-red` exit 1）；正文同步写入进行时两个入口均立即拒绝（`BO-r2-sync-red` exit 1）；前一批已保存但只读刷新未结束时另一批被拒绝（`BO-r2-refresh-red` exit 1）。准备与打开审核页不再占写锁；提交保存后释放本次锁，不释放其他写入的锁。同步期间允许保留一次明确的批量接收意图并提示等待，冻结原项目、批次、项目版本和选项，同步成功后重新核对上下文、草稿、缓冲及版本，只执行一次；同步失败或状态变化则停止，真正并发写入和重复意图仍拒绝。保留草稿定位、陈旧版本和保存后刷新失败提示。
+
+`BO-r2-functional`、`BO-r2-navigation2`、`BO-r2-wait-guards` 与 `BO-r2-refresh-ownership` 分别验证两入口、浏览读取、同步等待、选择冻结、重复操作、版本／批次／脏缓冲变化、同步失败及锁归属，exit 0；最终产品源码对应 `BO-r2-regression` 229 项 exit 0，后续仅补充测试断言并单独通过，既有性能用例未执行。`BO-r2-headless2` 渲染实际审核页并用消息桥核中央范围全选、同步中接收按钮可用及仅发送一次，exit 0、截图已实看；KaTeX 本地 URI 被拒，未验证公式或用户 Stable 全链。`BO-r2-headless` 首轮交互断言通过但宿主消息尚未结束便关闭页面，外层 exit 1；修正等待后以 headless2 为准。`BO-r2-sync-green` 和 green2 曾因新增自检误把中央页自身操作当并发而失败，已修正；`BO-r2-navigation` 夹具等待互相依赖而中断，修正后 navigation2 通过。所有过程保留于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BO-r2-*`；未触真实论文、用户窗口或默认管道，未跑性能或删除。
+
 ### BO 批量接收忙碌提示与草稿定位（集中复审通过，已发行安装）
 
 BO 和 BO-R1 集中复审通过。0.9.108 唯一构建源码 `b922f9b36a4d34111bf394a092428e88b567e516`；版本资格、隔离 MCP 初始化／工具列表／上下文及七项发行工具测试均 exit 0，`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.108` 对象 `51de15f80e25c974e39738de32b8caf44de09dea` 指向该源码，注释记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.108) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `a7c2417569e44951c1b2140930a45ba487a2a530085443b866ef04fb0bf0668a`，源码包 `f7ac5aff39f3295beeebbf9866ce141a89172bb09e6c67053cb5869bfa23889b`，SHA256SUMS `5a2f7e6d53d2bb6fc251a3256bc354177c73e7e2500ab554c112bae1048baa5c`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.108、source=vsix、pinned；安装出现 Node DEP0169 警告。安装脚本准备时一次因工作目录尚不存在未能创建进程，建立目录后实际安装成功。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BO-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保留且未入包。

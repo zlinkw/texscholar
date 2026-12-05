@@ -278,12 +278,12 @@ function buttons() {
     $('note').readOnly = !!waiting;
     $('blockSource').readOnly = !!waiting;
     for (const b of document.querySelectorAll('[data-action="newNote"],[data-action="cancelNote"],[data-action="editNoteOpen"]')) b.disabled = waiting;
-    for (const button of document.querySelectorAll('button[data-write]')) button.disabled = waiting || coordinating || unavailable || conflict;
+    for (const button of document.querySelectorAll('button[data-write]')) button.disabled = waiting || coordinating && button.dataset.action !== 'acceptBatch' || unavailable || conflict;
     for (const button of document.querySelectorAll('button[data-action]')) {
         if (actionNames[button.dataset.action] || button.dataset.action === 'directory') button.disabled =
-            !!(waiting && !passiveActions.has(button.dataset.action) && button.dataset.action !== 'directory') || !!(button.hasAttribute('data-write') && (coordinating || unavailable || conflict));
+            !!(waiting && !passiveActions.has(button.dataset.action) && button.dataset.action !== 'directory') || !!(button.hasAttribute('data-write') && (coordinating && button.dataset.action !== 'acceptBatch' || unavailable || conflict));
         if (passiveActions.has(button.dataset.action)) button.disabled = sideBusy.has(button.dataset.action);
-        if (coordinating && coordinatedWrites.has(button.dataset.action)) button.disabled = true;
+        if (coordinating && coordinatedWrites.has(button.dataset.action) && button.dataset.action !== 'acceptBatch') button.disabled = true;
     }
     if (data?.source_match === false) for (const b of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"],[data-action="preview"],[data-action="pdf"]')) b.disabled = true;
     $('acceptRecommended').disabled ||= !options.some(o => o.label === 'A');
@@ -526,7 +526,7 @@ function selectedCount() {
         heading.textContent=group.file+' · 同一插入位置 · '+group.items.map(item=>item.selected.id+'('+item.selected.option+')').join(' → ')+'；实际接收仍会核对来源。';
         text.textContent=group.items.map(item=>item.after).join('');insertionPreview.append(heading,text);
     }
-    accept.disabled = !batchSelection.size || !!stale.length || !!waiting || coordinating || unavailable || conflict;
+    accept.disabled = !batchSelection.size || !!stale.length || !!waiting || unavailable || conflict;
     accept.title = !batchSelection.size ? '请先选择要接收的审核项及方案。' : stale.length ? '请定位并重新选择所有失效项，或明确取消选择。' : '接收所选项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     const inQuestion = questionItemIds();
     const scoped = [...batchSelection.values()].filter(item=>inQuestion.has(item.id));

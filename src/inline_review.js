@@ -261,6 +261,7 @@ function createInlineReview(vscode, context, execute = run) {
         return target.editor;
     }
     let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, syncDeadline, syncInFlight=false, writeEpoch=0, openRequest=0, renderedOwnerHash, refreshChain = Promise.resolve();
+    let syncWait, pendingBatch = false;
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
@@ -772,6 +773,8 @@ function createInlineReview(vscode, context, execute = run) {
                         if (watchedScope !== scope || batch !== session) break;
                         if (busy) {for (const file of files) changedFiles.add(file); break;}
                         busy = true;
+                        let finishSyncWait, syncCompleted = false;
+                        syncWait = new Promise(resolve => {finishSyncWait = resolve;});
                         syncInFlight=true;publishSyncStatus();
                         const coordinatingScope = {...scope};
                         workbench.coordinating(coordinatingScope, true);
@@ -791,8 +794,9 @@ function createInlineReview(vscode, context, execute = run) {
                                 const record = [...records.values()].find(r => sameFile(file, path.join(r.c.repo, r.data.edit.file)));
                                 if (record && crypto.createHash('sha256').update(record.data.source.text, 'utf8').digest('hex') !== revision) deferredFiles.add(file);
                             }
+                            syncCompleted = true;
                         }
-                        finally {if (syncWriteHeld) busy = false;syncInFlight=false;publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
+                        finally {if (syncWriteHeld) busy = false;syncInFlight=false;syncWait=undefined;finishSyncWait(syncCompleted);publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
                     if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
@@ -1091,7 +1095,7 @@ function createInlineReview(vscode, context, execute = run) {
             {git: cfg.get('gitPath', 'git'), gh: cfg.get('ghPath', 'gh'), python: cfg.get('pythonPath', 'python'), storage:context.globalStorageUri?.fsPath},
             value => diagnostics?.appendLine(JSON.stringify({stage:'git_backup',...value})), undefined, trigger);
     }
-    async function acceptBatch(items, session, verifyScope) {
+    async function acceptBatch(items, session, verifyScope, ownWorkbench = false, releaseWrite) {
         if (!Array.isArray(items) || !items.length) throw new Error('请明确选择接收项及方案。');
         const c = decisionContext(items[0]);
         workbench.assertAcceptable(items);
@@ -1113,7 +1117,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (!edit || !OPEN.has(edit.status) || edit.versions.at(-1) !== item.version) throw new Error('选中项已变化：' + item.id + '；未接收任何项。');
             cleanBuffers(c, edit.file);
         }
-        if (verifyScope) {verifyScope(); workbench.assertBatchSafe();}
+        if (verifyScope) {verifyScope(); workbench.assertBatchSafe(ownWorkbench);}
         workbench.assertAcceptable(items);
         let result;
         uncertainBatch = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
@@ -1131,6 +1135,7 @@ function createInlineReview(vscode, context, execute = run) {
         acceptedNotice(c,session,completed.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
         rememberAcceptedPDFs(c,session,jobs);
         scheduleBackup(c);
+        releaseWrite?.();
         try {
             await invalidateReviewPDF(completed, session, true);
             if (result.cards_error) throw new Error(result.cards_error);
@@ -1175,9 +1180,10 @@ function createInlineReview(vscode, context, execute = run) {
         }
         return [...unique.values()];
     }
-    async function selectedBatch(action, clicked, supplied) {
+    async function selectedBatch(action, clicked, supplied, captured, releaseWrite) {
         const request=action==='prepare' ? ++openRequest : undefined;
-        const items = selectedReviewItems(clicked, supplied), c = decisionContext(items[0]), session = items[0].session;
+        const epoch=writeEpoch;
+        const items = captured || selectedReviewItems(clicked, supplied), c = decisionContext(items[0]), session = items[0].session;
         const checkScope = () => {
             if (!session || batch !== session || !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner ||
                 items.some(item => !sameFile(item.repo,c.repo) || item.owner !== c.owner || item.session !== session))
@@ -1186,6 +1192,7 @@ function createInlineReview(vscode, context, execute = run) {
         checkScope();
         workbench.assertBatchSafe();
         const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
+        if (action==='prepare' && (request!==openRequest || busy || epoch!==writeEpoch)) return;
         if (state.session !== session) throw new Error('审核批次已变化，请重新选择；未更改任何项。');
         for (const item of items) {
             const record = records.get(item.id), edit = state.edits[item.id];
@@ -1200,7 +1207,7 @@ function createInlineReview(vscode, context, execute = run) {
             await workbench.showSelection(items, session);
             return;
         }
-        if (action === 'accept') return acceptBatch(items.map(item => ({...item, option:'A'})), session, checkScope);
+        if (action === 'accept') return acceptBatch(items.map(item => ({...item, option:'A'})), session, checkScope, false, releaseWrite);
         if (action === 'delete') {
             const choice = await vscode.window.showWarningMessage(`删除所选 ${items.length} 项：${items.map(item => item.id).join('、')}？`,
                 {modal:true, detail:'将删除审核项及其候选和批注，保留当前正文和已接收成果。'}, '删除审核项');
@@ -1308,7 +1315,20 @@ function createInlineReview(vscode, context, execute = run) {
     async function exclusive(action) {
         if (busy) throw new Error('另一项审核或正文同步操作正在进行；本次操作未执行，请等待完成后核对状态。');
         busy = true;
-        try {return await action();} finally {busy = false; await flushRefresh();}
+        let held = true;
+        const release = () => {if (held) {held = false;busy = false;void flushRefresh();}};
+        try {return await action(release);} finally {if (held) {busy = false; await flushRefresh();}}
+    }
+    async function batchExclusive(action) {
+        if (pendingBatch) throw new Error('已有批量接收正在等待正文同步；本次操作未执行。');
+        if (busy && syncWait) {
+            pendingBatch = true;
+            vscode.window.showInformationMessage('正在等待正文同步完成，将重新核对所选项后接收。');
+            try {
+                if (!await syncWait) throw new Error('正文同步未完成；未接收，请核对状态后重试。');
+            } finally {pendingBatch = false;}
+        }
+        return exclusive(action);
     }
     function feedbackRows(state) {
         return Object.entries(state.edits).flatMap(([id, edit]) => {
@@ -1527,7 +1547,15 @@ function createInlineReview(vscode, context, execute = run) {
         manageFeedback: (c, items, session, action) => exclusive(() => manageFeedback(c, items, session, action)),
         accept: c => exclusive(() => accept(c)), reject: c => exclusive(() => reject(c)),
         queueChanged: updateList,
-        acceptBatch: (items, session) => exclusive(() => acceptBatch(items, session)),
+        acceptBatch: (items, session) => {
+            const origin = {...workbench.active};
+            return batchExclusive(release => acceptBatch(items, session, () => {
+                const c = items[0], shown = workbench.active;
+                if (!c || !shown || !sameFile(shown.repo,origin.repo) || shown.owner !== origin.owner || shown.id !== origin.id || shown.version !== origin.version ||
+                    !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner || batch !== session)
+                    throw new Error('项目或审核批次已变化，请重新选择；未接收任何项。');
+            }, true, release));
+        },
         async checkLastBatch(c) {
             const attempt = uncertainBatch;
             if (!attempt) return [];
@@ -2012,7 +2040,7 @@ function createInlineReview(vscode, context, execute = run) {
             finally { if (!displayOnly) {busy = false; await flushRefresh();} }
         }));
     }
-    command('localLatex.inlineReview', () => select());
+    command('localLatex.inlineReview', () => select(), true);
     command('localLatex.adaptOldFeedback', async () => {
         const navigation = workbench.navigationEpoch;
         const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
@@ -2139,17 +2167,24 @@ function createInlineReview(vscode, context, execute = run) {
         workbench.focusQuestion(target);
     }, true);
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkReviewBeforeReload', () => workbench.assertReloadSafe()));
-    command('localLatex.inlineReviewAt', c => open(c));
+    command('localLatex.inlineReviewAt', c => open(c), true);
     command('localLatex.inlineNext', arg => select(true, arg), true);
     command('localLatex.inlineSelectCard', openWorkbench, true);
     command('localLatex.inlineAccept', accept);
     command('localLatex.inlineReject', reject);
-    command('localLatex.reviewListAccept', (item, items) => selectedBatch('accept', item, items));
-    command('localLatex.reviewListPrepare', (item, items) => selectedBatch('prepare', item, items));
+    command('localLatex.reviewListAccept', (item, items) => {
+        const captured=selectedReviewItems(item,items);
+        return batchExclusive(release => selectedBatch('accept', undefined, undefined, captured, release));
+    }, true);
+    command('localLatex.reviewListPrepare', (item, items) => selectedBatch('prepare', item, items), true);
     command('localLatex.reviewListReject', (item, items) => selectedBatch('reject', item, items));
     command('localLatex.reviewListDelete', (item, items) => selectedBatch('delete', item, items));
     for (const [name, action] of [['Prepare','prepare'],['Accept','accept'],['Reject','reject'],['Delete','delete']])
-        command('localLatex.reviewChecked' + name, () => selectedBatch(action));
+        command('localLatex.reviewChecked' + name, () => {
+            if (action !== 'accept') return selectedBatch(action);
+            const captured=selectedReviewItems();
+            return batchExclusive(release => selectedBatch(action, undefined, undefined, captured, release));
+        }, action === 'prepare' || action === 'accept');
     command('localLatex.inlineAnnotate', annotate);
     command('localLatex.inlineEditCandidate', arg => openWorkbench(contextFor(arg)), true);
     command('localLatex.prepareReviewBlock', () => exclusive(async () => {
