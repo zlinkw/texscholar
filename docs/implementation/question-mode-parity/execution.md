@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### 0.9.113 发行与安装
+
+BS 通过集中复审，唯一版本源码 `686f831ba3d65ece7807e15bce26ca9abe610824`。资格、七项发行工具测试与专属 FakeHost、虚构根及非默认管道下真实 MCP stdio 初始化、列工具、读取上下文均 exit 0；唯一正式构建 exit 0。源码包成员与该提交字节一致，运行资源入包，三个既有未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BS113-delivery-*` 及 `BS113-artifacts.json`。
+
+附注标签 `v0.9.113` 指向该源码并含双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.113) 三附件 API 摘要与本地一致：VSIX `6a45c0d7212ad7bea8155a9124e6b56beac8647434bf5d40dbf6fa8fa5248d6b`，源码包 `c50c73e6d8b635734018c668cf7001f496fa2458d1acdfe88e7b44ddaf739de2`，SHA256SUMS `7439229d930815dc2880c2996135e3a56cf9982f44ad0e2b5942938c2f9c48fe`。Stable CLI 无 force 安装同一 VSIX exit 0；CLI、manifest 和 extensions.json 核对 0.9.113、source=vsix、pinned，stderr 有 Node DEP0169 警告。未做包后冒烟或重载，活动宿主及 MCP 加载状态未知；真实用户 pk、pl 及其他分组形式未验证。
+
 ### BS 审核 PDF 分组边界（待集中复审）
 
 用户报告 `pk,pl` 的比较范围从未闭合分组内部开始；未读取现场稿，无法确定现场候选或 AI 的具体问题。`BS-pdf-red6` 在支持的旧嵌入状态和真实 preview 中复现同一文案：虚构原稿与替换后的完整稿均先经 pdflatex exit 0，两个候选处在跨段的独立颜色组内。`BS-pdf-sidecar-red` 在正常 sidecar 固定块入口复现相邻完整颜色组的未修改边缘被误纳入上下文，exit 1；采用冻结基线的原 paragraph_span。两种都是已证实的插件比较范围缺口，不据此推断用户现场原因。
