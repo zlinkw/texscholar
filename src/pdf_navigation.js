@@ -54,25 +54,25 @@ async function openFloating(vscode, uri, detachExisting = false) {
     if (!active || !samePath(active.fsPath, uri.fsPath)) throw new Error('目标 PDF 尚未激活，未移动其他编辑器。');
     await vscode.commands.executeCommand(move);
 }
-function openPDFGroup(vscode, files, check = () => {}, anchors = files) {
+function openPDFGroup(vscode, files, check = () => {}, anchors = files, activateExisting = false) {
     const previous = pdfGroupWrites.get(vscode) || Promise.resolve();
-    const task = previous.then(() => openPDFGroupNow(vscode, files, check, anchors), () => openPDFGroupNow(vscode, files, check, anchors));
+    const task = previous.then(() => openPDFGroupNow(vscode, files, check, anchors, activateExisting), () => openPDFGroupNow(vscode, files, check, anchors, activateExisting));
     pdfGroupWrites.set(vscode, task);
     return task.finally(() => {if (pdfGroupWrites.get(vscode) === task) pdfGroupWrites.delete(vscode);});
 }
-async function openPDFGroupNow(vscode, files, check, anchors) {
+async function openPDFGroupNow(vscode, files, check, anchors, activateExisting) {
     const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs);
     const find = file => tabs().find(tab => tab.input?.uri && samePath(tab.input.uri.fsPath, file));
     let anchor = files.map(find).find(Boolean) || anchors.map(find).find(Boolean);
     for (const file of files) {
         check();
         const uri = vscode.Uri.file(file), existing = find(file);
-        if (existing) {
+        if (existing && activateExisting) {
             await vscode.commands.executeCommand('vscode.openWith', uri, 'latex-workshop-pdf-hook', {viewColumn: existing.group.viewColumn, preview: false});
-        } else if (anchor) {
+        } else if (!existing && anchor) {
             if (anchor.group.viewColumn === undefined) throw new Error('无法定位现有 PDF 窗口的标签组，未创建重复窗口。');
             await vscode.commands.executeCommand('vscode.openWith', uri, 'latex-workshop-pdf-hook', {viewColumn: anchor.group.viewColumn, preview: false});
-        } else {
+        } else if (!existing) {
             await openFloating(vscode, uri, true);
         }
         const opened = find(file);
@@ -112,7 +112,7 @@ async function locate(vscode, context, metaFile, c, anchors = []) {
     }
     if (crypto.createHash('sha256').update(await fs.readFile(meta.pdf)).digest('hex') !== meta.pdf_digest)
         throw new Error('审核 PDF 与定位元数据版本不一致，请重新生成／更新；未猜测位置。');
-    await openPDFGroup(vscode, [meta.pdf], () => {}, anchors);
+    await openPDFGroup(vscode, [meta.pdf], () => {}, anchors, true);
     const synctex = vscode.workspace.getConfiguration('latex-workshop').get('synctex.path', 'synctex');
     const stdout = await new Promise((resolve, reject) => cp.execFile(synctex,
         ['view', '-i', `${item.line}:0:${item.file}`, '-o', meta.compiled_pdf],

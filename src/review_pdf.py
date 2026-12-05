@@ -1135,7 +1135,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if len(slots) != len(set(slots)):
             raise ValueError('空插入槽与另一审核项的实际修改范围重叠；已保留原 PDF，请核对范围。')
         stack, container_ranges, cursor = [], [], 0
-        while slots and cursor < len(original):
+        split_context = bool(slots) or any(span['edit'].get('whole_response') for span in spans)
+        while split_context and cursor < len(original):
             if stack and stack[-1][0] in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
                 closing = r'\end{' + stack[-1][0] + '}'
                 at = original.find(closing, cursor)
@@ -1179,6 +1180,13 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                         span['start'] = inside
                     if span['end'] >= end:
                         span['end'] = closing
+                # A separate full-response span may also clip comparison context
+                # inside a text wrapper. Keep that wrapper in the outer document.
+                if inside <= edit['start'] <= edit['end'] <= closing:
+                    if span['start'] <= opening and inside <= span['end'] <= closing:
+                        span['start'] = inside
+                    if inside <= span['start'] <= closing and span['end'] >= end:
+                        span['end'] = closing
         for span in sorted(spans, key=lambda s: (s['start'], not s['slot'])):
             a, b, slot, edit = span['start'], span['end'], span['slot'], span['edit']
             if blocks and a <= blocks[-1]['end'] and not (slot or blocks[-1]['slot']):
@@ -1188,6 +1196,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         reviewed = original
         for block in reversed(blocks):
             a, b = block['start'], block['end']
+            context['id'] = ','.join(edit['id'] for edit in block['edits'])
             chunks = []
             for n, unit in enumerate(review_units(original[a:b], block['edits'], a, containers=containers)):
                 old_sentence, new_sentence = unit['before'], unit['after']

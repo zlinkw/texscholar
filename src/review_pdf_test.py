@@ -332,6 +332,41 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_neighboring_response_group_keeps_outer_environment_in_pdf(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        reply=self.root/'reply.tex'
+        reply.write_text('\\documentclass{article}\n\\newenvironment{doneissue}{}{ }\n\\begin{document}\n'
+            '\\begin{doneissue}\nFirst fictional response.\n\nSecond fictional response.\n\\end{doneissue}\n'
+            '\\begin{doneissue}\nNeighbor remains.\n\\end{doneissue}\n\\end{document}\n',encoding='utf-8',newline='')
+        (self.root/'review.txt').write_text('First fictional question.\nSecond fictional question.\n',encoding='utf-8')
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        ids=[]
+        for number,old,new in [('1','First fictional response.','First revised response.'),
+                               ('2','Second fictional response.','Second revised response.\\par Additional detail.')]:
+            question={'id':'R1-Q'+number,'file':'review.txt','quote':('First' if number=='1' else 'Second')+' fictional question.'}
+            r=review();source=r.read('reply.tex');start=source.index(old);end=source.index('\n',start)+1
+            changed,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source),'questions':[question]});r.persist(changed,digest(r.raw))
+            r=review();changed,item=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':old,'after':new,'questions':[question]});r.persist(changed,digest(r.raw));ids.append(item['id'])
+        r=review();before=(reply.read_bytes(),r.raw);version=r.state['edits'][ids[0]]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        derived=(Path(result['output'])/'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
+        text=' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for value in ('First revised response.','Second revised response.','Additional detail.','Neighbor remains.'):
+            self.assertIn(value,' '.join(text.split()))
+        self.assertEqual(derived.count('\\begin{doneissue}'),2);self.assertEqual(derived.count('\\end{doneissue}'),2)
+        self.assertEqual(set(result['shown_ids']),set(ids));self.assertEqual((reply.read_bytes(),review().raw),before)
+        self.assertTrue(Path(result['pdf']).is_file())
+        protected=[Path(result['pdf']),Path(result['navigation']),Path(result['pdf']).with_suffix('.synctex.gz')]
+        saved={file:file.read_bytes() for file in protected}
+        reply.write_text(reply.read_text(encoding='utf-8').replace('\\end{doneissue}','',1),encoding='utf-8',newline='')
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            with self.assertRaisesRegex(ValueError,'未闭合环境'):
+                preview(self.root,'.codex-review/state.json',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        self.assertEqual({file:file.read_bytes() for file in protected},saved)
+
     def test_grouped_list_insertion_in_actual_pdf(self):
         from unittest.mock import patch
         from source_review import Review,digest

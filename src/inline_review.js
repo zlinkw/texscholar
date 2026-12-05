@@ -2077,7 +2077,7 @@ function createInlineReview(vscode, context, execute = run) {
             const activeRoot = active && rootFor(active.data.edit.file);
             const focused = activeRoot && ordered.find(row => !row.target.sourceOnly && sameFile(row.target.document,path.join(c.repo,activeRoot)));
             if (focused && (!currentRoot || !sameFile(focused.target.document,currentRoot)))
-                await require('./pdf_navigation').openPDFGroup(vscode, [focused.pdf], ensureCurrent);
+                await require('./pdf_navigation').openPDFGroup(vscode, [focused.pdf], ensureCurrent, [focused.pdf], true);
         }
         const message = targets.map((target,i) => {
             const failure = failures.find(row => sameFile(row.document,target.document) && row.source_only === target.sourceOnly);

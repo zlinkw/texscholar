@@ -124,10 +124,10 @@ test('review navigation uses actual SyncTeX coordinates and recognizes only stab
 test('opening a PDF group stops before activating another tab when its scope changes', async () => {
     const {openPDFGroup} = require('./pdf_navigation');
     const group = {viewColumn:1,tabs:[]}, calls=[];
-    for (const file of ['/fixture/a.pdf','/fixture/b.pdf']) group.tabs.push({input:{uri:{scheme:'file',fsPath:file}},group});
-    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>calls.push(args)}};
+    group.tabs.push({input:{uri:{scheme:'file',fsPath:'/fixture/anchor.pdf'}},group});
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>{calls.push(args);group.tabs.push({input:{uri:args[1]},group});}}};
     let checks=0;
-    await assert.rejects(openPDFGroup(vscode,['/fixture/a.pdf','/fixture/b.pdf'],()=>{if(++checks===2) throw Error('project changed');}),/project changed/);
+    await assert.rejects(openPDFGroup(vscode,['/fixture/a.pdf','/fixture/b.pdf'],()=>{if(++checks===2) throw Error('project changed');},['/fixture/anchor.pdf']),/project changed/);
     assert.deepEqual(calls.map(call=>call[1].fsPath),['/fixture/a.pdf']);
 });
 test('locating a closed PDF reuses a live sibling group without opening siblings', async () => {
@@ -140,6 +140,26 @@ test('locating a closed PDF reuses a live sibling group without opening siblings
     assert.equal(calls.length,1);
     assert.equal(calls[0][1].fsPath,target);
     assert.equal(calls[0][3].viewColumn,6);
+});
+test('opening all PDFs reuses live tabs and opens only missing targets', async () => {
+    const {openPDFGroup}=require('./pdf_navigation');
+    const files=['/fixture/a.pdf','/fixture/b.pdf','/fixture/c.pdf','/fixture/d.pdf'];
+    for(const count of [1,2,3,4]) {
+        const group={viewColumn:6,tabs:[]},other={viewColumn:7,tabs:[]},calls=[];
+        for(const [i,file] of files.slice(0,count).entries()) {const target=i===2?other:group;target.tabs.push({input:{uri:{scheme:'file',fsPath:file}},group:target});}
+        const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group,other]}},commands:{executeCommand:async(...args)=>{
+            calls.push(args);if(args[0]==='vscode.openWith')group.tabs.push({input:{uri:args[1]},group});
+        }}};
+        await openPDFGroup(vscode,files);assert.deepEqual(calls.map(c=>c[1].fsPath),files.slice(count));
+        assert(calls.every(c=>c[3].viewColumn===6));calls.length=0;await openPDFGroup(vscode,files);assert.deepEqual(calls,[]);
+    }
+});
+test('PDF location can activate an existing target in its own group', async () => {
+    const {openPDFGroup}=require('./pdf_navigation');const group={viewColumn:7,tabs:[]},calls=[];
+    const file='/fixture/existing-review.pdf';group.tabs.push({input:{uri:{scheme:'file',fsPath:file}},group});
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>calls.push(args)}};
+    await openPDFGroup(vscode,[file],()=>{},[file],true);
+    assert.equal(calls.length,1);assert.equal(calls[0][1].fsPath,file);assert.equal(calls[0][3].viewColumn,7);
 });
 test('simultaneous group and target openings serialize their live tab lookup', async () => {
     const {openPDFGroup} = require('./pdf_navigation');
