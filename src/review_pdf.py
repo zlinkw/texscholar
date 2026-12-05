@@ -143,6 +143,39 @@ def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
             continue
         if first < a < last or first < b < last:
             a, b = min(a, first), max(b, last)
+    # A standalone colour declaration can wrap several otherwise independent
+    # paragraphs. Keep its braces and declaration in the original document.
+    openings = list(re.finditer(r'(?m)^\{\\color\{[A-Za-z]+\}[ \t]*\r?\n', text[lower:upper]))
+    if openings:
+        from review_blocks import safe_boundaries
+        try:
+            safe = safe_boundaries(text)
+        except ValueError:
+            safe = set()
+        for opening in openings:
+            first = lower + opening.start()
+            previous = text[lower:first].rstrip().splitlines()
+            previous = previous[-1].strip() if previous else r'\begin{document}'
+            environment = re.fullmatch(r'\\begin\{([A-Za-z*]+)\}', previous)
+            standalone = environment and (environment[1] == 'document' or environment[1] in containers)
+            if first not in safe or '%' in previous or not (standalone or re.search(r'[.!?]$', previous)):
+                continue
+            try:
+                last = group_end(text, first)
+            except Conflict:
+                continue
+            inner = first + opening.end() - opening.start()
+            if not re.match(r'[ \t]*(?:\r?\n|$)', text[last:]) or text[text.rfind('\n', first, last - 1) + 1:last - 1].strip():
+                continue
+            content = text[inner:last - 1]
+            if '$' in content or any(token in content for token in (r'\(', r'\[', r'\begin', r'\verb')):
+                continue
+            if inner <= start <= end <= last - 1:
+                a, b = max(a, inner), min(b, last - 1)
+            elif last <= start and first < a < last:
+                a = last
+            elif end <= first and first < b < last:
+                b = first
     return a, b
 
 

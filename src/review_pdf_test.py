@@ -13,6 +13,21 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_color_group_clipping_requires_standalone_safe_text(self):
+        from review_pdf import paragraph_span
+        head='\\begin{document}\n'
+        tail='\n\\end{document}'
+        body='{\\color{black}\nFirst.\n\nSecond.\n}\n'
+        text=head+body+tail
+        start=text.index('Second.');end=start+len('Second.')
+        a,b=paragraph_span(text,start,end)
+        self.assertEqual(text[a:b].strip(),'Second.')
+        for prefix, group in [(r'\longargument'+'\n',body), (r'\longargument'+'\n% A comment.\n',body), ('',body.replace('Second.','Second $x$.'))]:
+            text=head+prefix+group+tail;start=text.index('Second');end=text.index('.',start)+1
+            a,b=paragraph_span(text,start,end)
+            self.assertNotEqual(text[a:b].strip(),text[start:end])
+            with self.assertRaises(ValueError): sentences(text[a:b])
+
     def test_source_graph_uses_literal_role_includes_and_ignores_verbatim(self):
         from review_pdf import source_graph
         files={Path('main.tex'):b'\\input sections/plain\n\\import{sections/}{first}\n\\include{ordinary}\n\\subfile{other}\n% \\input{ignored}\n\\begin{verbatim}\n\\input{ignored}\n\\end{verbatim}\n',
@@ -332,6 +347,78 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_multi_paragraph_brace_group_in_actual_response_pdf(self):
+        import subprocess
+        from unittest.mock import patch
+        from source_review import Review, digest, Conflict
+        reply = self.root/'reply.tex'
+        prefix = reply.read_text(encoding='utf8').split('\\documentclass',1)[0]
+        original = ('\\documentclass{article}\n\\usepackage{xcolor}\n\\begin{document}\n'
+                    '{\\color{black}\nFirst fictional response.\n\nSecond fictional response.\n}\n\n'
+                    'Neighbor remains.\n\\end{document}\n')
+        proposed = original.replace('First fictional response.', 'First revised response.').replace('Second fictional response.', 'Second revised response.')
+        for name, text in [('original', original), ('proposed', proposed)]:
+            tex = self.root/(name+'.tex'); tex.write_text(text, encoding='utf8')
+            result = subprocess.run([str(BIN/('pdflatex'+EXE)), '-interaction=nonstopmode', '-halt-on-error', tex.name], cwd=self.root, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout.decode('utf8', errors='replace'))
+        reply.write_text(prefix+original, encoding='utf8', newline='')
+        (self.root/'review.txt').write_text('First question.\nSecond question.\n', encoding='utf8')
+        def review(): return Review(self.root, 'reply.tex', 'missing-git')
+        ids = []
+        for number, old, new in [('1', 'First fictional response.', 'First revised response.'), ('2', 'Second fictional response.', 'Second revised response.')]:
+            question = {'id':'R1-Q'+number, 'file':'review.txt', 'quote':('First' if number=='1' else 'Second')+' question.'}
+            r=review(); changed,item=r.propose({'file':'reply.tex','kind':'response','before':old,'after':new,'questions':[question]}); r.persist(changed,digest(r.raw)); ids.append(item['id'])
+        r=review(); before=(reply.read_bytes(),r.raw); version=r.state['edits'][ids[0]]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'reply.tex',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
+        for value in ('First revised response.', 'Second revised response.', 'Neighbor remains.'):
+            self.assertIn(value,text)
+        self.assertEqual(set(result['shown_ids']),set(ids)); self.assertEqual((reply.read_bytes(),review().raw),before)
+        derived=(Path(result['output'])/'source/__codex_inline_review__.tex').read_text(encoding='utf8')
+        self.assertIn('{\\color{black}\n',derived)
+        navigation=json.loads(Path(result['navigation']).read_text(encoding='utf8'))
+        self.assertTrue(set(ids) <= set(navigation['targets']))
+        self.assertNotEqual(navigation['targets'][ids[0]]['line'],navigation['targets'][ids[1]]['line'])
+        protected=[Path(result['pdf']),Path(result['navigation']),Path(result['pdf']).with_suffix('.synctex.gz')]
+        saved={file:file.read_bytes() for file in protected}
+        reply.write_bytes(before[0].replace(b'\n}\n',b'\n',1))
+        try:
+            with patch('review_pdf.prune_build_cache',return_value=[]):
+                with self.assertRaises((ValueError,Conflict)):
+                    preview(self.root,'reply.tex',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+            self.assertEqual({file:file.read_bytes() for file in protected},saved)
+        finally:
+            reply.write_bytes(before[0])
+        r=review(); changed,item=r.propose({'after':'{Unclosed candidate.'},ids[1]); r.persist(changed,digest(r.raw))
+        r=review(); version=r.state['edits'][ids[1]]['versions'][-1]
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            with self.assertRaisesRegex(ValueError,'未包含完整分组'):
+                preview(self.root,'reply.tex',reply,ids[1],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        self.assertEqual({file:file.read_bytes() for file in protected},saved)
+
+    def test_neighboring_color_group_context_with_sidecar(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        reply=self.root/'reply.tex'
+        reply.write_text('\\documentclass{article}\n\\usepackage{xcolor}\n\\begin{document}\n'
+            '{\\color{black}\nFirst unchanged paragraph.\n\nSecond unchanged paragraph.\n}\n'
+            'Outside original response.\n\nNeighbor remains.\n\\end{document}\n',encoding='utf8',newline='')
+        (self.root/'review.txt').write_text('Fictional question.\n',encoding='utf8')
+        question={'id':'R1-Q1','file':'review.txt','quote':'Fictional question.'}
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();source=r.read('reply.tex');start=source.index('Outside original response.');end=source.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source),'questions':[question]});r.persist(changed,digest(r.raw))
+        r=review();changed,item=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Outside original response.','after':'Outside revised response.','questions':[question]});r.persist(changed,digest(r.raw))
+        r=review();version=r.state['edits'][item['id']]['versions'][-1];before=(reply.read_bytes(),r.raw)
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',reply,item['id'],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
+        for value in ('First unchanged paragraph.','Second unchanged paragraph.','Outside revised response.','Neighbor remains.'):
+            self.assertIn(value,text)
+        self.assertEqual((reply.read_bytes(),review().raw),before)
+
     def test_neighboring_response_group_keeps_outer_environment_in_pdf(self):
         from unittest.mock import patch
         from source_review import Review, digest

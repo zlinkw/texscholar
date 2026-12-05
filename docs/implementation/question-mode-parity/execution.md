@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+### BS 审核 PDF 分组边界（待集中复审）
+
+用户报告 `pk,pl` 的比较范围从未闭合分组内部开始；未读取现场稿，无法确定现场候选或 AI 的具体问题。`BS-pdf-red6` 在支持的旧嵌入状态和真实 preview 中复现同一文案：虚构原稿与替换后的完整稿均先经 pdflatex exit 0，两个候选处在跨段的独立颜色组内。`BS-pdf-sidecar-red` 在正常 sidecar 固定块入口复现相邻完整颜色组的未修改边缘被误纳入上下文，exit 1；采用冻结基线的原 paragraph_span。两种都是已证实的插件比较范围缺口，不据此推断用户现场原因。
+
+仅对可证实为独立正文、结构完整且不包含数学或不透明环境的字面颜色声明组，保留原有组和声明，修正组内段落或邻接组的上下文边界，不扩大候选编辑范围。命令参数、数学、未知及未闭合结构不套用该处理。`BS-pdf-final4` 真实 pdflatex、latexdiff、latexmk 验证两候选独立导航与颜色、邻文，损坏原组和非法候选均失败并保留已有 PDF、SyncTeX、导航，exit 0；`BS-pdf-final2` 真实 sidecar 邻组、`BS-pdf-final3` 原 BR 相邻回复与未闭合环境、`BS-pdf-units2` 23 项均 exit 0。业务导入前已核 FakeHost、精确虚构根和独立非默认 pipe；日志 `D:/latex-writing-checks/review-pdf-insertion-20261201/BS-pdf-*`。
+
+失败保留：red1 测试根环境变量缺失，red2/3 组内位置不满足固定块安全边界，red4/5 固定块组约束拒绝局部候选；green1 仅为早期不具备完整安全边界的实验，未采用。真实用户模板、宏参数和用户现场未验证；未发行、安装、删除、性能测试或重载。
+
 ### 0.9.112 发行与安装
 
 BQ-R3/R4、BR 与聚焦返修集中复审通过。唯一版本源码 `2fe2b8ab02633c9eb832477248e5dc7a46197a8f`，资格、七项发行工具测试及专属 FakeHost、虚构根和非默认管道上的真实 MCP stdio 初始化、列工具和读取上下文均 exit 0；唯一正式构建 exit 0。源码包成员与该提交字节一致，运行资源入包，三个既有未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BR112-delivery-*` 及 `BR112-artifacts.json`。
