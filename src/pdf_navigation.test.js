@@ -155,11 +155,19 @@ test('opening all PDFs reuses live tabs and opens only missing targets', async (
     }
 });
 test('PDF location can activate an existing target in its own group', async () => {
-    const {openPDFGroup}=require('./pdf_navigation');const group={viewColumn:7,tabs:[]},calls=[];
-    const file='/fixture/existing-review.pdf';group.tabs.push({input:{uri:{scheme:'file',fsPath:file}},group});
-    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group]}},commands:{executeCommand:async(...args)=>calls.push(args)}};
+    const {openPDFGroup}=require('./pdf_navigation');const main={viewColumn:1,tabs:[]},group={viewColumn:7,tabs:[]},calls=[];
+    const file='/fixture/existing-review.pdf';group.tabs.push({input:{uri:{scheme:'file',fsPath:file}},group});group.activeTab=group.tabs[0];
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[main,group],activeTabGroup:main}},commands:{executeCommand:async(...args)=>calls.push(args)}};
     await openPDFGroup(vscode,[file],()=>{},[file],true);
     assert.equal(calls.length,1);assert.equal(calls[0][1].fsPath,file);assert.equal(calls[0][3].viewColumn,7);
+});
+test('focusing an already active PDF does nothing and a closed target is not reopened', async () => {
+    const {openPDFGroup}=require('./pdf_navigation'),calls=[];
+    const group={viewColumn:7,tabs:[]},file='/fixture/existing-review.pdf',tab={input:{uri:{scheme:'file',fsPath:file}},group};
+    group.tabs.push(tab);group.activeTab=tab;
+    const vscode={Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:{all:[group],activeTabGroup:group}},commands:{executeCommand:async(...args)=>calls.push(args)}};
+    await openPDFGroup(vscode,[file],()=>{},[file],true,true);assert.deepEqual(calls,[]);
+    group.tabs=[];await assert.rejects(openPDFGroup(vscode,[file],()=>{},[file],true,true),/标签已关闭/);assert.deepEqual(calls,[]);
 });
 test('simultaneous group and target openings serialize their live tab lookup', async () => {
     const {openPDFGroup} = require('./pdf_navigation');

@@ -294,14 +294,20 @@ test('open all PDF entry reuses live tabs and opens only missing verified target
         const pdf=path.join(dir,`${stem}-${kind}.pdf`),bytes=Buffer.from('fixture '+stem+kind);fs.writeFileSync(pdf,bytes);
         fs.writeFileSync(pdf.replace(/\.pdf$/,'.json'),JSON.stringify({pdf,document:path.join(f.root,stem+'.tex'),pdf_digest:require('node:crypto').createHash('sha256').update(bytes).digest('hex')}),'utf8');files.push(pdf);
     }
-    const group=f.vscode.window.tabGroups.all[0],other={viewColumn:5,tabs:[]},calls=[];
+    const group=f.vscode.window.tabGroups.all[0],other={viewColumn:5,tabs:[]},calls=[];group.activeTab=group.tabs[0];
     group.tabs.push(...files.slice(0,2).map(fsPath=>({input:{uri:{scheme:'file',fsPath}},group})));
     other.tabs.push(...files.slice(2).map(fsPath=>({input:{uri:{scheme:'file',fsPath}},group:other})));f.vscode.window.tabGroups.all.push(other);
-    f.vscode.commands.executeCommand=async(...args)=>{calls.push(args);if(args[0]==='vscode.openWith')group.tabs.push({input:{uri:args[1]},group});};
+    f.vscode.commands.executeCommand=async(...args)=>{calls.push(args);if(args[0]==='vscode.openWith'){
+        const target=f.vscode.window.tabGroups.all.find(g=>g.viewColumn===args[3].viewColumn);
+        let tab=target.tabs.find(t=>t.input.uri.fsPath===args[1].fsPath);
+        if(!tab){tab={input:{uri:args[1]},group:target};target.tabs.push(tab);}target.activeTab=tab;f.vscode.window.tabGroups.activeTabGroup=target;
+    }};
     const reopen=()=>f.receive({type:'reopen',instance:'page',id:row.id,version:row.version});
+    await reopen();assert.deepEqual(calls.filter(c=>c[0]==='vscode.openWith').map(c=>c[1].fsPath),[files[0]]);
+    assert.equal(group.tabs.filter(t=>t.input.uri.fsPath===files[0]).length,1);calls.length=0;
     await reopen();assert.equal(calls.filter(c=>c[0]==='vscode.openWith').length,0);
     other.tabs.splice(0,1);await Promise.all([reopen(),reopen()]);
-    assert.deepEqual(calls.filter(c=>c[0]==='vscode.openWith').map(c=>c[1].fsPath),[files[2]]);
+    assert.deepEqual(calls.filter(c=>c[0]==='vscode.openWith').map(c=>c[1].fsPath),[files[2],files[0]]);
     assert.equal(other.tabs.filter(t=>t.input.uri.fsPath===files[3]).length,1);
     fs.writeFileSync(files[0],'changed fixture');let jobs;
     f.batchPDFHook=async(_,input)=>{jobs=input.jobs;const bytes=fs.readFileSync(files[0]);const metaFile=files[0].replace(/\.pdf$/,'.json');

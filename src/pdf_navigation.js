@@ -54,20 +54,22 @@ async function openFloating(vscode, uri, detachExisting = false) {
     if (!active || !samePath(active.fsPath, uri.fsPath)) throw new Error('目标 PDF 尚未激活，未移动其他编辑器。');
     await vscode.commands.executeCommand(move);
 }
-function openPDFGroup(vscode, files, check = () => {}, anchors = files, activateExisting = false) {
+function openPDFGroup(vscode, files, check = () => {}, anchors = files, activateExisting = false, existingOnly = false) {
     const previous = pdfGroupWrites.get(vscode) || Promise.resolve();
-    const task = previous.then(() => openPDFGroupNow(vscode, files, check, anchors, activateExisting), () => openPDFGroupNow(vscode, files, check, anchors, activateExisting));
+    const task = previous.then(() => openPDFGroupNow(vscode, files, check, anchors, activateExisting, existingOnly), () => openPDFGroupNow(vscode, files, check, anchors, activateExisting, existingOnly));
     pdfGroupWrites.set(vscode, task);
     return task.finally(() => {if (pdfGroupWrites.get(vscode) === task) pdfGroupWrites.delete(vscode);});
 }
-async function openPDFGroupNow(vscode, files, check, anchors, activateExisting) {
+async function openPDFGroupNow(vscode, files, check, anchors, activateExisting, existingOnly) {
     const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs);
     const find = file => tabs().find(tab => tab.input?.uri && samePath(tab.input.uri.fsPath, file));
     let anchor = files.map(find).find(Boolean) || anchors.map(find).find(Boolean);
     for (const file of files) {
         check();
         const uri = vscode.Uri.file(file), existing = find(file);
-        if (existing && activateExisting) {
+        if (!existing && existingOnly) throw new Error('目标 PDF 标签已关闭，请重新打开所有 PDF。');
+        if (existing && activateExisting && (vscode.window.tabGroups.activeTabGroup !== existing.group || existing.group.activeTab !== existing)) {
+            if (existing.group.viewColumn === undefined) throw new Error('无法定位现有 PDF 窗口的标签组，未创建重复窗口。');
             await vscode.commands.executeCommand('vscode.openWith', uri, 'latex-workshop-pdf-hook', {viewColumn: existing.group.viewColumn, preview: false});
         } else if (!existing && anchor) {
             if (anchor.group.viewColumn === undefined) throw new Error('无法定位现有 PDF 窗口的标签组，未创建重复窗口。');
