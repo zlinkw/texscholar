@@ -1187,13 +1187,16 @@ function createInlineReview(vscode, context, execute = run) {
             const file=state.edits[item.id].file;
             if (!sourceBytes.has(file)) sourceBytes.set(file, await fs.readFile(path.join(c.repo,file)));
         }
-        if (initialGuard) for(const file of Object.keys(initialGuard.sources))
+        if (initialGuard) for(const file of Object.keys(initialGuard.sources)) {
+            cleanBuffers(c,file);
             if(!sourceBytes.has(file)) sourceBytes.set(file,await fs.readFile(path.join(c.repo,file)));
+        }
         if (initialGuard && (state.sha256!==initialGuard.sha256 || [...sourceBytes].some(([file,raw])=>raw.toString('utf8').replace(/^\uFEFF/,'')!==initialGuard.sources[file])))
             throw new Error('待接收期间审核状态或正文已变化；未接收任何项。');
         if (verifyScope) verifyScope();
         workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
         for (const item of items) cleanBuffers(c,state.edits[item.id].file);
+        if (initialGuard) for(const file of Object.keys(initialGuard.sources)) cleanBuffers(c,file);
         const revalidate = async () => {
             if (verifyScope) verifyScope();
             workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
@@ -1208,8 +1211,10 @@ function createInlineReview(vscode, context, execute = run) {
                 const shown=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,path.join(c.repo,edit.file)));
                 if (shown && shown.getText()!==source.toString('utf8').replace(/^\uFEFF/,'')) throw new Error('编辑区与磁盘不一致；未接收，请重新核对。');
             }
-            for(const [file,original] of sourceBytes) if(!(await fs.readFile(path.join(c.repo,file))).equals(original))
-                throw new Error('相关正文已变化；未接收，请重新核对。');
+            for(const [file,original] of sourceBytes) {
+                cleanBuffers(c,file);
+                if(!(await fs.readFile(path.join(c.repo,file))).equals(original)) throw new Error('相关正文已变化；未接收，请重新核对。');
+            }
             if (verifyScope) verifyScope();
             workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
         };

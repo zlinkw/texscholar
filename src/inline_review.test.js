@@ -1455,6 +1455,16 @@ test('a related excerpt changed after preflight is rejected before the write',as
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('a dirty related excerpt blocks queued acceptance',async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const excerpt=path.join(f.root,'excerpt.tex');fs.writeFileSync(excerpt,'old','utf8');f.data.excerpt_files=['excerpt.tex'];
+    f.cardsTransform=packet=>{packet.excerpt_sources={'excerpt.tex':'old'};return packet;};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children[0].reviewTarget;
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});f.vscode.workspace.textDocuments.push({uri:{scheme:'file',fsPath:excerpt},isDirty:true});
+    t.mock.timers.tick(60000);await waitUntil(()=>f.notices.some(n=>n.includes('未保存')));
+    assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 for (const outcome of ['accepted','pending','insufficient']) test(`unknown batch result reconciles ${outcome} through the review page`, async t => {
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
