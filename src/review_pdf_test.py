@@ -13,6 +13,15 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_unrelated_preamble_environment_macros_do_not_block_context(self):
+        from review_pdf import paragraph_span
+        text=('\\documentclass{article}\n'
+              '\\newcommand{\\demofinish}{\\end{itemize}}\n'
+              '\\newcommand{\\demobegin}{\\begin{itemize}}\n'
+              '\\begin{document}\n{An unrelated complete group.}\n\nHere is old text.\n\\end{document}\n')
+        start=text.index('old text');a,b=paragraph_span(text,start,start+len('old text'))
+        self.assertIn('Here is old text.',text[a:b])
+
     def test_unedited_group_context_is_trimmed_without_crossing_edits(self):
         from review_pdf import paragraph_span
         group='{\\FictionQuestion\nEarlier.\n\nLater.\n}\n'

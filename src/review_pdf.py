@@ -150,7 +150,7 @@ def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
     if line_groups:
         from review_blocks import safe_boundaries
         try:
-            safe_groups = safe_boundaries(text)
+            safe_groups = {lower + position for position in safe_boundaries(text[lower:upper])}
         except ValueError as error:
             raise ValueError('审核 PDF 的相邻分组结构不完整；已保留原 PDF。') from error
         for opening in line_groups:
