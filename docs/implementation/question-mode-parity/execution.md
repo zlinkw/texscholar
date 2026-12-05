@@ -1,6 +1,8 @@
 # 问题审核能力对照执行记录
 
-### BO 批量接收忙碌提示与草稿定位（待总控复审）
+### BO 批量接收忙碌提示与草稿定位（集中复审通过，已发行安装）
+
+BO 和 BO-R1 集中复审通过。0.9.108 唯一构建源码 `b922f9b36a4d34111bf394a092428e88b567e516`；版本资格、隔离 MCP 初始化／工具列表／上下文及七项发行工具测试均 exit 0，`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.108` 对象 `51de15f80e25c974e39738de32b8caf44de09dea` 指向该源码，注释记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.108) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `a7c2417569e44951c1b2140930a45ba487a2a530085443b866ef04fb0bf0668a`，源码包 `f7ac5aff39f3295beeebbf9866ce141a89172bb09e6c67053cb5869bfa23889b`，SHA256SUMS `5a2f7e6d53d2bb6fc251a3256bc354177c73e7e2500ab554c112bae1048baa5c`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.108、source=vsix、pinned；安装出现 Node DEP0169 警告。安装脚本准备时一次因工作目录尚不存在未能创建进程，建立目录后实际安装成功。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BO-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保留且未入包。
 
 BO-R1 集中复审返修：同步异步预检期间若批量写入取得锁，原逻辑仍进入同步并可能释放其他写入的锁。`BO-r1-red3` 用公开批量命令和受控预检交错重现同步写入口错误调用，exit 1；修复后 `BO-r1-green` exit 0。同步在取锁点重新核对忙碌状态、项目与批次，保留待处理文件及到期状态；异步读取期间切换作用域不会继续使用旧 PDF 作用域。CRLF／CR 多行批注比较规范化后的显示文字，保存时仍传原始文本做并发校验；恢复草稿使用相同规则。`BO-r1-headless-red` 用旧审核页复现未改多行批注误拦截，exit 1；`BO-r1-headless-green2` 实际渲染产品审核页及宿主消息桥，核未改提示、不拦截、真实修改拦截并定位，以及编辑消息保留原始换行，exit 0，截图已查看。恢复草稿另有定向测试通过。离屏夹具仍有 KaTeX 本地资源被拒，不能证明公式渲染或真实 Stable 全链。
 
