@@ -13,6 +13,16 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_unedited_group_context_is_trimmed_without_crossing_edits(self):
+        from review_pdf import paragraph_span
+        group='{\\FictionQuestion\nEarlier.\n\nLater.\n}\n'
+        text='\\begin{document}\n'+group+'\\FictionAnswer\n\nResponse.\n\\end{document}'
+        start=text.index('Response.');end=start+len('Response.')
+        a,b=paragraph_span(text,start,end)
+        self.assertGreaterEqual(a,text.index('}')+1);self.assertTrue(a<=start<=end<=b)
+        inner=text.index('Later.');a,b=paragraph_span(text,inner,inner+len('Later.'))
+        self.assertLessEqual(a,inner);self.assertGreaterEqual(b,inner+len('Later.'))
+
     def test_color_group_clipping_requires_standalone_safe_text(self):
         from review_pdf import paragraph_span
         head='\\begin{document}\n'
@@ -347,6 +357,47 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_prior_macro_group_does_not_capture_response_context(self):
+        from unittest.mock import patch
+        from source_review import Review, digest, Conflict
+        initial=dict(self.review().state,schema=3);initial['next']=[1,427]
+        NativeReview.install_sidecar(self,initial)
+        reply=self.root/'reply.tex'
+        first='\nFirst fictional sentence.\nAnother fictional sentence.\n'
+        second='\\noindent Second fictional sentence with $x\\rightarrow y$.\nAnother sentence.\n'
+        original=('\\documentclass{article}\n\\newcommand{\\FictionQuestion}{}\n\\newcommand{\\FictionAnswer}{}\n\\begin{document}\n'
+                  '{\\FictionQuestion\nOld question paragraph.\n\nFurther question paragraph.\n}\n\\FictionAnswer\n'
+                  '\nNeighbor remains.\n\\end{document}\n')
+        reply.write_text(original,encoding='utf8',newline='')
+        (self.root/'review.txt').write_text('Fictional question one.\nFictional question two.\n',encoding='utf8')
+        questions=[{'id':'R1-Q1','file':'review.txt','quote':'Fictional question one.'}]
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();source=r.read('reply.tex');start=source.index('\nNeighbor remains.')
+        changed,block=r.prepare_block({'file':'reply.tex','kind':'slot','start':start,'end':start,'source_revision':r.source_digest(source),'questions':questions});r.persist(changed,digest(r.raw))
+        r=review();source=r.read('reply.tex');row=r.block_row(source,'reply.tex',block['block_id'])
+        reply.write_text(source[:row['start']]+first+'\\par'+second+source[row['end']:],encoding='utf8',newline='')
+        ids=[]
+        for old,new,question in [(first,first.replace('First fictional','First revised'),questions[0]),(second,second.replace('Second fictional','Second revised'),questions[0])]:
+            r=review();changed,item=r.propose({'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':old,'after':new,'questions':[question]});r.persist(changed,digest(r.raw));ids.append(item['id'])
+        self.assertEqual(ids,['pk','pl'])
+        r=review();version=r.state['edits'][ids[0]]['versions'][-1];before=(reply.read_bytes(),r.raw)
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        text=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
+        for value in ('Old question paragraph.','Further question paragraph.','First fictional sentence.','First revised sentence.','Second fictional sentence','Second revised sentence','Neighbor remains.'):
+            self.assertIn(value,text)
+        self.assertEqual(set(result['shown_ids']),set(ids));self.assertEqual((reply.read_bytes(),review().raw),before)
+        nav=json.loads(Path(result['navigation']).read_text(encoding='utf8'))
+        self.assertTrue(set(ids)<=set(nav['targets']));self.assertNotEqual(nav['targets']['pk']['line'],nav['targets']['pl']['line'])
+        protected=[Path(result['pdf']),Path(result['navigation']),Path(result['pdf']).with_suffix('.synctex.gz')]
+        saved={file:file.read_bytes() for file in protected}
+        self.assertIn(b'\n}\n\\FictionAnswer',before[0])
+        reply.write_bytes(before[0].replace(b'\n}\n\\FictionAnswer',b'\n\\FictionAnswer',1))
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            with self.assertRaises((ValueError,Conflict)):
+                preview(self.root,'.codex-review/state.json',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        self.assertEqual({file:file.read_bytes() for file in protected},saved)
+
     def test_multi_paragraph_brace_group_in_actual_response_pdf(self):
         import subprocess
         from unittest.mock import patch

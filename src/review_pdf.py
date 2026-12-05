@@ -143,6 +143,28 @@ def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
             continue
         if first < a < last or first < b < last:
             a, b = min(a, first), max(b, last)
+    # Context can begin or end inside an untouched, complete neighboring group.
+    # Leave that entire group in the original document and trim only context.
+    line_groups = [m for m in re.finditer(r'(?m)^\{', text[lower:upper])
+                   if lower + m.start() < a < start or end <= lower + m.start() < b]
+    if line_groups:
+        from review_blocks import safe_boundaries
+        try:
+            safe_groups = safe_boundaries(text)
+        except ValueError as error:
+            raise ValueError('审核 PDF 的相邻分组结构不完整；已保留原 PDF。') from error
+        for opening in line_groups:
+            first = lower + opening.start()
+            if first not in safe_groups or not (first < a < start or end <= first < b):
+                continue
+            try:
+                last = group_end(text, first)
+            except Conflict:
+                continue
+            if first < a < last <= start:
+                a = last
+            elif end <= first < b < last:
+                b = first
     # A standalone colour declaration can wrap several otherwise independent
     # paragraphs. Keep its braces and declaration in the original document.
     openings = list(re.finditer(r'(?m)^\{\\color\{[A-Za-z]+\}[ \t]*\r?\n', text[lower:upper]))
