@@ -1197,7 +1197,7 @@ function createWorkbench(vscode, context, services) {
                     if (uiState.batchNote?.trim() && Array.isArray(uiState.batchItems)) batchItems = uiState.batchItems.map(item => ({...item}));
                     if (uiState.selected?.side === 'translation') uiState.selectionStale = true;
                     dirty = Object.keys(uiState.drafts).length > 0 || uiState.blockDraft !== undefined && uiState.blockDraft !== loaded.block?.text.replace(/\r\n/g, '\n');
-                    noteDirty = uiState.editingNote ? uiState.note !== uiState.editingNote.previousText || (uiState.purpose || 'revision') !== (uiState.editingNote.previousPurpose || 'revision') : !!uiState.note?.trim();
+                    noteDirty = uiState.editingNote ? uiState.note.replace(/\r\n?/g, '\n') !== uiState.editingNote.previousText.replace(/\r\n?/g, '\n') || (uiState.purpose || 'revision') !== (uiState.editingNote.previousPurpose || 'revision') : !!uiState.note?.trim();
                     noteDirty ||= !!uiState.batchNote?.trim();
                     sendContent(false);
                     post({type:'result',message:'草稿已恢复到当前页；尚未保存或接收。'});

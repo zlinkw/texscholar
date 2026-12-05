@@ -1402,6 +1402,26 @@ test('postponed queue persists per project and session without changing review s
     assert.equal(filterItems([{id:'1',postponed:true},{id:'2'}],{query:'',kind:'',notes:false}).length,1);
 });
 
+test('restored note compares displayed newlines without changing the original concurrency value', async () => {
+    for (const [text, blocked] of [['first\nsecond\nthird', false], ['changed', true]]) {
+        let receive;
+        const values={}, messages=[];
+        const workspaceState={get:(k,f)=>values[k] ?? f,update:async(k,v)=>{values[k]=structuredClone(v);}};
+        const c={repo:'/fixture',owner:'state',id:'1',version:'v1'};
+        const data={id:'1',version:'v1',original:'Original',source_match:true,edit:{file:'main.tex',kind:'manuscript',versions:['v1'],requests:[]},options:[]};
+        const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},dispose(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+        const services={session:()=> 'batch',read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[]};
+        const view=createWorkbench(vscode,{subscriptions:[],workspaceState},services);view.setRecords(new Map([['1',{c,data}]]));
+        await view.show(c);await receive({type:'ready',instance:'one'});
+        await receive({type:'stashClose',instance:'one',id:'1',version:'v1',state:{c,drafts:{},note:text,purpose:'revision',editingNote:{id:'n1',previousText:'first\r\nsecond\rthird',previousPurpose:'revision'},scope:'group',editors:[],textareas:{},expandedNotes:[]}});
+        await view.show(c);await receive({type:'ready',instance:'two'});
+        const stash=messages.findLast(m=>m.type==='content').stashes[0];
+        await receive({type:'restoreStash',instance:'two',id:'1',version:'v1',stash:stash.id});
+        assert.equal(messages.findLast(m=>m.type==='content').resume.editingNote.previousText,'first\r\nsecond\rthird');
+        if (blocked) assert.throws(()=>view.assertBatchSafe(),/未保存草稿/); else view.assertBatchSafe();
+    }
+});
+
 test('stash closes and restores only the exact session and source baseline', async () => {
     let receive, onDispose, session='s1', data;
     const values={}, messages=[], writes=[];

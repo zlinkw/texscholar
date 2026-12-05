@@ -249,7 +249,7 @@ function feedbackFor(button) {
     return {item: JSON.stringify([current.repo, current.owner, current.id]), anchor:button.closest('.optionActions') || button};
 }
 function noteChanged() {
-    return editingNote ? $('note').value !== editingNote.previousText || $('notePurpose').value !== (editingNote.previousPurpose || 'revision') : !!$('note').value.trim();
+    return editingNote ? $('note').value !== editingNote.previousText.replace(/\r\n?/g, '\n') || $('notePurpose').value !== (editingNote.previousPurpose || 'revision') : !!$('note').value.trim();
 }
 function dirty() {
     const candidateDirty = options.some(o => drafts.has(o.label) && drafts.get(o.label) !== o.after.replace(/\r\n/g, '\n'));
@@ -302,7 +302,7 @@ function buttons() {
     }
     const staleNote = editingNote && !data?.edit.requests?.some(n => n.id === editingNote.id && n.status === 'open' && n.version === current.version);
     const noteReason = selectionStale ? '请重新选择已变化的文字，或明确改为整项批注。' : staleNote ? '原批注版本已变化；请取消编辑后重新填写。'
-        : !$('note').value.trim() ? '请先填写返修要求。' : editingNote && $('note').value === editingNote.previousText && $('notePurpose').value === (editingNote.previousPurpose || 'revision') ? '批注未修改，无需保存。' : '';
+        : !$('note').value.trim() ? '请先填写返修要求。' : editingNote && !noteChanged() ? '批注未修改，无需保存。' : '';
     for (const button of document.querySelectorAll('[data-action="note"],[data-action="noteHandoff"]')) {
         button.disabled ||= !!noteReason; button.title = noteReason || (button.dataset.action === 'note' ? '保存当前批注（Ctrl/Cmd+Enter）' : '保存后按设置交接本项当前版本的新增批注；不自动发送');
     }

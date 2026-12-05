@@ -1247,6 +1247,42 @@ test('a repeated batch acceptance during a real write reports no second action a
     } finally {release();await first;for(const item of f.context.subscriptions)item.dispose();}
 });
 
+test('a batch writer starting during sync preflight retains its lock and defers synchronization', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    f.select(f.rows()[0].children.filter(row=>row.reviewTarget));
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    let preflight,releasePreflight,writing,releaseWrite,synchronized,reads=0,syncCalls=0;
+    const preflightRunning=new Promise(r=>preflight=r),preflightGate=new Promise(r=>releasePreflight=r);
+    const writeRunning=new Promise(r=>writing=r),writeGate=new Promise(r=>releaseWrite=r),syncDone=new Promise(r=>synchronized=r);
+    const originalRead=fs.promises.readFile;let preflightBytes;
+    fs.promises.readFile=async(...args)=>{
+        if (path.resolve(String(args[0]))===path.resolve(f.file)) {
+            reads++;
+            if (reads===2) {preflightBytes=await originalRead(args[0]);preflight();await preflightGate;}
+            if (reads>=2) return args[1] ? preflightBytes.toString('utf8') : preflightBytes;
+        }
+        return originalRead(...args);
+    };
+    f.batchHook=async()=>{writing();await writeGate;return {accepted:[]};};
+    f.syncHook=async()=>{syncCalls++;synchronized();return {changed:false,items:[],conflicts:[]};};
+    let first;
+    try {
+        t.mock.timers.tick(300000);await preflightRunning;
+        first=f.handlers.get('localLatex.reviewCheckedAccept')();await writeRunning;
+        releasePreflight();for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r));
+        assert.equal(syncCalls,0,'sync must not write while the batch owns the lock');
+        await f.handlers.get('localLatex.reviewCheckedAccept')();
+        assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
+        assert(f.notices.some(n=>n.includes('本次操作未执行')));
+    } finally {
+        releasePreflight();releaseWrite();if(first)await first;fs.promises.readFile=originalRead;
+    }
+    await syncDone;assert.equal(syncCalls,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
 test('finishing a sync refresh does not release a concurrent batch write lock', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;

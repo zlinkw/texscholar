@@ -675,23 +675,24 @@ function createInlineReview(vscode, context, execute = run) {
         return parts.join('；') || '当前没有待自动同步的文件。';
     }
     function publishSyncStatus() {if (watchedScope) workbench.syncStatus(watchedScope,syncStatus());}
-    async function changedSinceRender(files) {
+    async function changedSinceRender(files, scope = watchedScope) {
         for (const file of files) {
             if (!relevantFile(file)) continue;
             if ([...deferredFiles].some(p => sameFile(file, p))) return true;
             let raw;
             try {raw = await fs.readFile(file);} catch (error) {if (error.code === 'ENOENT') return true; throw error;}
+            if (watchedScope !== scope) return false;
             const text = raw.toString('utf8').replace(/^\uFEFF/, '');
-            if (sameFile(file, path.join(watchedScope.repo, watchedScope.owner))) {
+            if (sameFile(file, path.join(scope.repo, scope.owner))) {
                 // Compare the actual owner version with the backend packet, or
                 // our own exact write, before starting another Python process.
                 if (text !== ownerAfterWrite && crypto.createHash('sha256').update(raw).digest('hex') !== renderedOwnerHash) return true;
             } else {
                 const cached = [...records.values()].find(r => sameFile(file, path.join(r.c.repo, r.data.edit.file)));
                 const excerpt = latestReviewState?.excerpt_sources && Object.entries(latestReviewState.excerpt_sources)
-                    .find(([rel]) => sameFile(file, path.join(watchedScope.repo, rel)))?.[1];
+                    .find(([rel]) => sameFile(file, path.join(scope.repo, rel)))?.[1];
                 const stage = latestReviewState?.stage_sources && Object.entries(latestReviewState.stage_sources)
-                    .find(([rel]) => sameFile(file, path.join(watchedScope.repo, rel)))?.[1];
+                    .find(([rel]) => sameFile(file, path.join(scope.repo, rel)))?.[1];
                 if ((cached?.data.source.text ?? excerpt ?? stage) !== text) return true;
             }
         }
@@ -746,23 +747,33 @@ function createInlineReview(vscode, context, execute = run) {
                     if (watchedScope !== scope || batch !== session) break;
                     if (changed) {
                         force = false;
-                        const sourceFiles = files.filter(file => !sameFile(file, path.join(watchedScope.repo, watchedScope.owner)));
-                        if (sourceFiles.length && await changedSinceRender(sourceFiles)) {
+                        const sourceFiles = files.filter(file => !sameFile(file, path.join(scope.repo, scope.owner)));
+                        const sourceChanged = sourceFiles.length && await changedSinceRender(sourceFiles);
+                        if (watchedScope !== scope || batch !== session) break;
+                        if (busy) {for (const file of files) changedFiles.add(file); break;}
+                        if (sourceChanged) {
                             let invalidate = false;
+                            const revisions = [];
                             for (const file of sourceFiles) {
                                 let revision;
                                 try {revision = crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');}
                                 catch (error) {if (error.code !== 'ENOENT') throw error; revision = null;}
+                                if (watchedScope !== scope || batch !== session || busy) break;
                                 if (!invalidated.has(file) || invalidated.get(file) !== revision) invalidate = true;
-                                invalidated.set(file, revision);
+                                revisions.push([file, revision]);
                             }
-                            if (invalidate) pdfIntents.set('source|' + watchedScope.repo, crypto.randomUUID());
+                            if (watchedScope !== scope || batch !== session) break;
+                            if (busy) {for (const file of files) changedFiles.add(file); break;}
+                            for (const [file, revision] of revisions) invalidated.set(file, revision);
+                            if (invalidate) pdfIntents.set('source|' + scope.repo, crypto.randomUUID());
                         }
                         const dueFiles=retryTimer ? [] : [...dueSync.keys()].filter(file=>files.some(path=>sameFile(path,file)));
                         if (!dueFiles.length) {await refresh(scope, false, true);continue;}
+                        if (watchedScope !== scope || batch !== session) break;
+                        if (busy) {for (const file of files) changedFiles.add(file); break;}
                         busy = true;
                         syncInFlight=true;publishSyncStatus();
-                        const coordinatingScope = {...watchedScope};
+                        const coordinatingScope = {...scope};
                         workbench.coordinating(coordinatingScope, true);
                         let syncWriteHeld = true;
                         try {
