@@ -20,9 +20,11 @@ function createReviewListView(vscode, context, actions) {
     function render() {view?.webview.postMessage(packet());}
     const list={
         get selection(){return selection;},set selection(value){selection=value;selected=value[0]?.id;},
+        get current(){return selected;},
         get message(){return message;},set message(value){message=value;render();},
         set description(value){if(view)view.description=value;},
-        async reveal(item) {selected=item.id;selection=[item];const parents=[];for(let p=item.parent;p;p=p.parent)parents.push(p.id);view?.webview.postMessage({type:'reveal',id:item.id,parents});},
+        async reveal(item, options={}) {selected=item.id;if(!options.preserveSelection)selection=[item];const parents=[];for(let p=item.parent;p;p=p.parent)parents.push(p.id);view?.webview.postMessage({type:'reveal',id:item.id,parents});},
+        clearCurrent(){if(selected!==undefined){selected=undefined;view?.webview.postMessage({type:'selection',id:undefined});}},
         collapseAll(){view?.webview.postMessage({type:'collapseAll'});},
         setRows(value){rows=value;render();},refresh:render,
         dispose(){}
@@ -53,7 +55,6 @@ function createReviewListView(vscode, context, actions) {
         }
         anchor = key;
         anchorPending = false;
-        selected = item.id;
         selection = [item];
         render();
     }

@@ -1,5 +1,16 @@
 # 问题审核能力对照执行记录
 
+### BQ-R4 末次核对与列表当前项（待集中复审）
+
+`BQR4-red2` 普通排队和 `BQR4-red4` 显式多选在首份真实 cards 返回后修改另一个审核项的无关元数据，均在真实公开 JS/Python 路径复现“待接收期间审核状态或正文已变化”，exit 1；用户现场具体写入者和活动版本未知。最后核对遇到状态或相关文件变化时，重新读取权威卡片，比较已冻结的精确项、版本、选项、块内位置、相关依赖和证据，并核对磁盘与编辑区，再以新 state SHA 提交；等待可证明未进入写入的 writer lock 后也执行相同核对。持锁前无法证实的变化仍拒绝，不对未知结果重放。普通请求中可确证已变的项单独提示和恢复，其余独立项仅在确认未写时继续；显式批仍为原子组。
+
+`BQR4-green1/2` 使用真实 Python 与独立虚构项目验证普通 A/B/C 与显式多选在无关状态变化后各一次成功写入；`BQR4-source1` 同文件无关正文变化后验证原组选项、状态及全文；`BQR4-lock1` 真实另一进程持 writer.lock，首次真实决定返回可证明未进入写入的冲突，释放锁并修改无关元数据后重新核对、最终仅一次实际成功事务，均 exit 0。`BQR4-partial1` 精确变化项 7 未写且提示，其余 8/c 只写一次；`BQR4-atomicguard1/2` 实际修改所选项元数据或正文，显式批全部不写，均 exit 0。嵌入式 state 与摘录采用相同正文投影的宿主测试通过；不将其称为独立真实 Python 端到端覆盖。业务 Python 在导入或连接前核 FakeHost、确切虚构根及专属非默认 pipe。
+
+主页面切项时底部当前项高亮和滚动跟随，保留已勾选项及 Ctrl/Shift 锚点；待接收隐藏项不再留下旧高亮。`BQR4-highlight-red1` 复现勾选时不跟随，exit 1；`BQR4-highlight-ui4` 使用产品真实列表和审核页的离屏渲染及宿主桥，验证上一项/下一项、目录切换、折叠异文件组展开、滚动、勾选和 Shift 连选，exit 0；已看截图 `C:/Users/ZLK/AppData/Local/Temp/CodexUiCaptures/ui-05f7702c7e0a579738db96fbf345f85c.png`。`BQR4-node6` 受影响 Node 测试 301 项 exit 0。该 UI 不是用户 Stable 全链；未触真实稿、窗口或默认管道。
+
+首败保留：`BQR4-red1` 夹具 endpoint 拼写错误 exit 1；red3 等待的错误通知类型不对，进程 exit 0 但测试未完成，不算通过；`BQR4-guard1` 错把原有 rework 状态断言为 pending exit 1，guard2 修正通过；`BQR4-highlight-ui1` 鼠标悬停覆盖所测背景、exit 1，移开后通过；`BQR4-node1/3` 因旧揭示参数断言及测试轮询过早结束 exit 1，最终 node6 通过。完整 stdout/stderr/真实退出在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BQR4-*`。无性能、删除、发行、安装或重载。
+
+
 ### BR 回复审核 PDF 与打开全部 PDF（待集中复审）
 
 `BR-pdf-red5` 在真实隔离回复文档和实际生成入口复现相邻普通回复与多段回复范围裁剪导致 `doneissue` 未闭合，exit 1；不能推断用户稿件的具体触发项。对已确认的纯文本外层环境，比较范围在遇到独立整段回复截断时移到环境内部，外层仍留在原文档，失败定位收窄到实际处理块的候选。`BR-pdf-adjacent2` 使用真实 latexdiff、latexmk 生成 PDF，核两项内容、相邻环境、源和状态；构造真实未闭合后拒绝且原 PDF、导航和 SyncTeX 字节保持，exit 0。`BR-pdf-units` 22 项、`BR-pdf-slots` 和 `BR-pdf-response` 均 exit 0，覆盖已有空插入与多段回复。真正不具备纯文本容器契约的环境不会被当作可拆分容器。

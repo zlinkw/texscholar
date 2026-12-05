@@ -565,9 +565,10 @@ function createInlineReview(vscode, context, execute = run) {
                 const c = row.command.arguments[0];
                 return c.repo === target.repo && c.owner === target.owner && c.id === target.id;
             });
-            if (item && !checkedReviewItems.size && reviewList.selection.length <= 1 && reviewList.selection[0] !== item) {
+            if (!item) {reviewList.clearCurrent();return;}
+            if (reviewList.current !== item.id) {
                 listRevealActive = true;
-                try {await reviewList.reveal(item, {select: true, focus: false});}
+                try {await reviewList.reveal(item, {select: true, focus: false, ...(checkedReviewItems.size ? {preserveSelection:true} : {})});}
                 finally {listRevealActive = false; if (listUpdatePending) {listUpdatePending = false; updateList();}}
             }
         };
@@ -1192,8 +1193,35 @@ function createInlineReview(vscode, context, execute = run) {
             cleanBuffers(c,file);
             if(!sourceBytes.has(file)) sourceBytes.set(file,await fs.readFile(path.join(c.repo,file)));
         }
+        const adoptFresh = async fresh => {
+            if (fresh.session!==session) throw new Error('审核批次已变化；未接收任何项。');
+            const changed=[];
+            for (const item of items) {
+                const edit=fresh.edits[item.id],card=fresh.cards?.[item.id];
+                if (!edit || !OPEN.has(edit.status) || edit.versions.at(-1)!==item.version ||
+                    acceptanceSnapshot(fresh,item.id,card)!==initialGuard.snapshots[item.id])
+                    changed.push(item.id);
+            }
+            if (changed.length) {const error=new Error('审核项或相关内容已变化：'+changed.join('、')+'；未接收任何项。');error.invalidItems=changed;error.fresh=fresh;throw error;}
+            const nextBytes=new Map();
+            for (const item of items) for (const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id])) {
+                if (nextBytes.has(file)) continue;
+                cleanBuffers(c,file);
+                const raw=await fs.readFile(path.join(c.repo,file)),text=raw.toString('utf8').replace(/^\uFEFF/,'');
+                const expected=fresh.sources[file] ?? fresh.excerpt_sources?.[file];
+                const observed=fresh.sources[file]===undefined ? positions.view(text)?.body : text;
+                if (expected===undefined || observed!==expected) throw new Error('相关文件已变化：'+file+'；未接收任何项。');
+                const shown=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,path.join(c.repo,file)));
+                if (shown && shown.getText()!==text) throw new Error('编辑区与磁盘不一致：'+file+'；未接收任何项。');
+                nextBytes.set(file,raw);
+            }
+            if (verifyScope) verifyScope();
+            workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
+            for(const file of nextBytes.keys()) cleanBuffers(c,file);
+            state=fresh;sourceBytes.clear();for(const [file,raw] of nextBytes)sourceBytes.set(file,raw);
+        };
         if (initialGuard && (state.sha256!==initialGuard.sha256 || [...sourceBytes].some(([file,raw])=>raw.toString('utf8').replace(/^\uFEFF/,'')!==initialGuard.sources[file])))
-            throw new Error('待接收期间审核状态或正文已变化；未接收任何项。');
+            await adoptFresh(await backend(c,['cards','--reuse-diffs'],reusableVersions(c)));
         if (verifyScope) verifyScope();
         workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
         for (const item of items) cleanBuffers(c,state.edits[item.id].file);
@@ -1202,6 +1230,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (verifyScope) verifyScope();
             workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
             const fresh = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
+            if (initialGuard) {await adoptFresh(fresh);return;}
             if (fresh.session !== session || fresh.sha256 !== state.sha256) throw new Error('审核状态或批次已变化；未接收，请重新核对。');
             for (const item of items) {
                 const edit=fresh.edits[item.id];
@@ -1535,7 +1564,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const guardSources={};
                 for(const item of items) for(const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id]))
                     guardSources[file]=fresh.sources[file] ?? fresh.excerpt_sources?.[file];
-                const guard={sha256:fresh.sha256,sources:guardSources};await waitForIdle();checkCancelled();verify();
+                const guard={sha256:fresh.sha256,sources:guardSources,snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
                 return await exclusive(async release=>{
                     const completed=(saved,state)=>{
@@ -1554,14 +1583,16 @@ function createInlineReview(vscode, context, execute = run) {
                     };
                     try {return await acceptBatch(items,run.session,verify,false,completed,guard);}
                     catch(error) {
-                        if(run.atomic || !error.batchConflicts) throw error;
-                        const bad=new Set(error.batchConflicts.flatMap(row=>[row.id,row.other].filter(Boolean)));
+                        if(run.atomic || !error.batchConflicts && !error.invalidItems) throw error;
+                        const bad=new Set(error.invalidItems || error.batchConflicts.flatMap(row=>[row.id,row.other].filter(Boolean)));
                         const remaining=items.filter(item=>!bad.has(item.id));
                         if(!remaining.length || remaining.length===items.length) throw error;
+                        if(error.fresh) {await refresh(items[0],false,false,error.fresh);verify();}
                         const rejected=run.entries.filter(row=>bad.has(row.item.id));
                         for(const row of rejected)clearIntent(row);
                         run.entries=run.entries.filter(row=>!bad.has(row.item.id));items=remaining;
-                        vscode.window.showWarningMessage(error.batchConflicts.map(row=>`${row.id}${row.other?'、'+row.other:''}：${row.error}`).join('；')+'；上述项未接收。');
+                        const detail=error.invalidItems ? error.invalidItems.join('、')+'：审核项或相关内容已变化' : error.batchConflicts.map(row=>`${row.id}${row.other?'、'+row.other:''}：${row.error}`).join('；');
+                        vscode.window.showWarningMessage(detail+'；上述项未接收。');
                         queueChanged();
                         return await acceptBatch(items,run.session,verify,false,completed,guard);
                     }

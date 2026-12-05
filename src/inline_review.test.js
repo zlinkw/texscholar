@@ -351,6 +351,24 @@ test('batch schedules both associated PDFs even when returned cards fail', async
     for(const item of f.context.subscriptions)item.dispose();
 });
 
+test('workbench navigation reveals the active item without changing checked items', async () => {
+    const f=hostFixture({autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);f.allCards['3']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});const rows=f.rows()[0].children.filter(r=>r.reviewTarget);
+    await f.ui.open(rows[0].reviewTarget);await f.receive({type:'ready',instance:'page'});f.check([[rows[0],true],[rows[1],true]]);
+    const start=f.listPackets.length;await f.ui.workbench.show(rows[2].reviewTarget);await new Promise(r=>setImmediate(r));
+    const packet=f.listPackets.slice(start).findLast(p=>p.type==='reveal');assert.equal(packet?.id,rows[2].id);
+    assert.match(f.ui.reviewList.message,/已勾选 2 项/);assert.equal(f.ui.workbench.active.id,'3');
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('a hidden pending active item no longer leaves a stale list highlight',async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const row=f.rows()[0].children[0].reviewTarget;await f.ui.open(row);await f.receive({type:'ready',instance:'page'});await new Promise(r=>setImmediate(r));
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});await new Promise(r=>setImmediate(r));
+    assert.equal(f.rows().length,0);assert.equal(f.ui.reviewList.current,undefined);
+    assert(f.listPackets.some(p=>p.type==='selection' && p.id===undefined));f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('multi-selection survives page reveal and passes all exact targets in one batch', async () => {
     const f=hostFixture({autoPDF:false}); await f.ui.ready;
     f.allCards['2']=structuredClone(f.data); f.allCards['2'].version='v2'; f.allCards['2'].edit.versions=['v2'];
@@ -1555,6 +1573,17 @@ for (const outcome of ['accepted','pending','insufficient']) test(`unknown batch
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('embedded review state is projected out of excerpt verification',async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({autoPDF:false});await f.ui.ready;f.data.excerpt_files=['reply.tex'];
+    f.cardsTransform=packet=>({...packet,excerpt_sources:{'reply.tex':require('./review_positions').view(fs.readFileSync(path.join(f.root,'reply.tex'),'utf8')).body}});
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});const row=f.rows()[0].children[0].reviewTarget;
+    let completed;const written=new Promise(r=>completed=r);f.batchHook=async(_,input)=>{f.edit.status='accepted';completed();return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});t.mock.timers.tick(60000);await written;
+    assert.equal(f.edit.status,'accepted');assert.equal(f.backendCalls.filter(c=>c.args.includes('decide-batch')).length,1);
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('a conflict-shaped unknown error never causes an automatic second write',async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
@@ -1807,8 +1836,7 @@ test('a saved single acceptance refreshing its display does not block another ex
     const second=f.handlers.get('localLatex.inlineAccept')(two);
     try {
         await second;t.mock.timers.tick(60000);
-        for(let i=0;i<1000 && calls!==2 && !f.notices.length;i++) await new Promise(r=>setImmediate(r));
-        assert.equal(calls,2,JSON.stringify(f.notices));await secondRunning;releaseRefresh();await first;
+        await secondRunning;assert.equal(calls,2,JSON.stringify(f.notices));releaseRefresh();await first;
         await f.handlers.get('localLatex.inlineAccept')(two);assert.equal(calls,2);
         assert(f.notices.some(n=>n.includes('本次操作未执行')));
     } finally {releaseRefresh();releaseSecond();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
