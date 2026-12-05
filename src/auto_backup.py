@@ -385,8 +385,6 @@ def saved_commit(root, git_exe, spec, storage=None):
     selected = list(expected)
     index_before = git('ls-files', '--stage', '-z').split(b'\0')
     outside = sorted(row for row in index_before if row and row.split(b'\t', 1)[1].decode('utf-8') not in selected)
-    stats = git('diff', '--numstat', parent, '--', *selected).decode('utf-8', 'replace').strip()
-    diff = git('diff', '--no-ext-diff', '--unified=0', parent, '--', *selected).decode('utf-8', 'replace')
     trigger = spec.get('trigger', '保存')
     if trigger not in ('启动', '保存', '定时', '接收', '重试'):
         raise Conflict('未知自动备份触发来源。')
@@ -414,7 +412,6 @@ def saved_commit(root, git_exe, spec, storage=None):
         if locations:
             message += '\n\n变更中的章节与标签：\n' + '\n'.join(locations)
         return message + '\n\nTeXScholar-Saved-Checkpoint: ' + token
-    message = commit_message(stats, diff)
     gitdir = Path(git('rev-parse', '--absolute-git-dir').decode().strip())
     if gitdir.is_symlink() or gitdir.is_junction() or gitdir.resolve() != gitdir:
         raise Conflict('Git 元数据目录不是核实的普通目录。')

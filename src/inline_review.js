@@ -1053,19 +1053,39 @@ function createInlineReview(vscode, context, execute = run) {
     }
     async function decisionWithWriterWait(c, action, revalidate) {
         const finishWriter = require('./backup').reviewWriter(c.repo);
-        let notified = false;
         try {
-            for (;;) {
-                try {return await action();}
+            const attempt = async () => {
+                try {return {result:await action()};}
                 catch (error) {
                     let detail;
                     try {detail = JSON.parse(error.message);} catch {throw error;}
                     if (error.exitCode !== 2 || detail.code !== 'decision_writer_busy_before_start') throw error;
-                    if (!notified) {notified = true;vscode.window.showInformationMessage('审核写锁正在使用，正在等待并重新核对；无需重复点击。');}
-                    await new Promise(resolve => setTimeout(resolve, 250));
-                    try {await revalidate();} catch (error) {error.decisionNotStarted = true;throw error;}
+                    return {busy:true};
                 }
-            }
+            };
+            const first = await attempt();
+            if (!first.busy) return first.result;
+            return await vscode.window.withProgress({location:vscode.ProgressLocation.Notification, title:'审核写锁正在使用，等待后重新核对', cancellable:true}, async (_, token) => {
+                const cancelled = () => {
+                    if (token.isCancellationRequested) {
+                        const error = new Error('已取消等待；本次接收未执行。');
+                        error.decisionNotStarted = true;
+                        throw error;
+                    }
+                };
+                for (;;) {
+                    cancelled();
+                    await new Promise(resolve => {
+                        const timer = setTimeout(() => {subscription.dispose();resolve();}, 250);
+                        const subscription = token.onCancellationRequested(() => {clearTimeout(timer);subscription.dispose();resolve();});
+                    });
+                    cancelled();
+                    try {await revalidate();} catch (error) {error.decisionNotStarted = true;throw error;}
+                    cancelled();
+                    const next = await attempt();
+                    if (!next.busy) return next.result;
+                }
+            });
         } finally {finishWriter();}
     }
     async function accept(arg, releaseWrite) {

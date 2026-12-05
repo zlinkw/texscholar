@@ -85,7 +85,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
             async showTextDocument(target, options) {calls.push(['showTextDocument', target, options]); return editor;},
-            withProgress: async (_, action) => action(), showInformationMessage: m => notices.push(m), showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
+            withProgress: async (_, action) => action({}, {isCancellationRequested:false,onCancellationRequested:disposable}), showInformationMessage: m => notices.push(m), showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
             showWarningMessage: async m => {notices.push(m);}, showErrorMessage: m => notices.push(m)},
         workspace: {isTrusted: true, workspaceFolders: [{uri: uri(root)}], textDocuments: [document],
             getWorkspaceFolder: () => ({uri: uri(root)}),
@@ -1332,6 +1332,23 @@ test('a saved batch refreshing its display does not block an independent selecte
     } finally {release();releaseSecond();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
 });
 
+for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance cancels a persistent writer wait and releases the operation`, async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);let attempts=0, cancel, listener;
+    f.vscode.window.withProgress=async(options,action)=>{assert.equal(options.cancellable,true);const token={isCancellationRequested:false,onCancellationRequested:fn=>{listener=fn;return disposable();}};cancel=()=>{token.isCancellationRequested=true;listener?.();};return action({},token);};
+    if(mode==='directory') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
+    const conflict=()=>{const e=new Error(JSON.stringify({error:'fixture writer busy',code:'decision_writer_busy_before_start'}));e.exitCode=2;return e;};
+    if(mode==='single') f.decideHook=async()=>{if(++attempts===1)throw conflict();};
+    else f.batchHook=async()=>{if(++attempts===1)throw conflict();f.edit.status='accepted';return {accepted:['1']};};
+    const decide=()=>mode==='single'?f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'}):mode==='batch'?f.handlers.get('localLatex.reviewCheckedAccept')():
+        f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
+    const pending=decide();await waitUntil(()=>!!listener);cancel();await pending;
+    assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
+    assert(f.notices.some(message=>message.includes('已取消等待') && message.includes('未执行')) || f.packets.some(packet=>JSON.stringify(packet).includes('已取消等待')));
+    await decide();assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
 for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance retries only a proven pre-entry writer lock conflict`, async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
@@ -1347,6 +1364,17 @@ for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance re
     await decide();assert.equal(attempts,1);
     t.mock.timers.tick(250);await pending;
     assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('cancellation after a retried write starts preserves its actual result', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);let attempts=0,cancel,listener,release;
+    f.vscode.window.withProgress=async(_,action)=>{const token={isCancellationRequested:false,onCancellationRequested:fn=>{listener=fn;return disposable();}};cancel=()=>{token.isCancellationRequested=true;listener?.();};return action({},token);};
+    f.decideHook=async()=>{if(++attempts===1){const e=new Error(JSON.stringify({code:'decision_writer_busy_before_start'}));e.exitCode=2;throw e;}await new Promise(r=>release=r);};
+    const pending=f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});await waitUntil(()=>!!listener);t.mock.timers.tick(250);await waitUntil(()=>!!release);
+    cancel();release();await pending;assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');assert(!f.notices.some(message=>message.includes('已取消等待')));
     for(const item of f.context.subscriptions)item.dispose();
 });
 

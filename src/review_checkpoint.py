@@ -418,6 +418,14 @@ def dispatch(r, args):
             result = cleanup(r, args.apply)
             result.update({'sha256': digest(r.raw), 'applied': args.apply})
             return result
+        journal = data = None
+        if args.apply and args.operation == 'compact':
+            journal = r.object_root.parent / 'automatic-backup.json'
+            if journal.is_symlink() or journal.is_junction() or journal.exists() and not journal.is_file():
+                raise Conflict('后台备份日志不是普通文件')
+            data = json.loads(journal.read_text(encoding='utf-8')) if journal.exists() else {}
+            if not isinstance(data, dict):
+                raise Conflict('后台备份日志格式错误。')
         if args.operation == 'record':
             updated, result = record(r, json.loads(sys.stdin.read()))
         elif args.operation == 'prune-completed':
@@ -441,10 +449,6 @@ def dispatch(r, args):
                     proof.get('history', {}).pop(id_, None)
                 r.write(journal, json.dumps(data, ensure_ascii=False).encode('utf-8'))
             if args.operation == 'compact':
-                journal = r.object_root.parent / 'automatic-backup.json'
-                if journal.is_symlink() or journal.is_junction() or journal.exists() and not journal.is_file():
-                    raise Conflict('后台备份日志不是普通文件')
-                data = json.loads(journal.read_text(encoding='utf-8')) if journal.exists() else {}
                 data.update({'session': r.state['session'], 'done': r.state['accepted'],
                     'status': {'status': 'done', 'commit': r.state['checkpoint']['commit'], 'message': '作者核对的成果备份已完成'}})
                 r.write(journal, json.dumps(data, ensure_ascii=False).encode('utf-8'))
