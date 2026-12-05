@@ -474,7 +474,7 @@ function createInlineReview(vscode, context, execute = run) {
         return {repo, owner: path.relative(repo, owners[0]).split(path.sep).join('/')};
     }
     let fileRows = [], listBaseMessage = '';
-    let listSelection = Promise.resolve(), pendingListSelection, listRevealActive = false, listUpdatePending = false, listActiveSession;
+    let listSelection = Promise.resolve(), pendingListSelection, listRevealActive = false, listUpdatePending = false, listActiveSession, listOpen;
     const checkedReviewItems = new Map();
     const checkedKey = target => JSON.stringify([target.repo, target.owner, target.session, target.id, target.version]);
     const listProvider={getChildren:item=>item ? item.children || [] : fileRows,getParent:item=>item.parent};
@@ -546,6 +546,7 @@ function createInlineReview(vscode, context, execute = run) {
             const selected = pendingListSelection; pendingListSelection = undefined;
             if (!selected || selected.session !== batch) return;
             const target = selected.c;
+            if (listOpen && listOpen.session === batch && decisionKey(target, batch) !== decisionKey(listOpen, batch)) return;
             const item = fileRows.flatMap(group => group.children).find(row => {
                 const c = row.command.arguments[0];
                 return c.repo === target.repo && c.owner === target.owner && c.id === target.id;
@@ -1574,14 +1575,15 @@ function createInlineReview(vscode, context, execute = run) {
     context.subscriptions.push(require('./backup').onAutomatic((root, value) => {
         if (activeScope && sameFile(root, activeScope.repo)) workbench.backupStatus?.(value);
     }));
-    async function openWorkbench(arg) {
+    async function openWorkbench(arg, fromList = false) {
         const request=++openRequest;
         const session=batch, key=arg?.repo && arg.version ? decisionKey(arg,session) : undefined;
         const openedAt=key ? completedDecisions.get(key) || 0 : 0;
         const superseded=()=>request!==openRequest || !!key && session===batch && (completedDecisions.get(key)||0)>openedAt;
         const requested=arg?.repo && vscode.workspace.workspaceFolders?.find(folder=>sameFile(folder.uri.fsPath,arg.repo));
         if (arg?.repo && !requested) throw new Error('论文项目已关闭，请重新选择。');
-        if (await enableReview(true,requested) === false) return;
+        const sameScope = fromList && activeScope?.repo === arg.repo && activeScope.owner === arg.owner && arg.session === batch;
+        if (!sameScope && await enableReview(true,requested) === false) return;
         if (request!==openRequest) return;
         const shown=workbench.active, current=records.get(shown?.id);
         const c = arg?.repo && arg.version ? arg : (current && sameFile(current.c.repo,shown.repo) && current.c.owner===shown.owner ? current.c : orderedRecords()[0]?.c);
@@ -1592,11 +1594,11 @@ function createInlineReview(vscode, context, execute = run) {
         }
         trusted(c);
         try {
-            if (arg?.repo && arg.version) await readCurrent(c, false);
+            if (!sameScope && arg?.repo && arg.version) await readCurrent(c, false);
             if (superseded()) return;
             if (arg?.option) previewChoices.set(choiceKey(c), {version: c.version, option: arg.option});
             workbench.setRecords(new Map(orderedRecords().map(r => [r.c.id, r])));
-            await workbench.show(c,undefined,false,false,superseded);
+            await workbench.show(c,undefined,false,false,superseded,sameScope ? target => currentFromRecords(target, false) : undefined);
         } catch(error) {
             if (error instanceof StaleReview && superseded()) return;
             throw error;
@@ -2057,13 +2059,21 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.reviewWorkbench', openWorkbench, true);
     command('localLatex.reviewListOpenItem', async target => {
         if (target.session !== batch) throw new Error('审核批次已变化，请重新选择。');
-        await openWorkbench(target);
-        const active = workbench.active;
-        if (!active || active.repo !== target.repo || active.owner !== target.owner || active.id !== target.id || active.version !== target.version) return;
-        if (workbench.mode === 'question') {
-            const rows = questionRows(latestReviewState, {}, questionLocations).filter(row => row.entries.some(entry => entry.id === target.id && entry.version === target.version));
-            const row = rows.find(value => value.key === workbench.questionPosition) || rows[0];
-            workbench.focusQuestion({...target, questionKey:row?.key || '__unbound__'});
+        const task = listOpen = {...target};
+        try {
+            await openWorkbench(task, true);
+            const active = workbench.active;
+            if (listOpen !== task || !active || decisionKey(active, batch) !== decisionKey(task, task.session)) return;
+            if (workbench.mode === 'question') {
+                const rows = questionRows(latestReviewState, {}, questionLocations).filter(row => row.entries.some(entry => entry.id === target.id && entry.version === target.version));
+                const row = rows.find(value => value.key === workbench.questionPosition) || rows[0];
+                workbench.focusQuestion({...target, questionKey:row?.key || '__unbound__'});
+            }
+        } finally {
+            if (listOpen === task) {
+                listOpen = undefined;
+                if (workbench.active && listActiveSession === batch) await selectReviewItem(workbench.active, false);
+            }
         }
     }, true);
     command('localLatex.prepareResponseFromAssistant', async (repo, prepareOnly = false) => {

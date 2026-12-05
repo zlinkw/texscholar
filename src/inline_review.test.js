@@ -56,7 +56,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     fs.writeFileSync(file, value, 'utf8');
     if (state) fs.writeFileSync(owner, sidecar ? '\\documentclass{article}\n' : '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA fixture\n% CODEX-REVIEW-STATE-END', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
-    const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], reveals = [], acceptedStatus = {show() {}, dispose() {}};
+    const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [], acceptedStatus = {show() {}, dispose() {}};
     let receive, panelDispose, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
@@ -80,7 +80,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         get comments() {throw new Error('Retired native comments must not be created');},
         TextEditorRevealType: {InCenterIfOutsideViewport: 1}, ProgressLocation: {Notification: 15},
         window: {activeTextEditor: editor, visibleTextEditors: [editor], tabGroups: {all: [pdfGroup], activeTabGroup: pdfGroup}, createStatusBarItem:()=>acceptedStatus,
-            registerWebviewViewProvider(id, supplied) {trees.push(id);supplied.resolveWebviewView({webview:{options:{},postMessage(){},onDidReceiveMessage:f=>{viewReceive=f;}},onDidDispose:disposable});return disposable();},
+            registerWebviewViewProvider(id, supplied) {trees.push(id);supplied.resolveWebviewView({webview:{options:{},postMessage:m=>listPackets.push(m),onDidReceiveMessage:f=>{viewReceive=f;}},onDidDispose:disposable});return disposable();},
             createWebviewPanel() {panels++; return {visible: true, onDidChangeViewState: disposable, webview: {html: '', cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}), postMessage: m => packets.push(m), onDidReceiveMessage: f => {receive = f;}}, reveal() {}, onDidDispose(f) {panelDispose=f;}, dispose() {panelDispose?.();}};},
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
@@ -153,7 +153,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     provider=ui.listProvider;
     const reveal=ui.reviewList.reveal;
     ui.reviewList.reveal=async(item,options)=>{if(revealHook)await revealHook(item,provider);assert(provider.getParent(item));reveals.push({item,options});return reveal(item,options);};
-    return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, reveals, acceptedStatus, ui,
+    return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, listPackets, reveals, acceptedStatus, ui,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
@@ -385,6 +385,65 @@ test('list selection supersedes an older unfinished item open', async () => {
     assert.deepEqual(f.packets.findLast(p=>p.type==='selectedDirectory')?.items.map(item=>item.id),['1','2'],JSON.stringify({notices:f.notices,packets:f.packets}));
     assert(!f.notices.some(message=>message.includes('所选项已变化')));
     for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('clicking a review row keeps its highlight and opens the verified card without refreshing the project', async () => {
+    const f = hostFixture();
+    f.allCards['2'] = structuredClone(f.data);
+    const owner = path.join(f.root,'reply.tex');
+    const savedState = fs.readFileSync(owner);
+    const digest = require('node:crypto').createHash('sha256').update(savedState).digest('hex');
+    f.cardsTransform = packet => {
+        packet.sha256 = digest;
+        for (const card of Object.values(packet.cards)) card.sha256 = digest;
+        return packet;
+    };
+    await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const [first,second] = f.rows()[0].children;
+    await f.ui.workbench.show(first.reviewTarget);
+    await f.receive({type:'ready',instance:'rows'});
+    const execute = f.vscode.commands.executeCommand;
+    f.vscode.commands.executeCommand = (name,...args) => name === 'localLatex.reviewListOpenItem'
+        ? f.handlers.get(name)(...args) : execute(name,...args);
+    const packetStart = f.listPackets.length, backendStart = f.backendCalls.length;
+    await f.navigate(second);
+    const highlights = f.listPackets.slice(packetStart).filter(p=>['rows','selection','reveal'].includes(p.type));
+    assert.deepEqual([...new Set(highlights.map(p=>p.type==='rows' ? p.selected : p.id))],[second.id]);
+    assert(!highlights.some(p=>p.type==='rows'),'a normal click does not redraw the tree');
+    assert.equal(f.ui.workbench.active.id,'2');
+    assert.deepEqual(f.backendCalls.slice(backendStart),[]);
+    await f.receive({type:'dirty',instance:'rows',id:'2',version:'v1',dirty:true,noteDirty:false});
+    await f.navigate(first);
+    assert.equal(f.ui.workbench.active.id,'2','cancelling the switch leaves the loaded card active');
+    assert.equal(f.ui.reviewList.selection[0].id,second.id);
+});
+
+test('a pending row click keeps its highlight during a concurrent refresh', async () => {
+    const f = hostFixture();
+    f.allCards['2'] = structuredClone(f.data);
+    await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const [first,second] = f.rows()[0].children;
+    await f.ui.workbench.show(first.reviewTarget);
+    const execute = f.vscode.commands.executeCommand;
+    f.vscode.commands.executeCommand = (name,...args) => name === 'localLatex.reviewListOpenItem'
+        ? f.handlers.get(name)(...args) : execute(name,...args);
+    let started, release;
+    const reading = new Promise(resolve=>{started=resolve;});
+    const gate = new Promise(resolve=>{release=resolve;});
+    f.inspectHook = async () => {started();await gate;return f.allCards['2'];};
+    const packetStart = f.listPackets.length;
+    const opening = f.navigate(second);
+    await reading;
+    try {
+        await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+        assert.equal(f.ui.workbench.active.id,'1');
+        assert.equal(f.ui.reviewList.selection[0].id,second.id);
+    } finally {release();await opening;}
+    assert.equal(f.ui.workbench.active.id,'2');
+    const highlights = f.listPackets.slice(packetStart).filter(p=>['rows','selection','reveal'].includes(p.type));
+    assert.deepEqual([...new Set(highlights.map(p=>p.type==='rows' ? p.selected : p.id))],[second.id]);
 });
 
 test('question view deduplicates one review item selected under two questions', async () => {

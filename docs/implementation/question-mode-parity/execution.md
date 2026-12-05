@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### BN 审核项切换回跳（待总控复审）
+
+普通点击同项目已加载的审核项时复用经状态、源文件和编辑缓冲校验的卡片；失配仍走实际 inspect。切换期间阻止后台刷新把高亮抢回旧项，取消草稿切换或失败时恢复实际当前项。列表普通点击仅更新选中状态，已有展开祖先的定位不重画；原有复选、修饰键、键盘和刷新路径保留。`BN-red` 在旧路径重现旧项选中序列；`BN-node1` 12 项、`BN-node2` 23 项 exit 0，覆盖点击、草稿取消、并发刷新、多选和版本等。`BN-headless3` 用产品实际生成的列表 HTML 及测试消息桥，在无头浏览器真实鼠标点击，DOM 选中序列为 237→238→237→238，刷新未回跳，Ctrl 与复选检查通过，exit 0；截图已实看。该测试不覆盖 Stable 宿主或中央工作台，中央卡片和取消草稿复用上述集成测试。
+
+界面限制：`BN-ui1` 缺 Workshop 未激活；`BN-ui2` 无法定位嵌套 frame，未点击。`BN-ui3` host/observer exit 0、私有桌面关闭，但截图显示两次坐标点击未切换，不能作为通过证据；外层 runner exit 1，默认输入桌面始终 Default，但前台 HWND 前与中后不同，来源未知，不能排除联动，已停止新启动。`BN-headless1` 等待空树可见而超时 exit 1；修正为等待节点存在后 `BN-headless2/3` 通过。上述证据及失败保留于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BN-*`；未操作真实论文，未做性能测试、构建、发行或安装。
+
 0.9.105 正式发行安装：唯一构建源码 `909087f2218cacf87232a72cfb6fa20c523f60ba`，`scripts/build.py` 正式运行一次 exit 0；附注标签 `v0.9.105` 指向该源码并记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.105) 非草稿、非预发行，三个附件 API 摘要与本地一致。VSIX SHA256 `f2da3b5b6a44197b4a1d5f00ba435fddce9564b8e61f77c987271b3cfddbaebe`，源码包 `8c5d5ceb0bd01c2c4f918a0ba3bd690ee1ca71d1c9df881699a41436f2310bee`，SHA256SUMS `dbe98a31d26de7536f9605718aceb0a7b9ae96c20e7a8d19807f6636d3f923a1`。包内源码成员与该提交一致，所需运行资源及源码测试入包，仓库根三个未跟踪夹具目录未入包。
 
 同一 VSIX 经 Stable CLI 无 force 安装 exit 0；CLI、manifest 和 extensions.json 核验脚本 exit 0，登记为 0.9.105、source=vsix、pinned。安装出现 Node DEP0169 弃用警告；初次只读探测的 CLI 路径不存在，已查明真实路径。发行证据位于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BKBL-delivery-*`。未做包后冒烟或重载、重启活动宿主和 MCP，加载状态未知。`extension/`、`extensions-empty/`、`profile/` 保留未跟踪。BK 前台变化来源未知、BL 首次选区失败与旧 PDF 缓存造成的更新失败及真实论文宏未验证等限制保留于下文。
