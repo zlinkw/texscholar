@@ -1525,7 +1525,7 @@ function createWorkbench(vscode, context, services) {
             if (dirty || noteDirty) throw new Error('审核页有未保存的候选编辑或返修批注，已停止重载；请先保存或明确放弃。');
         },
         assertBatchSafe(ownBatch = false) {
-            if (handling && !(ownBatch && handling === 'acceptBatch')) throw new Error('审核页操作正在进行；本次操作未执行，请等待完成后核对状态。');
+            if (handling && !(ownBatch && ['accept','saveAccept','acceptBatch'].includes(handling))) throw new Error('审核页操作正在进行；本次操作未执行，请等待完成后核对状态。');
             if (dirty || noteDirty) throw draftBlocker();
         },
         isPostponed(c) {

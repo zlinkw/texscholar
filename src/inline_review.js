@@ -111,8 +111,11 @@ function run(command, args, cwd, input, extraEnv) {
         child.stdout.on('data', data => out.push(data));
         child.stderr.on('data', data => err.push(data));
         child.on('error', reject);
-        child.on('close', code => code === 0 ? resolve(Buffer.concat(out).toString('utf8'))
-            : reject(new Error(Buffer.concat(err).toString('utf8').trim() || `审核工具退出码：${code}`)));
+        child.on('close', code => {
+            if (code === 0) return resolve(Buffer.concat(out).toString('utf8'));
+            const error = new Error(Buffer.concat(err).toString('utf8').trim() || `审核工具退出码：${code}`);
+            error.exitCode = code; reject(error);
+        });
         child.stdin.end(input === undefined ? undefined : JSON.stringify(input));
     });
 }
@@ -1048,18 +1051,49 @@ function createInlineReview(vscode, context, execute = run) {
         if (!c || !['repo', 'owner', 'id', 'version'].every(k => typeof c[k] === 'string' && c[k])) throw new Error('接收目标缺少明确 ID/version；操作已停止，请重新打开审核项。');
         return {...c};
     }
-    async function accept(arg) {
+    async function decisionWithWriterWait(c, action, revalidate) {
+        const finishWriter = require('./backup').reviewWriter(c.repo);
+        let notified = false;
+        try {
+            for (;;) {
+                try {return await action();}
+                catch (error) {
+                    let detail;
+                    try {detail = JSON.parse(error.message);} catch {throw error;}
+                    if (error.exitCode !== 2 || detail.code !== 'decision_writer_busy_before_start') throw error;
+                    if (!notified) {notified = true;vscode.window.showInformationMessage('审核写锁正在使用，正在等待并重新核对；无需重复点击。');}
+                    await new Promise(resolve => setTimeout(resolve, 250));
+                    try {await revalidate();} catch (error) {error.decisionNotStarted = true;throw error;}
+                }
+            }
+        } finally {finishWriter();}
+    }
+    async function accept(arg, releaseWrite) {
         const c = decisionContext(arg), data = await currentFromRecords(c);
         workbench.assertAcceptable([c]);
         if (data.options?.length > 1 && !c.option) {await openWorkbench(c); return;}
         const session = pdfSession(c), navigation = pdfNavigation(c, session);
         const ticket = !c.workbench && workbench.captureAdvance(c);
         const option = c.option || (data.explicit_options && data.options.length === 1 ? data.options[0].label : undefined);
-        const result = await backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256);
+        const checkScope = () => {
+            if (!session || batch !== session || !activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner !== c.owner ||
+                c.workbench && (!workbench.active || ['repo','owner','id','version'].some(k => workbench.active[k] !== c[k])))
+                throw new Error('项目或审核批次已变化；未接收，请重新核对。');
+        };
+        const revalidate = async () => {
+            checkScope();
+            workbench.assertBatchSafe(!!c.workbench);workbench.assertAcceptable([c]);
+            const fresh = await current(c);
+            if (fresh.sha256 !== data.sha256 || fresh.source.text !== data.source.text)
+                throw new Error('审核状态或正文已变化；未接收，请重新核对。');
+            checkScope();workbench.assertBatchSafe(!!c.workbench);workbench.assertAcceptable([c]);
+        };
+        const result = await decisionWithWriterWait(c, () => backend(c, ['decide', '--accept', c.id, '--version', c.version, ...(option ? ['--option', option] : []), '--return-cards'], {reuse:reusableVersions(c)}, data.sha256), revalidate);
         rememberDecisions([c],session);
         acceptedNotice(c,session,[{id:c.id,option:option || '唯一候选',file:data.edit.file}]);
         rememberAcceptedPDFs(c,session,navigation ? [{c,navigation}] : []);
         scheduleBackup(c);
+        releaseWrite?.();
         try {
             await invalidateReviewPDF([c], session, true);
             if (result.cards_error) throw new Error(result.cards_error);
@@ -1119,10 +1153,36 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (verifyScope) {verifyScope(); workbench.assertBatchSafe(ownWorkbench);}
         workbench.assertAcceptable(items);
+        const sourceBytes = new Map();
+        for (const item of items) {
+            const file=state.edits[item.id].file;
+            if (!sourceBytes.has(file)) sourceBytes.set(file, await fs.readFile(path.join(c.repo,file)));
+        }
+        if (verifyScope) verifyScope();
+        workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
+        for (const item of items) cleanBuffers(c,state.edits[item.id].file);
+        const revalidate = async () => {
+            if (verifyScope) verifyScope();
+            workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
+            const fresh = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
+            if (fresh.session !== session || fresh.sha256 !== state.sha256) throw new Error('审核状态或批次已变化；未接收，请重新核对。');
+            for (const item of items) {
+                const edit=fresh.edits[item.id];
+                if (!edit || !OPEN.has(edit.status) || edit.versions.at(-1)!==item.version) throw new Error('审核项已变化：'+item.id+'；未接收。');
+                cleanBuffers(c,edit.file);
+                const source=await fs.readFile(path.join(c.repo,edit.file));
+                if (!source.equals(sourceBytes.get(edit.file))) throw new Error('正文已变化；未接收，请重新核对。');
+                const shown=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,path.join(c.repo,edit.file)));
+                if (shown && shown.getText()!==source.toString('utf8').replace(/^\uFEFF/,'')) throw new Error('编辑区与磁盘不一致；未接收，请重新核对。');
+            }
+            if (verifyScope) verifyScope();
+            workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
+        };
         let result;
         uncertainBatch = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
-        try {result = await backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256);}
+        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c)}, state.sha256), revalidate);}
         catch (error) {
+            if (error.decisionNotStarted) {uncertainBatch = undefined;throw error;}
             let detail;
             try {detail=JSON.parse(error.message);} catch {throw error;}
             if (!Array.isArray(detail.conflicts) || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) throw error;
@@ -1545,7 +1605,7 @@ function createInlineReview(vscode, context, execute = run) {
             try {await refresh(c);} catch (error) {vscode.window.showErrorMessage('共同批注已保存，但刷新失败；不要重复保存：' + error.message);}
         }),
         manageFeedback: (c, items, session, action) => exclusive(() => manageFeedback(c, items, session, action)),
-        accept: c => exclusive(() => accept(c)), reject: c => exclusive(() => reject(c)),
+        accept: c => exclusive(release => accept(c, release)), reject: c => exclusive(() => reject(c)),
         queueChanged: updateList,
         acceptBatch: (items, session) => {
             const origin = {...workbench.active};
@@ -2170,7 +2230,7 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.inlineReviewAt', c => open(c), true);
     command('localLatex.inlineNext', arg => select(true, arg), true);
     command('localLatex.inlineSelectCard', openWorkbench, true);
-    command('localLatex.inlineAccept', accept);
+    command('localLatex.inlineAccept', c => exclusive(release => accept(c, release)), true);
     command('localLatex.inlineReject', reject);
     command('localLatex.reviewListAccept', (item, items) => {
         const captured=selectedReviewItems(item,items);

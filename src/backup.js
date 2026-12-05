@@ -111,7 +111,7 @@ async function automaticBackup(root, owner, options, report = () => {}, execute 
                 ['-X','utf8',path.join(__dirname,'auto_backup.py'),'--project',root,'--git',options.git || 'git','saved-status'],root));
             return state.commit ? JSON.stringify({commit:state.commit,parent:state.job.parent,token:state.job.token}) : undefined;
         } : undefined;
-        return JSON.parse(await (operation === 'saved-status' || independent ? invoke() : metadata(invoke, operation === 'saved-local' || operation === 'saved-update', recover)));
+        return JSON.parse(await (operation === 'saved-status' || independent ? invoke() : metadata(invoke, operation === 'saved-local' || operation === 'saved-update', recover, operation === 'saved-update')));
     };
     const notify = value => {value = {...value, elapsed_ms:performance.now()-started}; report(value);};
     const compactFinished = async (remoteVerified = false) => {
@@ -243,14 +243,14 @@ function enqueueAutomatic(root, owner, options, report = () => {}, execute = run
     if (!writer) {writer = {active:0,generation:0,waiters:[]}; reviewWriters.set(root,writer);}
     const record = input => execute(options.python || 'python', ['-X','utf8',path.join(__dirname,'auto_backup.py'),
         '--project',root,'--git',options.git || 'git','saved-event'],root,JSON.stringify(input));
-    const metadata = (action, retryLock = false, recover) => {
+    const metadata = (action, retryLock = false, recover, reviewIndependent = false) => {
         const result = entry.records.then(async () => {
             while (true) {
-                await reviewIdle(writer);
+                if (!reviewIndependent) await reviewIdle(writer);
                 const generation = writer.generation;
                 try {return await action();}
                 catch (error) {
-                    if (!retryLock || !/另一个审核写入或缓存清理正在进行/.test(error.message) ||
+                    if (reviewIndependent || !retryLock || !/另一个审核写入或缓存清理正在进行/.test(error.message) ||
                         !writer.active && writer.generation === generation) throw error;
                     await reviewIdle(writer);
                     if (recover) {const result = await recover(); if (result !== undefined) return result;}
@@ -263,7 +263,7 @@ function enqueueAutomatic(root, owner, options, report = () => {}, execute = run
     };
     entry.queueEvent = () => {
         const id = crypto.randomUUID(); entry.eventId = id;
-        metadata(() => record({action:'queued',id}), true);
+        metadata(() => record({action:'queued',id}), true, undefined, true);
     };
     entry.queueEvent();
     const notify = value => publishAutomatic(root, value.status === 'done' && entry.again
@@ -274,7 +274,7 @@ function enqueueAutomatic(root, owner, options, report = () => {}, execute = run
             entry.again = false;
             const id = entry.eventId;
             await entry.records;
-            await metadata(() => record({action:'start',id}), true);
+            await metadata(() => record({action:'start',id}), true, undefined, true);
             await automaticBackup(root,entry.owner,options,notify,execute,entry.trigger || '保存',false,metadata);
         } while (entry.again);
     }).catch(error => {

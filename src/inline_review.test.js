@@ -1332,6 +1332,85 @@ test('a saved batch refreshing its display does not block an independent selecte
     } finally {release();releaseSecond();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
 });
 
+for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance retries only a proven pre-entry writer lock conflict`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);let attempts=0;
+    if(mode==='directory') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
+    const conflict=()=>{const e=new Error(JSON.stringify({error:'fixture writer busy',code:'decision_writer_busy_before_start'}));e.exitCode=2;return e;};
+    if(mode==='single') f.decideHook=async()=>{if(++attempts===1)throw conflict();};
+    else f.batchHook=async()=>{if(++attempts===1)throw conflict();f.edit.status='accepted';return {accepted:['1']};};
+    const decide=()=>mode==='single'?f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'}):mode==='batch'?f.handlers.get('localLatex.reviewCheckedAccept')():
+        f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
+    const pending=decide();
+    await waitUntil(()=>attempts===1);for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
+    await decide();assert.equal(attempts,1);
+    t.mock.timers.tick(250);await pending;
+    assert.equal(attempts,2);assert.equal(f.edit.status,'accepted');
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const change of ['unknown error','wrong exit','wrong code','source','buffer','version','session','project','draft']) test(`single acceptance does not replay after ${change}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);let attempts=0;
+    if(change==='draft') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
+    f.decideHook=async()=>{attempts++;const error=new Error(change==='unknown error'?'disconnected':JSON.stringify({error:'fixture',code:change==='wrong code'?'other':'decision_writer_busy_before_start'}));error.exitCode=change==='wrong exit'?1:2;throw error;};
+    const pending=f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});await waitUntil(()=>attempts===1);
+    for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
+    if(change==='source') {f.value+=' changed';fs.writeFileSync(f.file,f.value,'utf8');}
+    if(change==='buffer') f.document.isDirty=true;
+    if(change==='version') f.edit.versions.push('v2');
+    if(change==='session') {f.cardsTransform=packet=>({...packet,session:'next'});await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});}
+    if(change==='project') f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
+    if(change==='draft') await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:false});
+    t.mock.timers.tick(250);await pending;assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
+    assert(f.notices.some(message=>/fixture|disconnected|变化|新版|未保存|失配|同步|草稿/.test(message)));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+for (const mode of ['list','directory']) for (const change of ['source','buffer','version','session','project','draft','unknown']) test(`${mode} batch retry rejects ${change}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);
+    if(mode==='directory'||change==='draft') {await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
+    let attempts=0;f.batchHook=async()=>{attempts++;const e=new Error(change==='unknown'?'connection lost':JSON.stringify({error:'fixture',code:'decision_writer_busy_before_start'}));e.exitCode=2;throw e;};
+    const pending=mode==='list'?f.handlers.get('localLatex.reviewCheckedAccept')():f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
+    await waitUntil(()=>attempts===1);for(let i=0;i<4;i++)await new Promise(r=>setImmediate(r));
+    if(change==='source') {f.value+=' changed';fs.writeFileSync(f.file,f.value,'utf8');}
+    if(change==='buffer') f.document.isDirty=true;
+    if(change==='version') f.edit.versions.push('v2');
+    if(change==='session') {f.cardsTransform=packet=>({...packet,session:'next'});await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});}
+    if(change==='project') f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
+    if(change==='draft') await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:false});
+    t.mock.timers.tick(250);await pending;assert.equal(attempts,1);assert.equal(f.edit.status,'pending');
+    assert(f.notices.length || f.packets.some(p=>p.error));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a saved single acceptance refreshing its display does not block another exact acceptance', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const other=path.join(f.root,'other.tex');fs.writeFileSync(other,f.original,'utf8');
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.file='other.tex';
+    const doc={uri:{scheme:'file',fsPath:other},isDirty:false,getText:()=>f.original,positionAt:x=>x,offsetAt:x=>x};
+    f.vscode.workspace.textDocuments.push(doc);f.vscode.workspace.openTextDocument=async uri=>uri.fsPath===other?doc:f.document;
+    f.cardsTransform=packet=>{packet.sources['other.tex']=f.original;return packet;};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const one={...f.ui.records.get('1').c,option:'A'},two={...f.ui.records.get('2').c,option:'A'};
+    let refreshStart,releaseRefresh,secondStart,releaseSecond,block=false,calls=0;
+    const refreshRunning=new Promise(r=>refreshStart=r),refreshGate=new Promise(r=>releaseRefresh=r),secondRunning=new Promise(r=>secondStart=r),secondGate=new Promise(r=>releaseSecond=r);
+    f.cardsHook=async()=>{if(block){block=false;refreshStart();await refreshGate;}};
+    f.decideHook=async()=>{if(++calls===1)block=true;else if(calls===2){secondStart();await secondGate;}};
+    const first=f.handlers.get('localLatex.inlineAccept')(one);await refreshRunning;
+    const second=f.handlers.get('localLatex.inlineAccept')(two);
+    try {
+        for(let i=0;i<1000 && calls!==2 && !f.notices.length;i++) await new Promise(r=>setImmediate(r));
+        assert.equal(calls,2,JSON.stringify(f.notices));await secondRunning;releaseRefresh();await first;
+        await f.handlers.get('localLatex.inlineAccept')(two);assert.equal(calls,2);
+        assert(f.notices.some(n=>n.includes('本次操作未执行')));
+    } finally {releaseRefresh();releaseSecond();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
+});
+
 test('a repeated batch acceptance during a real write reports no second action and retains selection', async () => {
     const f=hostFixture({autoPDF:false});await f.ui.ready;
     f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'reply.tex'});

@@ -14,7 +14,7 @@ from pathlib import Path
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
-from source_review import Review, Conflict, PENDING, body, digest, letters, protected_feedback, discard_completed_feedback
+from source_review import Review, Conflict, PENDING, body, digest, letters, protected_feedback, discard_completed_feedback, backup_ledger_lock
 
 
 def source_text(text, sidecar=False):
@@ -401,7 +401,7 @@ def main():
     parser.add_argument('operation', choices=['plan', 'record', 'compact', 'cleanup', 'prune-completed', 'compact-automatic'])
     args = parser.parse_args()
     r = Review(args.project, args.state, args.git)
-    with r.writer_lock() if args.apply else nullcontext():
+    with r.writer_lock() if args.apply else nullcontext(), backup_ledger_lock(r.object_root.parent) if args.apply and args.operation in ('compact','compact-automatic') else nullcontext():
         if args.apply:
             r = Review(args.project, args.state, args.git)
         result = dispatch(r, args)
@@ -444,8 +444,10 @@ def dispatch(r, args):
                 journal = r.object_root.parent / 'automatic-backup.json'
                 if journal.is_symlink() or journal.is_junction() or journal.exists() and not journal.is_file():
                     raise Conflict('后台备份日志不是普通文件')
-                r.write(journal, json.dumps({'session': r.state['session'], 'done': r.state['accepted'],
-                    'status': {'status': 'done', 'commit': r.state['checkpoint']['commit'], 'message': '作者核对的成果备份已完成'}}, ensure_ascii=False).encode('utf-8'))
+                data = json.loads(journal.read_text(encoding='utf-8')) if journal.exists() else {}
+                data.update({'session': r.state['session'], 'done': r.state['accepted'],
+                    'status': {'status': 'done', 'commit': r.state['checkpoint']['commit'], 'message': '作者核对的成果备份已完成'}})
+                r.write(journal, json.dumps(data, ensure_ascii=False).encode('utf-8'))
         result['sha256'] = digest(r.raw)
         result['applied'] = args.apply
         if args.operation == 'compact':

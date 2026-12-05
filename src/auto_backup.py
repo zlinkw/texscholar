@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from source_review import Review, Conflict, digest, body, writer_lock_at
+from source_review import Review, Conflict, digest, body, writer_lock_at, backup_ledger_lock
 from review_checkpoint import source_text
 
 
@@ -33,7 +33,7 @@ def saved_ledger(root, mutation=None):
         raise Conflict('后台备份日志不是普通文件。')
     if mutation is None:
         return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-    with writer_lock_at(directory):
+    with backup_ledger_lock(directory):
         data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
         mutation(data)
         Review.write(path, json.dumps(data, ensure_ascii=False).encode('utf-8'))
@@ -365,8 +365,9 @@ def saved_commit(root, git_exe, spec, storage=None):
         if spec.get('confirm_review') is not None:
             if review != spec['confirm_review'] or git('rev-parse', 'HEAD').decode().strip() != parent:
                 raise Conflict('远端确认期间审核或源码已变化；未记录凭据。')
-            def confirm(data):
+            with writer_lock_at(root / '.codex-review'):
                 current, error = capture_review()
+            def confirm(data):
                 if error or current != review or data.get('saved_job') or git('rev-parse', 'HEAD').decode().strip() != parent:
                     raise Conflict('远端确认期间审核或源码已变化；未记录凭据。')
                 previous = data.get('saved_done') or {}
@@ -392,10 +393,14 @@ def saved_commit(root, git_exe, spec, storage=None):
     stamp = datetime.now().astimezone().isoformat(timespec='seconds')
     token = uuid.uuid4().hex
     job = {'token':token, 'parent':parent, 'files':expected, 'trigger':trigger}
+    if spec.get('owner'):
+        with writer_lock_at(root / '.codex-review'):
+            review, error = capture_review()
+    else:
+        review, error = capture_review()
     def prepare(data):
         if data.get('job') or data.get('saved_job') != previous_job:
             raise Conflict('备份任务在准备期间发生变化。')
-        review, error = capture_review()
         if review: job['review'] = review
         if error: job['review_error'] = error
         data['saved_job'] = job
@@ -410,72 +415,64 @@ def saved_commit(root, git_exe, spec, storage=None):
             message += '\n\n变更中的章节与标签：\n' + '\n'.join(locations)
         return message + '\n\nTeXScholar-Saved-Checkpoint: ' + token
     message = commit_message(stats, diff)
-    sanitized = bool(requested_new.intersection(selected)) or any(files[name] != originals[name] for name in selected)
-    if sanitized:
-        gitdir = Path(git('rev-parse', '--absolute-git-dir').decode().strip())
-        if gitdir.is_symlink() or gitdir.is_junction() or gitdir.resolve() != gitdir:
-            raise Conflict('Git 元数据目录不是核实的普通目录。')
-        index, lock = gitdir / 'index', gitdir / 'index.lock'
-        if index.is_symlink() or index.is_junction() or not index.is_file():
-            raise Conflict('Git index 不是现存普通文件。')
-        original_index = index.read_bytes()
-        stream = lock.open('xb'); identity = os.fstat(stream.fileno()); committed = False
-        try:
-            stream.write(original_index); stream.flush(); os.fsync(stream.fileno()); stream.close()
-            if index.read_bytes() != original_index or git('ls-files', '--stage', '-z') != staged_before:
-                raise Conflict('暂存区已变化，停止自动备份。')
-            private_dir = root / '.codex-review'
-            if private_dir.is_symlink() or private_dir.is_junction():
-                raise Conflict('审核目录不能是链接。')
-            private_dir.mkdir(exist_ok=True)
-            private = private_dir / 'automatic-index'
-            if private.is_symlink() or private.is_junction():
-                raise Conflict('自动备份索引不能是链接。')
-            private_env = {'GIT_INDEX_FILE': str(private)}
-            git('read-tree', parent, extra=private_env)
-            for name in selected:
-                if expected[name] is None:
-                    git('update-index', '--force-remove', '--', name, extra=private_env)
-                else:
-                    oid = git('hash-object', '-w', '--path=' + name, '--stdin', data=files[name]).decode().strip()
-                    if oid != expected[name]:
-                        raise Conflict('备份内容在准备期间变化：' + name)
-                    git('update-index', '--add', '--cacheinfo', modes[name], oid, name, extra=private_env)
-            clean_stats = git('diff', '--cached', '--numstat', '--', *selected, extra=private_env).decode('utf-8', 'replace').strip()
-            clean_diff = git('diff', '--cached', '--no-ext-diff', '--unified=0', '--', *selected, extra=private_env).decode('utf-8', 'replace')
-            message = commit_message(clean_stats, clean_diff)
-            unchanged()
-            if git('rev-parse', 'HEAD').decode().strip() != parent:
-                raise Conflict('提交前 HEAD 已变化。')
-            git('commit', '-m', message, extra=private_env); committed = True
-            # Reuse Git's own index update on the locked copy; only selected
-            # entries change, preserving every unrelated staged entry.
-            lock_env = {'GIT_INDEX_FILE': str(lock)}
-            for name in selected:
-                if expected[name] is None:
-                    git('update-index', '--force-remove', '--', name, extra=lock_env)
-                else:
-                    git('update-index', '--add', '--cacheinfo', modes[name], expected[name], name, extra=lock_env)
-            if index.read_bytes() != original_index:
-                raise Conflict('提交期间暂存区变化；保留锁供核对，未推送。')
-            os.replace(lock, index)
-        finally:
-            if not stream.closed:
-                stream.close()
-            if not committed and lock.exists():
-                prior = Path.cwd()
-                try:
-                    os.chdir(gitdir); current = Path('./index.lock').lstat()
-                    if Path.cwd().resolve() != gitdir or not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
-                        raise Conflict('Git 锁身份变化，停止释放。')
-                    Path('./index.lock').unlink()
-                finally:
-                    os.chdir(prior)
-    else:
-        unchanged()
-        if git('ls-files', '--stage', '-z') != staged_before:
-            raise Conflict('提交前暂存区已变化；未创建备份。')
-        git('commit', '--only', '-m', message, '--', *selected)
+    gitdir = Path(git('rev-parse', '--absolute-git-dir').decode().strip())
+    if gitdir.is_symlink() or gitdir.is_junction() or gitdir.resolve() != gitdir:
+        raise Conflict('Git 元数据目录不是核实的普通目录。')
+    index, lock = gitdir / 'index', gitdir / 'index.lock'
+    if index.is_symlink() or index.is_junction() or not index.is_file():
+        raise Conflict('Git index 不是现存普通文件。')
+    original_index = index.read_bytes()
+    stream = lock.open('xb'); identity = os.fstat(stream.fileno()); committed = False
+    try:
+        stream.write(original_index); stream.flush(); os.fsync(stream.fileno()); stream.close()
+        if index.read_bytes() != original_index or git('ls-files', '--stage', '-z') != staged_before:
+            raise Conflict('暂存区已变化，停止自动备份。')
+        private_dir = root / '.codex-review'
+        if private_dir.is_symlink() or private_dir.is_junction():
+            raise Conflict('审核目录不能是链接。')
+        private_dir.mkdir(exist_ok=True)
+        private = private_dir / 'automatic-index'
+        if private.is_symlink() or private.is_junction():
+            raise Conflict('自动备份索引不能是链接。')
+        private_env = {'GIT_INDEX_FILE': str(private)}
+        git('read-tree', parent, extra=private_env)
+        for name in selected:
+            if expected[name] is None:
+                git('update-index', '--force-remove', '--', name, extra=private_env)
+            else:
+                oid = git('hash-object', '-w', '--path=' + name, '--stdin', data=files[name]).decode().strip()
+                if oid != expected[name]:
+                    raise Conflict('备份内容在准备期间变化：' + name)
+                git('update-index', '--add', '--cacheinfo', modes[name], oid, name, extra=private_env)
+        clean_stats = git('diff', '--cached', '--numstat', '--', *selected, extra=private_env).decode('utf-8', 'replace').strip()
+        clean_diff = git('diff', '--cached', '--no-ext-diff', '--unified=0', '--', *selected, extra=private_env).decode('utf-8', 'replace')
+        message = commit_message(clean_stats, clean_diff)
+        if git('rev-parse', 'HEAD').decode().strip() != parent:
+            raise Conflict('提交前 HEAD 已变化。')
+        git('commit', '-m', message, extra=private_env); committed = True
+        # Reuse Git's own index update on the locked copy; only selected
+        # entries change, preserving every unrelated staged entry.
+        lock_env = {'GIT_INDEX_FILE': str(lock)}
+        for name in selected:
+            if expected[name] is None:
+                git('update-index', '--force-remove', '--', name, extra=lock_env)
+            else:
+                git('update-index', '--add', '--cacheinfo', modes[name], expected[name], name, extra=lock_env)
+        if index.read_bytes() != original_index:
+            raise Conflict('提交期间暂存区变化；保留锁供核对，未推送。')
+        os.replace(lock, index)
+    finally:
+        if not stream.closed:
+            stream.close()
+        if not committed and lock.exists():
+            prior = Path.cwd()
+            try:
+                os.chdir(gitdir); current = Path('./index.lock').lstat()
+                if Path.cwd().resolve() != gitdir or not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+                    raise Conflict('Git 锁身份变化，停止释放。')
+                Path('./index.lock').unlink()
+            finally:
+                os.chdir(prior)
     commit = git('rev-parse', 'HEAD').decode().strip()
     if git('rev-parse', 'HEAD^').decode().strip() != parent:
         raise Conflict('提交父版本已变化；未推送：' + commit)
@@ -695,7 +692,7 @@ def main():
         result = status(r)
     else:
         spec = json.loads(sys.stdin.read())
-        with r.writer_lock():
+        with r.writer_lock(), backup_ledger_lock(r.object_root.parent):
             r = Review(args.project, args.state, args.git)
             if args.operation == 'prepare':
                 data = ledger(r)

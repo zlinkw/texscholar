@@ -1,5 +1,13 @@
 # 问题审核能力对照执行记录
 
+### BP 备份快照与连续接收（待集中复审）
+
+后台备份账本使用独立锁，审核凭据取样仍短暂持审核写锁；账本与精简路径按审核锁、账本锁的次序保护。普通已跟踪文件也使用冻结字节及私有 Git index 生成备份提交，保留用户暂存区和提交钩子；后续接收留待下一次备份。仅对决定入口尚未取得写锁的明确机器码等待并重核原项目、批次、版本、正文、缓冲及草稿，其他错误不自动重放。成功写入后释放本次前台写锁，后续刷新不能释放其他写入的锁。
+
+隔离实测 `BP-split` 中账本持锁时单项及批量接收 exit 0，真正审核写锁冲突 exit 2 且正文与状态不变，释放后接收 exit 0；`BP-freeze4` 用真实产品 Python 和本地虚构 Git 远端核第一份冻结提交与后续接收、第二份备份和凭据边界，exit 0，`mcp-check2` 隔离真实 MCP 回读 exit 0。`BP-plain4` 核普通文件冻结、后续修改、其他暂存项及 pre-commit 钩子，`BP-mixed` 核取样中变更会拒绝提交，`BP-compact` 核自动精简的锁及账本保留，均 exit 0。`BP-regression2` 259 项 Node 测试 exit 0，覆盖三个接收入口、重复写入、状态和正文变化及未知错误；既有性能用例未执行。真实用户现场的持锁方未知，未验证用户 Stable 全链。
+
+过程失败保留：`BP-node-red` 首次接收锁冲突未自动恢复；`BP-freeze` 暴露账本等待时仍持审核锁，已修复；`BP-freeze2` 门闩夹具等待次数错误、`BP-freeze3` 预期未计产品清理标记、`BP-plain` 换行预期错误，分别修正后上述验证通过；首个 MCP 回读断言路径错误，`mcp-check2` 通过。`BP-single-refresh-red` 复现已保存后刷新阻挡下一次接收；green 和 green2 夹具选错文件分组，green3 通过。证据位于 `D:/latex-writing-checks/review-pdf-insertion-20261201/BP-*`。未访问真实论文、用户窗口或默认管道，未执行性能测试、删除、构建或发行。
+
 ### BO-R2 批量接收再次报告忙碌（集中复审通过，已发行安装）
 
 BO-R2 及锁归属返修通过集中复审。0.9.109 唯一构建源码 `65e84981fcb44c53bd33f84636de42553bee6fca`；版本资格、隔离 MCP 初始化／工具列表／上下文及七项发行工具测试均 exit 0，`scripts/build.py` 正式运行一次 exit 0。附注标签 `v0.9.109` 对象 `d0b442c5e7dc7702ac576313e68afd29523e3148` 指向该源码，注释记录双包摘要。[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.109) 非草稿、非预发行，三附件 API 摘要与本地一致：VSIX `202382dc1187a6d55cfe6ada83ccef1c2dc90224e4f7e41e136e039f0ba6c0d2`，源码包 `f31ee15c1b3a775ac41ca0700b1a3b0282eacbfc497d687b03410a622bed402e`，SHA256SUMS `c7f4afd239e3bc627e58630f722ad2217e85ec1e9b5b89cfb2b29f64829ea104`。同一 VSIX 经 Stable CLI 无 force 安装 exit 0，CLI、manifest 和登记核为 0.9.109、source=vsix、pinned；安装出现 Node DEP0169 警告。证据在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BOR2-delivery-*`。未重载或重启活动宿主和 MCP，加载状态未知；未做包后冒烟，三个未跟踪根目录保留且未入包。

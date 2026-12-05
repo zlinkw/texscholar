@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, ExitStack
 
 BEGIN = "% CODEX-REVIEW-STATE-BEGIN"
 END = "% CODEX-REVIEW-STATE-END"
@@ -100,13 +100,21 @@ class OverlapConflict(Conflict):
         self.id, self.version, self.file = id_, version, file
 
 
+class WriterBusy(Conflict):
+    pass
+
+
+class DecisionEntryBusy(Conflict):
+    pass
+
+
 @contextmanager
-def writer_lock_at(parent):
+def writer_lock_at(parent, name='writer.lock'):
     """Share the existing project writer lock with metadata-only configuration."""
     if parent.is_symlink() or parent.is_junction():
         raise Conflict('审核锁目录不能是链接。')
     parent.mkdir(exist_ok=True)
-    lock = parent / 'writer.lock'
+    lock = parent / name
     if lock.is_symlink() or lock.is_junction():
         raise Conflict('审核锁文件不能是链接。')
     with lock.open('a+b') as stream:
@@ -124,12 +132,26 @@ def writer_lock_at(parent):
         except OSError as error:
             if error.errno not in ((errno.EACCES,) if os.name == 'nt' else (errno.EACCES, errno.EAGAIN)):
                 raise
-            raise Conflict('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。') from error
+            raise WriterBusy('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。') from error
         try:
             yield
         finally:
             stream.seek(0)
             release()
+
+
+def backup_ledger_lock(parent):
+    return writer_lock_at(parent, 'backup-ledger.lock')
+
+
+@contextmanager
+def decision_entry_lock(review):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(review.writer_lock())
+        except WriterBusy as error:
+            raise DecisionEntryBusy(str(error)) from error
+        yield
 
 
 def store_file_snapshot(object_root, files):
@@ -3082,7 +3104,8 @@ def main():
         return
     initialize = args.command == 'begin' and args.state.replace('\\', '/') == '.codex-review/state.json'
     r = Review(args.repo, args.state, args.git, initialize=initialize)
-    with r.writer_lock() if args.apply else nullcontext():
+    lock = decision_entry_lock(r) if args.apply and args.command in ('decide', 'decide-batch') else r.writer_lock() if args.apply else nullcontext()
+    with lock:
         if args.apply:
             r = Review(args.repo, args.state, args.git, initialize=initialize)
         started = time.perf_counter()
@@ -3271,6 +3294,8 @@ if __name__ == "__main__":
         main()
     except (Conflict, KeyError, OSError, json.JSONDecodeError) as exc:
         result = {"error": str(exc)}
+        if isinstance(exc, DecisionEntryBusy):
+            result['code'] = 'decision_writer_busy_before_start'
         if isinstance(exc, BatchConflict):
             result['conflicts'] = exc.conflicts
         print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
