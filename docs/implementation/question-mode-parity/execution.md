@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### BV MCP 写锁前等待（待集中复审）
+
+`BV-mcp-red1` 使用真实隔离 MCP stdio 和独立进程持有 writer.lock，复现 `rework_options` 返回通用 `operation_failed`，源码和状态未变化。现在仅在尚未进入写入且确认 `WriterBusy` 时，以 250 ms 间隔最多等待十秒；取得锁后重新读取并执行原有版本及状态校验，不重放已经开始或结果未知的写入。持续占锁返回 `writer_busy_before_start`、明确未写入和需重新读取，自动重试为 false。等待范围参考 [Git 锁实现](https://github.com/git/git/blob/master/lockfile.c#L1223-L1305) 和 [restic 设计](https://github.com/restic/restic/blob/master/doc/design.rst#locks)，十秒对应已有 Windows 阻塞文件锁等待边界。
+
+`BV-mcp-release5` 验证实际锁释放后只保存一次；`BV-mcp-stale5` 验证等待期间状态变化后拒绝覆盖；`BV-mcp-timeout5` 验证持续锁定时返回可辨识的未写入状态；三者真实 MCP stdio 与检查均 exit 0。`BV-mcp-unit`、`BV-mcp-batch-unit` 验证定向锁等待和批操作前项已保存时不重放，均 exit 0。早期 release 至 release3 因虚构夹具角色未确认而失败，release4 保存成功但测试错误假定保留全部历史版本，证据保留。用户现场持锁方未知；未调用用户 MCP 或改动真实项目。
+
 ### BV 关联回复的整组范围（待集中复审）
 
 `BV-group-red2` 经真实隔离 MCP stdio 预览并登记明确的回复整组固定块，再用 `submit_options` 提交该完整多段候选；由于未关联具体问题，旧实现按普通单段校验拒绝，正文和状态未变化。现在明确登记的整组对回复也沿用整组校验并保留 scope，返修仍保留原 ID 和锚点；普通 paragraph 不自动升级为 group。`BV-group-green4` 验证同一路径成功、普通多段 paragraph 仍拒绝，以及单项/批量批注可保存、源文件与其他审核项不变、错误选区拒绝；`BV-group-unit` 验证整组返修和批注，均 exit 0。`BV-group-red` 首次因虚构夹具未确认角色而失败，已保留。

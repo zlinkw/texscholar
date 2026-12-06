@@ -15,6 +15,62 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_batch_writer_timeout_keeps_prior_saved_result_without_replay(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from source_review import Review,WriterBusy
+        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        options=[{'label':k,'after':'Candidate '+k+'.','reason':k} for k in 'ABC']
+        ids=[self.apply('propose_options',{'file':'main.tex','kind':'manuscript','before':text,'options':options})['id']
+             for text in ('The model is strong and fast.','Unchanged context after.')]
+        r=self.review();versions={id_:r.state['edits'][id_]['versions'][-1] for id_ in ids};source=(self.root/'main.tex').read_bytes()
+        operations=[{'operation':'rework_options','id':id_,'version':versions[id_],
+                     'spec':{'options':[{**o,'after':o['after']+' Revised.'} for o in options]}} for id_ in ids]
+        args={**base,'expected_sha256':digest(r.raw),'operations':operations};real=Review.writer_lock;attempts=[]
+        @contextmanager
+        def hold_second(review):
+            attempts.append(1)
+            if len(attempts)>1: raise WriterBusy('fixture busy')
+            with real(review):yield
+        clock=iter([0,0,11])
+        with patch.object(Review,'writer_lock',hold_second),patch('mcp_server.time',SimpleNamespace(monotonic=lambda:next(clock),sleep=lambda _:None)):
+            result=server.submit(args)
+        self.assertFalse(result['complete']);self.assertEqual(result['failed_index'],1);self.assertEqual(result['error']['code'],'writer_busy_before_start')
+        self.assertEqual(len(result['results']),1);after=self.review()
+        self.assertEqual(after.state['edits'][ids[0]]['versions'][-1],result['results'][0]['version'])
+        self.assertEqual(after.state['edits'][ids[1]]['versions'][-1],versions[ids[1]])
+        self.assertEqual((self.root/'main.tex').read_bytes(),source)
+
+    def test_writer_contention_waits_before_mutation_and_reports_prewrite_timeout(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from source_review import Review,WriterBusy
+        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        options=[{'label':k,'after':'Candidate '+k+'.','reason':k} for k in 'ABC']
+        id_=self.apply('propose_options',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','options':options})['id']
+        version=self.review().state['edits'][id_]['versions'][-1];before=self.review().raw;source=(self.root/'main.tex').read_bytes()
+        args={**base,'id':id_,'version':version,'expected_sha256':digest(before),'spec':{'options':[{**o,'after':o['after']+' Revised.'} for o in options]}}
+        real=Review.writer_lock;attempts=[]
+        @contextmanager
+        def busy_once(review):
+            attempts.append(1)
+            if len(attempts)==1: raise WriterBusy('fixture busy')
+            with real(review):yield
+        with patch.object(Review,'writer_lock',busy_once),patch('mcp_server.time.sleep',return_value=None):
+            saved=server.call('rework_options',args)
+        self.assertEqual(len(attempts),2);self.assertNotEqual(saved['version'],version);self.assertEqual((self.root/'main.tex').read_bytes(),source)
+        current=self.review();stable=current.raw;args.update(version=saved['version'],expected_sha256=digest(stable))
+        @contextmanager
+        def held(review):
+            raise WriterBusy('fixture busy')
+            yield
+        clock=iter([0,11])
+        with patch.object(Review,'writer_lock',held),patch('mcp_server.time',SimpleNamespace(monotonic=lambda:next(clock),sleep=lambda _:None)):
+            message=server.message({'id':7,'method':'tools/call','params':{'name':'rework_options','arguments':args}})
+        error=message['result']['structuredContent'];self.assertTrue(message['result']['isError'])
+        self.assertEqual(error['code'],'writer_busy_before_start');self.assertFalse(error['recovery']['automatic_retry'])
+        self.assertEqual(self.review().raw,stable);self.assertEqual((self.root/'main.tex').read_bytes(),source)
+
     def test_readonly_text_selection_and_response_rules(self):
         server = self.server()
         root = self.root / 'readonly-paper'; root.mkdir()

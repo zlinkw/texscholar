@@ -6,7 +6,8 @@ import json
 import os
 import re
 import sys
-from source_review import Review, Conflict, FieldConflict, OverlapConflict, PENDING, body, digest, locate, feedback_notes, question_source
+import time
+from source_review import Review, Conflict, FieldConflict, OverlapConflict, WriterBusy, PENDING, body, digest, locate, feedback_notes, question_source
 from document_roles import scan as scan_roles, relative_file
 from ai_context import paragraph_context, source_scope, comment_context, SectionSelectionConflict
 
@@ -895,8 +896,25 @@ class Server:
                     receipt['version'] = r.state['edits'][result['id']]['versions'][-1]
             return receipt
         if apply:
-            with review.writer_lock():
+            # Only retry lock acquisition: no mutation has started yet. Use the
+            # same bounded interval as Windows' standard blocking file lock.
+            deadline = time.monotonic() + 10
+            while True:
+                lock = review.writer_lock()
+                try:
+                    lock.__enter__()
+                except WriterBusy as error:
+                    if time.monotonic() >= deadline:
+                        raise ToolConflict('审核写锁仍被占用；本次操作尚未写入，请稍后读取当前状态再处理。',
+                                           'writer_busy_before_start',
+                                           {'action':'read_context_after_writer_finishes','reread_required':True,'automatic_retry':False}) from error
+                    time.sleep(0.25)
+                else:
+                    break
+            try:
                 return mutate(Review(root, state, git, initialize=initialize))
+            finally:
+                lock.__exit__(*sys.exc_info())
         return mutate(review)
 
     @staticmethod
