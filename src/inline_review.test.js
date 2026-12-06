@@ -202,6 +202,7 @@ for(const state of [false,true]) for(const enabled of [false,true]) test(`final 
     assert(!attachment.startsWith(f.root));
     const request=fs.readFileSync(attachment,'utf8');
     assert.match(request,/占位、缺漏/);assert.match(request,/新一轮批注/);assert.match(request,/不要把 AI 意见写成作者留言/);
+    assert.match(request,/不调用外部服务或上传论文材料，不自动编译/);
     if(enabled){assert.match(request,/逐条对照最新已保存正文及回复/);assert.match(request,/无法读取时说明具体缺项/);}
     else {assert.doesNotMatch(request,/DISABLED SKILL RULE|逐条对照最新已保存正文及回复/);}
     assert.deepEqual(fs.readFileSync(f.file),before);
