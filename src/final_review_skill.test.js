@@ -4,13 +4,17 @@ const {inventory}=require('./final_review_skill'),{validate,selectedEvidence,has
 test('independent skill inventory retains omitted clauses and selected local evidence',async()=>{
     const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'skill-inventory-'));
     fs.mkdirSync(path.join(root,'references'));
+    fs.mkdirSync(path.join(root,'references','chapters'));
     fs.writeFileSync(path.join(root,'SKILL.md'),'---\nname: fixture\n---\n# Writing\n\n- First rule.\n- Second rule\n  continued here.\n\nSee [guide](references/guide.md#scope) and [missing](references/missing.md).\nFor project setup use [setup](references/setup.md).\n');
-    fs.writeFileSync(path.join(root,'references','guide.md'),'# Scope\n\nSpecific guidance.\n\n```js\nnot a rule\n```\n\n# Other\nIgnored section.\n');
+    fs.writeFileSync(path.join(root,'references','guide.md'),'# Scope\n\nSpecific guidance.\n\nSee [abstract](chapters/abstract.md).\n\n```js\nnot a rule\n```\n\n# Other\nIgnored section.\n');
+    fs.writeFileSync(path.join(root,'references','chapters','abstract.md'),'# Abstract\n\nAbstract rule.\n\n[back](../guide.md#scope) [outside](../../../secret.md)\n');
     const found=await inventory([root]);
     assert(found.rules.some(r=>r.text==='- First rule.'));
     const omitted=found.rules.find(r=>r.text.includes('Second rule'));
     assert.equal(omitted.end_line,8);assert(omitted.text.includes('continued here.'));
     assert(found.rules.some(r=>r.text==='Specific guidance.'));assert(!found.rules.some(r=>r.text.includes('Ignored section')||r.text.includes('not a rule')));
+    assert(found.rules.some(r=>r.text==='Abstract rule.'));assert.equal(found.rules.filter(r=>r.text==='Specific guidance.').length,1);
+    assert(found.gaps.some(g=>g.includes('根外来源')));
     assert(found.gaps.some(g=>g.includes('missing.md')));
     assert(found.gaps.some(g=>g.includes('条件来源未自动读取') && g.includes('setup.md')));
     const evidence=path.join(root,'experiment.csv');fs.writeFileSync(evidence,'metric,value\nA,7\n','utf8');
@@ -20,6 +24,7 @@ test('independent skill inventory retains omitted clauses and selected local evi
     const value=await validate(report,{rules:found.rules,files,gaps:found.gaps});
     assert.equal(value.rows.find(r=>r.rule.id===first.id).status,'符合');
     assert.equal(value.rows.find(r=>r.rule.id===omitted.id).status,'未检查');
+    assert.equal(value.rows.find(r=>r.rule.text==='Abstract rule.').status,'未检查');
     assert.match(markdown(value,e=>e.file+':'+e.line),/missing\.md/);
     fs.writeFileSync(evidence,'metric,value\nA,8\n','utf8');
     const changed=await validate(report,{rules:found.rules,files:await selectedEvidence([evidence]),gaps:[]});
