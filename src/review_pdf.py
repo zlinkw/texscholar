@@ -1046,9 +1046,16 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             located[item_id] = review.locate_edit(text if review.sidecar else body(text), edit)
             inputs['items'][item_id]['span'] = list(located[item_id])
     context.update(stage='预览源码生成', file=relative.as_posix(), id='不涉及' if source_only else id_)
+    def assert_request():
+        if request_file:
+            try:
+                unchanged = request_path.read_bytes() == request_raw
+            except FileNotFoundError:
+                unchanged = False
+            if not unchanged:
+                raise ValueError('已有更新的 PDF 请求（选择已变化）；此旧任务未替换 PDF。')
     def assert_current():
-        if request_file and request_path.read_bytes() != request_raw:
-            raise ValueError('已有更新的 PDF 请求（选择已变化）；此旧任务未替换 PDF。')
+        assert_request()
         if not source_only:
             changed = (review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()) if isinstance(review, FormalSource) else review.state_path.read_bytes() != review.raw
             if changed:
@@ -1440,7 +1447,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         # publication contention waits, with the existing 250 ms retry cadence.
         deadline = time.monotonic() + 10
         while True:
-            assert_current()
+            assert_request()
             lock = review.writer_lock()
             try:
                 lock.__enter__()

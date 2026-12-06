@@ -2072,7 +2072,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     async function buildPDFTargets(c, targets) {
         if (!targets.length) return [];
-        await invalidateAutomaticPDF(c.repo);
+        for (const target of targets) if (!target.sourceOnly) await invalidateAutomaticPDF(c.repo, target.document);
         const session = pdfSession(c), cfg = config();
         const reviewIntent = pdfIntents.get(c.repo), sourceIntent = pdfIntents.get('source|' + c.repo);
         return schedulePDF('all|' + c.repo, async isCurrent => {
@@ -2150,14 +2150,16 @@ function createInlineReview(vscode, context, execute = run) {
     async function requestWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
         const session = pdfSession(c);
         const intentKey = (sourceOnly ? 'source|' : '') + c.repo;
-        const intent = crypto.randomUUID(); pdfIntents.set(intentKey, intent);
+        let intent;
         try {
-            await invalidateAutomaticPDF(c.repo);
             previewChoices.set(choiceKey(c), {version: c.version, option});
             pdfStatus(c, sourceOnly ? '正式 PDF 待更新' : 'PDF 待更新：' + c.id + ' · ' + option);
             if (!force && !config().get('reviewPDF.followPreview', true)) return;
+            intent = crypto.randomUUID(); pdfIntents.set(intentKey, intent);
             const document = await resolvePDFDocument(c, sourceOnly);
             if (!document) return;
+            if (pdfIntents.get(intentKey) !== intent) return;
+            if (!sourceOnly) await invalidateAutomaticPDF(c.repo, document);
             if (pdfIntents.get(intentKey) !== intent) return;
             const write = pdfRequestWrites.then(async () => {
                 if (pdfIntents.get(intentKey) !== intent) return;
@@ -2220,15 +2222,19 @@ function createInlineReview(vscode, context, execute = run) {
         return writePDFIntent(async () => {
             for (const [key, intent] of automaticPDFIntents) {
                 if (!sameFile(intent.repo,repo) || document && !sameFile(intent.document,document)) continue;
-                const info=await fs.lstat(intent.file);
-                if (!info.isFile() || info.isSymbolicLink()) throw new Error('PDF 请求目标不是普通文件。');
-                const current = JSON.parse(await fs.readFile(intent.file,'utf8'));
-                // One appended byte invalidates the old snapshot without
-                // replacing a file that the Python reader may have open.
-                if (current.token === intent.token) {
-                    await fs.appendFile(intent.file, '!','utf8');
-                    pdfGenerations.set(intent.document,(pdfGenerations.get(intent.document) || 0)+1);
+                let current;
+                try {
+                    const info=await fs.lstat(intent.file);
+                    if (!info.isFile() || info.isSymbolicLink()) throw new Error('PDF 请求目标不是普通文件。');
+                    current = JSON.parse(await fs.readFile(intent.file,'utf8'));
+                } catch (error) {
+                    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
                 }
+                if (!current || current.token === intent.token) {
+                    // A missing slot already invalidates the reader.
+                    if (current) await fs.writeFile(intent.file, JSON.stringify({token:null}),'utf8');
+                }
+                pdfGenerations.set(intent.document,(pdfGenerations.get(intent.document) || 0)+1);
                 automaticPDFIntents.delete(key);
             }
         });
@@ -2242,9 +2248,10 @@ function createInlineReview(vscode, context, execute = run) {
                 const info=await fs.lstat(folder);
                 if (!info.isDirectory() || info.isSymbolicLink() || !sameFile(await fs.realpath(folder),folder)) throw new Error('PDF 输出目录存在链接或异常，未写入。');
             }
-            const token=crypto.randomUUID(), file=path.join(directory,path.basename(document,'.tex')+'-automatic-'+token+'.json');
+            const token=crypto.randomUUID(), file=path.join(directory,path.basename(document,'.tex')+'-automatic.json');
             const choices=Object.fromEntries(orderedRecords().filter(r=>r.c.repo===c.repo && r.c.owner===c.owner).map(r=>[r.c.id,{version:r.c.version,option:selectedOption(r.c)}]));
-            await fs.writeFile(file,JSON.stringify({token,choices,compare_id:null}),{encoding:'utf8',flag:'wx'});
+            try {const info=await fs.lstat(file); if (!info.isFile() || info.isSymbolicLink()) throw new Error('PDF 请求目标不是普通文件。');} catch (error) {if (error.code !== 'ENOENT') throw error;}
+            await fs.writeFile(file,JSON.stringify({token,choices,compare_id:null}),'utf8');
             automaticPDFIntents.set(file,{repo:c.repo,document,file,token});
             return {file,token};
         });
@@ -2261,7 +2268,7 @@ function createInlineReview(vscode, context, execute = run) {
             return;
         }
         await invalidateAutomaticPDF(c.repo,saved.document);
-        const intent=await registerAutomaticPDF(c,saved.document), reviewIntent=pdfIntents.get(c.repo);
+        const intent=await registerAutomaticPDF(c,saved.document);
         const status = text => {
             pdfStatus(c, text);
             for (const record of records.values()) if (pdfNavigation(record.c, session) === navigation)
@@ -2270,7 +2277,7 @@ function createInlineReview(vscode, context, execute = run) {
         schedulePDF(saved.document, async isCurrent => {
             if (!config().get('reviewPDF.autoUpdateAfterAccept', true) || pdfSession(c) !== session) return;
             status('接收已保存；PDF 正在后台更新');
-            const valid=()=>isCurrent() && pdfSession(c)===session && pdfIntents.get(c.repo)===reviewIntent && config().get('reviewPDF.autoUpdateAfterAccept',true);
+            const valid=()=>isCurrent() && pdfSession(c)===session && config().get('reviewPDF.autoUpdateAfterAccept',true);
             try {
                 await generatePDF(c, saved.document, true, intent.file, false, valid, session, intent.token);
                 if (valid()) status('PDF 最新');
@@ -2285,11 +2292,11 @@ function createInlineReview(vscode, context, execute = run) {
     }
     async function preview(arg) {
         const c = contextFor(arg), intent = pdfIntents.get(c.repo);
-        await invalidateAutomaticPDF(c.repo);
         const data = await current(c);
         const session = pdfSession(c);
         const document = await resolvePDFDocument(c);
         if (!document || pdfIntents.get(c.repo) !== intent) return;
+        await invalidateAutomaticPDF(c.repo, document);
         return schedulePDF(document, isCurrent => {
             if (pdfSession(c) !== session || pdfIntents.get(c.repo) !== intent) return;
             return generatePDF(c, document, false, undefined, false, () => isCurrent() && pdfIntents.get(c.repo) === intent && pdfSession(c) === session, session);

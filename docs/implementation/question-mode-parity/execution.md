@@ -1,5 +1,11 @@
 # 问题审核能力对照执行记录
 
+### BV PDF 发布意图返修（待集中复审）
+
+`BVR1-red2` 通过实际审核页消息入口，在自动审核 PDF 等待时请求正式版，复现旧意图被错误撤销，Node exit 1。现在只有实际构建的同文档审核版会替代其自动请求；正式版、关闭跟随预览和无需构建的打开操作不撤销。每个文档复用一个固定自动请求槽，代际 token 及串行登记防止旧任务覆盖或撤销新版；已有历史请求文件未删除。等待时只核对请求许可，取得审核锁后再一次核状态和源码。
+
+`BVR1-node-final2` 308 项 exit 0，覆盖真实宿主消息、关闭跟随、正式版、两代复用、旧任务迟到、请求槽模拟缺失或替换后的接收和拒绝，以及跨项目队列；`BVR1-unit` 真实 TeX 定向 exit 0，`BVR1-stale`、`BVR1-source` 在独立进程持锁时分别改变请求和源码，旧三产物保持且新构建正常，均 exit 0。早期 `BVR1-green` 测试读取请求槽时撞上写入瞬间、`BVR1-node-fixtures` 的一次 305/306 和 `BVR1-follow` 至 `follow3` 因测试消息未带页面实例失败；真实输出保留，最终检查通过。未做用户 Stable 全链或包后冒烟。
+
 ### BV MCP 写锁前等待（待集中复审）
 
 `BV-mcp-red1` 使用真实隔离 MCP stdio 和独立进程持有 writer.lock，复现 `rework_options` 返回通用 `operation_failed`，源码和状态未变化。现在仅在尚未进入写入且确认 `WriterBusy` 时，以 250 ms 间隔最多等待十秒；取得锁后重新读取并执行原有版本及状态校验，不重放已经开始或结果未知的写入。持续占锁返回 `writer_busy_before_start`、明确未写入和需重新读取，自动重试为 false。等待范围参考 [Git 锁实现](https://github.com/git/git/blob/master/lockfile.c#L1223-L1305) 和 [restic 设计](https://github.com/restic/restic/blob/master/doc/design.rst#locks)，十秒对应已有 Windows 阻塞文件锁等待边界。

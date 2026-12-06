@@ -272,7 +272,7 @@ test('closing a project invalidates the running accepted PDF publication intent'
     await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});t.mock.timers.tick(60000);
     const intent=await waiting;assert.equal(JSON.parse(fs.readFileSync(intent.file,'utf8')).token,intent.token);
     f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
-    try {await waitUntil(()=>fs.readFileSync(intent.file,'utf8').endsWith('!'));}
+    try {await waitUntil(()=>fs.readFileSync(intent.file,'utf8').includes('"token":null'));}
     catch (error) {throw new Error('publication intent was not invalidated: '+JSON.stringify(f.notices),{cause:error});}
     release();await f.ui.whenPDFIdle();
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
@@ -2311,6 +2311,80 @@ test('accepted PDF refresh reports success even when no active candidate remains
     await f.ui.accept({...c,option:'A'}); await f.ui.whenPDFPrepared(); await f.ui.whenPDFIdle();
     assert.equal(f.ui.records.size,0);
     assert.equal(f.packets.filter(packet=>packet.type==='pdfStatus').at(-1).message,'PDF 最新');
+});
+
+test('formal PDF request leaves a waiting automatic review publication valid', async () => {
+    const f=hostFixture({questionStore:true}); await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data); await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c=f.ui.records.get('1').c, next=f.ui.records.get('2').c;
+    await f.ui.open(c); await f.receive({type:'ready',instance:'page'}); await f.ui.preview(c);
+    let started,release; const running=new Promise(r=>started=r), gate=new Promise(r=>release=r);
+    let request;
+    f.pdfHook=async args=>{if(args.includes('--refresh-accepted')) {request=args[args.indexOf('--request-file')+1];started();await gate;}};
+    await f.ui.accept({...c,option:'A'}); await f.ui.whenPDFPrepared(); await running;
+    const before=fs.readFileSync(request,'utf8');
+    try {
+        f.allCards['2'].source.text=f.value;fs.writeFileSync(f.file,f.value,'utf8');
+        await f.ui.open(next); await f.receive({type:'ready',instance:'page'});
+        const configuration=f.vscode.workspace.getConfiguration;
+        f.vscode.workspace.getConfiguration=()=>({get:(key,fallback)=>key==='reviewPDF.followPreview' ? false : configuration().get(key,fallback)});
+        await f.receive({type:'preview',instance:'page',id:next.id,version:next.version,option:'B'});
+        await waitUntil(()=>f.packets.some(p=>p.type==='pdfStatus' && /PDF 待更新：2/.test(p.message)));
+        assert.equal(fs.readFileSync(request,'utf8'),before);
+        await f.receive({type:'sourcePDF',id:next.id,version:next.version,option:'A'});
+        await waitUntil(()=>f.packets.some(p=>p.type==='pdfStatus' && /正式 PDF 待更新/.test(p.message)));
+        assert.equal(fs.readFileSync(request,'utf8'),before);
+    } finally {release();}
+    await f.ui.whenPDFIdle();
+});
+
+test('successive accepted PDF generations share one slot without an old completion cancelling the new one', async () => {
+    const f=hostFixture({questionStore:true}); await f.ui.ready;
+    const second=structuredClone(f.data); second.original='Second sentence.';
+    second.source.start=Array.from(f.original.slice(0,f.original.indexOf('Second'))).length;
+    second.source.end=second.source.start+Array.from(second.original).length;
+    f.allCards['2']=second; await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c1=f.ui.records.get('1').c, c2=f.ui.records.get('2').c;
+    f.pdfHook=async()=>({shown_ids:['1','2']}); await f.ui.preview(c1);
+    let release,started;const running=new Promise(r=>started=r), gate=new Promise(r=>release=r), requests=[];
+    f.pdfHook=async args=>{if(args.includes('--refresh-accepted')) {
+        const file=args[args.indexOf('--request-file')+1],token=args[args.indexOf('--request-token')+1];requests.push({file,token});
+        if(requests.length===1){started();await gate;}
+    }};
+    await f.ui.accept({...c1,option:'A'});await f.ui.whenPDFPrepared();await running;
+    const first=requests[0];
+    try {
+        second.source.text=f.value;fs.writeFileSync(f.file,f.value,'utf8');
+        await f.ui.accept({...c2,option:'B'});await f.ui.whenPDFPrepared();
+        const next=JSON.parse(fs.readFileSync(first.file,'utf8'));
+        assert.notEqual(next.token,first.token);
+        release();await f.ui.whenPDFIdle();
+        assert.equal(requests.length,2);assert.equal(requests[1].file,first.file);
+        assert.equal(JSON.parse(fs.readFileSync(first.file,'utf8')).token,requests[1].token);
+    } finally {release();}
+});
+
+for (const slot of ['missing','replaced']) for (const decision of ['accept','reject']) test(`a ${slot} PDF intent does not interrupt the next ${decision} refresh`, async t => {
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const first=f.ui.records.get('1').c, second=f.ui.records.get('2').c;
+    f.pdfHook=async()=>({shown_ids:['1','2']});await f.ui.preview(first);
+    let release,started;const running=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    let intent;f.pdfHook=async args=>{if(args.includes('--refresh-accepted')){intent=args[args.indexOf('--request-file')+1];started();await gate;}};
+    await f.ui.accept({...first,option:'A'});await f.ui.whenPDFPrepared();await running;
+    f.allCards['2'].source.text=f.value;fs.writeFileSync(f.file,f.value,'utf8');
+    if(slot==='replaced') fs.writeFileSync(intent,JSON.stringify({token:'another-generation'}),'utf8');
+    else {
+        const promises=require('node:fs/promises'),original=promises.lstat;
+        t.mock.method(promises,'lstat',async (...args)=>{if(args[0]===intent) {const error=new Error('missing fixture');error.code='ENOENT';throw error;}return original(...args);});
+    }
+    try {
+        await f.ui[decision]({...second,option:'A'});
+        assert.equal(f.allCards['2'].edit.status,decision==='accept' ? 'accepted' : 'rejected');
+        assert.equal(f.ui.records.size,0);
+        if(slot==='replaced') assert.equal(JSON.parse(fs.readFileSync(intent,'utf8')).token,'another-generation');
+    } finally {release();}
+    await f.ui.whenPDFIdle();
 });
 
 test('batch rejection marks an associated PDF stale and an older build cannot restore latest status', async () => {
