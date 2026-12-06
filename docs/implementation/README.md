@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+CC 接收事务换行保护及返修通过集中复审，[0.9.122](https://github.com/zlinkw/texscholar/releases/tag/v0.9.122) 已发行并安装同一 VSIX。升级防止类似新事务中断；现有中断事务未恢复或重放。真实宿主未实测，活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
+
 CB 批量接收等待修复及返修通过集中复审，[0.9.121](https://github.com/zlinkw/texscholar/releases/tag/v0.9.121) 已正式发行并安装同一 VSIX。用户现场等待原因及旧任务结果未知；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
 
 CA 最终审核简化与本地边界补充通过集中复审，[0.9.120](https://github.com/zlinkw/texscholar/releases/tag/v0.9.120) 已正式发行并安装同一 VSIX。真实 Agent 未测，活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
