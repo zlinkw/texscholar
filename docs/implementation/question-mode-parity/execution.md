@@ -1,26 +1,32 @@
 # 问题审核能力对照执行记录
 
-### BV PDF 发布意图返修（待集中复审）
+### BV 0.9.116 正式交付
+
+BV 与 PDF 意图返修通过集中复审，唯一版本源码 `39d5ad0ade4b6f82e476f3ab5dad8dd43a2f6ec5`。目标标签、Release 和输出原不存在；资格、七项发行工具检查、专属 FakeHost 与非默认管道下真实隔离 MCP stdio 初始化、列工具和读取上下文均 exit 0，唯一正式构建 exit 0。源码包与该提交的成员字节一致，必要运行资源入包，三个历史未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BV116-*`。
+
+附注标签 `v0.9.116` 指向该源码并含双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.116) 三附件 API 摘要与本地一致：VSIX `cfeee10c939b7a4718b993ff1641a090815a9682996dcadc701dd8a685e5b926`，源码包 `1fdb645bbdf3d6b31045abb9ae3be6977743a4814b2863385bebd1bc4691d025`，SHA256SUMS `cf79a36d5c83a3f8cefacc1d3be218be7f6614ca7741f0445548d9fdfb1fbffc`。Stable CLI 无 force 安装同一 VSIX exit 0，CLI、manifest 和 extensions.json 核对为 0.9.116、source=vsix、pinned；stderr 有 Node DEP0169 警告。未操作真实项目的 11 项，不能断言现场同因或已保存；未重载活动宿主或 MCP，加载状态未知，未做包后冒烟。
+
+### BV PDF 发布意图返修（已发行安装）
 
 `BVR1-red2` 通过实际审核页消息入口，在自动审核 PDF 等待时请求正式版，复现旧意图被错误撤销，Node exit 1。现在只有实际构建的同文档审核版会替代其自动请求；正式版、关闭跟随预览和无需构建的打开操作不撤销。每个文档复用一个固定自动请求槽，代际 token 及串行登记防止旧任务覆盖或撤销新版；已有历史请求文件未删除。等待时只核对请求许可，取得审核锁后再一次核状态和源码。
 
 `BVR1-node-final2` 308 项 exit 0，覆盖真实宿主消息、关闭跟随、正式版、两代复用、旧任务迟到、请求槽模拟缺失或替换后的接收和拒绝，以及跨项目队列；`BVR1-unit` 真实 TeX 定向 exit 0，`BVR1-stale`、`BVR1-source` 在独立进程持锁时分别改变请求和源码，旧三产物保持且新构建正常，均 exit 0。早期 `BVR1-green` 测试读取请求槽时撞上写入瞬间、`BVR1-node-fixtures` 的一次 305/306 和 `BVR1-follow` 至 `follow3` 因测试消息未带页面实例失败；真实输出保留，最终检查通过。未做用户 Stable 全链或包后冒烟。
 
-### BV MCP 写锁前等待（待集中复审）
+### BV MCP 写锁前等待（已发行安装）
 
 `BV-mcp-red1` 使用真实隔离 MCP stdio 和独立进程持有 writer.lock，复现 `rework_options` 返回通用 `operation_failed`，源码和状态未变化。现在仅在尚未进入写入且确认 `WriterBusy` 时，以 250 ms 间隔最多等待十秒；取得锁后重新读取并执行原有版本及状态校验，不重放已经开始或结果未知的写入。持续占锁返回 `writer_busy_before_start`、明确未写入和需重新读取，自动重试为 false。等待范围参考 [Git 锁实现](https://github.com/git/git/blob/master/lockfile.c#L1223-L1305) 和 [restic 设计](https://github.com/restic/restic/blob/master/doc/design.rst#locks)，十秒对应已有 Windows 阻塞文件锁等待边界。
 
 `BV-mcp-release5` 验证实际锁释放后只保存一次；`BV-mcp-stale5` 验证等待期间状态变化后拒绝覆盖；`BV-mcp-timeout5` 验证持续锁定时返回可辨识的未写入状态；三者真实 MCP stdio 与检查均 exit 0。`BV-mcp-unit`、`BV-mcp-batch-unit` 验证定向锁等待和批操作前项已保存时不重放，均 exit 0。早期 release 至 release3 因虚构夹具角色未确认而失败，release4 保存成功但测试错误假定保留全部历史版本，证据保留。用户现场持锁方未知；未调用用户 MCP 或改动真实项目。
 
-### BV 关联回复的整组范围（待集中复审）
+### BV 关联回复的整组范围（已发行安装）
 
 `BV-group-red2` 经真实隔离 MCP stdio 预览并登记明确的回复整组固定块，再用 `submit_options` 提交该完整多段候选；由于未关联具体问题，旧实现按普通单段校验拒绝，正文和状态未变化。现在明确登记的整组对回复也沿用整组校验并保留 scope，返修仍保留原 ID 和锚点；普通 paragraph 不自动升级为 group。`BV-group-green4` 验证同一路径成功、普通多段 paragraph 仍拒绝，以及单项/批量批注可保存、源文件与其他审核项不变、错误选区拒绝；`BV-group-unit` 验证整组返修和批注，均 exit 0。`BV-group-red` 首次因虚构夹具未确认角色而失败，已保留。
 
 用户实际失败调用只知 `prepare_block` 为 paragraph、随后 `submit_options` 有 manuscript/response 操作，失败返回体不可见；上述是已实证的同类缺口，不能断言是实际 11 处失败的确切原因，也未在真实项目保存任何批注或候选。需要进一步归因时，最小缺口是失败调用的完整通用错误文案和对应操作的非正文参数。
 
-### BV 接收后审核 PDF 发布锁冲突（待集中复审）
+### BV 接收后审核 PDF 发布锁冲突（已发行安装）
 
-`BV-red2` 使用真实隔离 latexdiff/latexmk，另一个进程在发布前持有审核 writer.lock，真实复现“PDF 替换失败；另一个审核写入或缓存清理正在进行”，exit 1；不代表已定位用户现场持锁方。自动更新现在只对发布入口尚未取得审核锁的 `WriterBusy` 使用 250 ms 退避，最多等待十秒（对应 Windows 标准阻塞文件锁的有界等待），不在编译或退避时持审核锁，也不重跑编译或接收。发布前在锁内再次核对精确请求、状态和源码；新一代意图、项目/批次切换或关闭自动更新使旧请求失效。各项目 PDF 队列独立，同项目继续串行；真实发布错误保留原提示和产物保护。自动请求为每代使用不同的小型请求文件，避免旧失效操作影响新请求；这些文件不在本轮删除或清理。
+`BV-red2` 使用真实隔离 latexdiff/latexmk，另一个进程在发布前持有审核 writer.lock，真实复现“PDF 替换失败；另一个审核写入或缓存清理正在进行”，exit 1；不代表已定位用户现场持锁方。自动更新现在只对发布入口尚未取得审核锁的 `WriterBusy` 使用 250 ms 退避，最多等待十秒（对应 Windows 标准阻塞文件锁的有界等待），不在编译或退避时持审核锁，也不重跑编译或接收。发布前在锁内再次核对精确请求、状态和源码；新一代意图、项目/批次切换或关闭自动更新使旧请求失效。各项目 PDF 队列独立，同项目继续串行；真实发布错误保留原提示和产物保护。初版曾为每代创建独立请求文件，后由上述返修改为固定请求槽；历史文件未删除。
 
 `BV-green1` 真实独立持锁后释放，原次编译成功发布；`BV-stale1` 锁争用期间改变请求，旧 PDF、SyncTeX 和导航逐字节不变；`BV-source1` 锁内修改隔离源码后旧产物不发布，后续新构建成功；`BV-unit2` 校验一次编译、短争锁放行、旧意图放弃及真实 PDF 目标写入错误恢复旧三产物，均 exit 0。`BV-node-final5` 302 项 exit 0，含项目关闭取消和跨项目调度。此前 `BV-node-final4` 一项不同方案测试等待断言失败，`BV-node-retry` 单项重跑 exit 0；实际输出及此前定向失败保留在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BV-*`。
 

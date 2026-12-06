@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+BV 与 PDF 发布意图返修通过集中复审，[0.9.116](https://github.com/zlinkw/texscholar/releases/tag/v0.9.116) 已正式发行并安装同一 VSIX。唯一构建源码 `39d5ad0ade4b6f82e476f3ab5dad8dd43a2f6ec5`，附注标签指向该源码；安装登记 source=vsix、pinned。用户现场 11 项的失败原因未确定，未保存其批注或候选；活动宿主与 MCP 未重载，加载状态未知。
+
 BU 接收相关文件误报修复通过集中复审，[0.9.115](https://github.com/zlinkw/texscholar/releases/tag/v0.9.115) 已正式发行并安装同一 VSIX。唯一构建源码 `dde84576808bb0cc987746a6dbce08d26afba0ce`，附注标签指向该源码；安装登记 source=vsix、pinned。授权范围的结构脱敏后经真实隔离接收链验证，未操作真实项目接收；活动宿主及 MCP 未重载。
 
 BT 与 BT-R1 通过集中复审，[0.9.114](https://github.com/zlinkw/texscholar/releases/tag/v0.9.114) 已正式发行并安装同一 VSIX。唯一构建源码 `143b0f6cb2e64ee62e4e00a56aefe45c6c8e24aa`，附注标签指向该源码；安装登记 source=vsix、pinned。已验证用户授权范围的脱敏结构，未编译真实项目；活动宿主及 MCP 未重载。
