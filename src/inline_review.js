@@ -2136,7 +2136,7 @@ function createInlineReview(vscode, context, execute = run) {
         };
         const {targets,rootFor} = await allPDFTargets(c);
         ensureCurrent();
-        const existing = await Promise.all(targets.map(existingPDF));
+        const existing = update ? [] : await Promise.all(targets.map(existingPDF));
         const needed = update ? targets : targets.filter((_,i) => !existing[i]);
         const results = await buildPDFTargets(c, needed);
         ensureCurrent();

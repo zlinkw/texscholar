@@ -368,6 +368,25 @@ test('open all PDF entry reuses live tabs and opens only missing verified target
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('update all builds the four targets before checking their published PDFs',async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.rolesHook=async()=>({status:'confirmed',files:[{file:'paper.tex',root:'paper.tex',roles:['manuscript']},{file:'reply.tex',root:'reply.tex',roles:['response']}]});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const c=f.rows()[0].children[0].reviewTarget;
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    const dir=path.join(f.root,'.latex-build','review-diff','current');fs.mkdirSync(dir,{recursive:true});
+    const files=[];for(const stem of ['paper','reply'])for(const kind of ['review','source']){
+        const pdf=path.join(dir,`${stem}-${kind}.pdf`),bytes=Buffer.from('fixture '+stem+kind);fs.writeFileSync(pdf,bytes);
+        fs.writeFileSync(pdf.replace(/\.pdf$/,'.json'),JSON.stringify({pdf,document:path.join(f.root,stem+'.tex'),pdf_digest:require('node:crypto').createHash('sha256').update(bytes).digest('hex')}),'utf8');files.push(pdf);
+    }
+    let built=false,jobs;const reads=[],promises=require('node:fs/promises'),read=promises.readFile;
+    promises.readFile=async function(file,...args){if(files.includes(String(file)))reads.push(built?'after':'before');return read.call(this,file,...args);};
+    try {
+        f.batchPDFHook=async(_,input)=>{jobs=input.jobs;built=true;return jobs.map(job=>({document:job.document,source_only:job.source_only,result:{pdf:files.find(p=>path.basename(p)===path.basename(job.document,'.tex')+(job.source_only?'-source.pdf':'-review.pdf')),navigation:files.find(p=>path.basename(p)===path.basename(job.document,'.tex')+(job.source_only?'-source.pdf':'-review.pdf')).replace(/\.pdf$/,'.json')}}));};
+        await f.receive({type:'pdf',instance:'page',id:c.id,version:c.version});
+        assert.equal(jobs.length,4);assert.deepEqual(reads,['after','after','after','after']);
+    } finally {promises.readFile=read;f.context.subscriptions.forEach(x=>x.dispose());}
+});
+
 test('open all waits for the first floating PDF group before opening missing targets',async()=>{
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     f.rolesHook=async()=>({status:'confirmed',files:[{file:'paper.tex',root:'paper.tex',roles:['manuscript']},{file:'reply.tex',root:'reply.tex',roles:['response']}]});
