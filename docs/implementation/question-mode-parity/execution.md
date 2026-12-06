@@ -1,10 +1,18 @@
 # 问题审核能力对照执行记录
 
-### CA 简化最终审核交接（待集中复审）
+### CA 简化最终审核交接（已发行安装）
 
 按用户新要求，默认可编辑启用项交由 AI 逐条对照当前生效的写作和审核 SKILL 及适用章节；无法读取须说明缺项，不把未检查当符合。保留终稿完整性和其他启用要求。最终审核仅准备任务附件并沿用已配置的 Agent 交接目的地，不再选 SKILL、报告或证据，不生成本地审核报告或要求导入；有状态和空态均保留入口，独立 `inspect_final_review` 兼容入口不变。未确认可用批注写入入口和准确范围时，AI 在回复中给带位置的批注，不冒称写入或将 AI 意见作为作者留言；不自动修改既有内容或决定。
 
 `CA-simple-final-node` 受影响组 320 项中 316 通过、4 项失败，原因为新增夹具错误传入空态会话值及拦截正常源码打开；`CA-simple-final-node2` 修正后无状态两项通过，有状态两项因夹具将所有配置项覆盖为交接目的地而失败；`CA-simple-final-node3` 修正配置桩后四项均通过，覆盖有／无状态、规则启用／停用、任务附件、无报告入口及虚构源码和状态不变。其后补充安全登记提示与默认规则断言，`CA-simple-final-node4` 定向 11 项 exit 0；其余有效检查复用首轮 316 项。个人规模性能用例未运行。日志保留在 `D:/latex-writing-checks/review-pdf-insertion-20261201/CA-simple-final-node*`。未调用真实 Agent，宿主消息通过测试适配器，未接触用户窗口或论文。
+
+集中复审后补回交接边界：不调用外部服务或上传论文材料，不自动编译。`CA-R1-node` 四项有／无状态及规则开关定向检查 exit 0。
+
+### CA 0.9.120 正式交付
+
+唯一版本源码 `f7d9835cb48c10c74091bbd2f314417f82d00ccf`，预核远端 master 和上一安装登记一致，目标标签、Release、输出均不存在。发行资格、七项发行工具检查及 FakeHost、精确虚构根、非默认管道下隔离 MCP stdio 初始化、列工具和读取上下文均 exit 0；唯一正式构建 exit 0，源码包成员与提交逐字节一致，运行资源入包，三个历史未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/CA120-*`。
+
+附注标签 `v0.9.120` 指向该源码并含双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.120) 三附件 API 摘要与本地一致：VSIX `2c8a7e3c06c9e032ea0e4545d7d3daad59335d4fa7969b5b5422d6d2c9f9865e`，源码包 `86fbad1a08c7c17d0d758907cd67f71085ea1f3062a241eb04a174ce3baee272`，SHA256SUMS `534bad533a9b1547ef37d8a7bfa1f7a2fbee29802b3727bc06a7dba45a4016ff`。Stable CLI 无 force 安装同一 VSIX exit 0，CLI、manifest 和 extensions.json 核对为 0.9.120、source=vsix、pinned；stderr 有 Node DEP0169 警告。未实测真实 Agent，未重载活动宿主或 MCP，加载状态未知。
 
 现任唯一执行者 local/01a24a8e-faa7-77a2-9b0b-5c8151fd91d7 接替已停写并释放全部租约的 local/01a2429e-e6b1-7321-baf5-ccc03c1aaf74；自身 gpt-6.1-terra/high 实核 match/continue，旧聊天已结束并归档。结案后归还全部租约。
 

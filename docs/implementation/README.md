@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+CA 最终审核简化与本地边界补充通过集中复审，[0.9.120](https://github.com/zlinkw/texscholar/releases/tag/v0.9.120) 已正式发行并安装同一 VSIX。真实 Agent 未测，活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
+
 BY 终稿审核与 BZ 批量 PDF 优化通过集中复审，[0.9.119](https://github.com/zlinkw/texscholar/releases/tag/v0.9.119) 已正式发行并安装同一 VSIX。真实 Agent 和用户 Stable 完整流程未测；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
 
 BX 与 BX-R1 接收依赖误报修复通过集中复审，[0.9.118](https://github.com/zlinkw/texscholar/releases/tag/v0.9.118) 已正式发行并安装同一 VSIX。用户现场 ru 未读取，原因未知；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
