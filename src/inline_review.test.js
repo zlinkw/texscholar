@@ -1963,6 +1963,29 @@ test('acceptance queues during saved source synchronization and writes after it 
     for(const item of f.context.subscriptions)item.dispose();
 });
 
+for(const mode of ['list','directory']) test(`${mode} prewrite EOL rejection leaves the batch available`,async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(row=>row.reviewTarget);f.select([row]);
+    if(mode==='directory'){await f.ui.open(row.reviewTarget);await f.receive({type:'ready',instance:'page'});}
+    let calls=0;f.batchHook=async(_,input)=>{if(++calls===1){const e=new Error(JSON.stringify({error:'fixture EOL rejected before transaction',code:'transaction_invalid_eol_before_start'}));e.exitCode=2;throw e;}f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const decide=()=>mode==='list'?f.handlers.get('localLatex.reviewCheckedAccept')():f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
+    await decide();await waitUntil(()=>f.notices.length || f.packets.some(p=>p.error));
+    assert.equal(calls,1);assert.equal(f.edit.status,'pending');assert(!f.notices.some(n=>n.includes('结果未知')));
+    assert(f.rows().flatMap(group=>group.children).some(item=>item.reviewTarget?.id==='1'));
+    if(mode==='list')f.select(f.rows()[0].children.filter(item=>item.reviewTarget));
+    await decide();await waitUntil(()=>calls===2);assert.equal(f.edit.status,'accepted');
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+for(const invalid of ['exit','missing message']) test(`invalid EOL failure ${invalid} remains unknown`,async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(item=>item.reviewTarget);f.select([row]);let calls=0;
+    f.batchHook=async()=>{calls++;const detail={code:'transaction_invalid_eol_before_start'};if(invalid!=='missing message')detail.error='fixture';
+        const e=new Error(JSON.stringify(detail));e.exitCode=invalid==='exit'?1:2;throw e;};
+    await f.handlers.get('localLatex.reviewCheckedAccept')();await waitUntil(()=>f.notices.some(n=>n.includes('结果未知')));
+    assert.equal(calls,1);assert.equal(f.edit.status,'pending');f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 for (const mode of ['single','batch','directory']) test(`a ${mode} acceptance cancels a persistent writer wait and releases the operation`, async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});

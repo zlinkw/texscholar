@@ -1249,6 +1249,7 @@ function createInlineReview(vscode, context, execute = run) {
             let detail;
             try {detail=JSON.parse(error.message);} catch {error.decisionUnknown=true;throw error;}
             if (error.exitCode===2 && detail.code==='decision_source_changed_before_start') {uncertainBatches.delete(attemptKey);throw new Error(detail.error);}
+            if (error.exitCode===2 && detail.code==='transaction_invalid_eol_before_start' && typeof detail.error==='string') {uncertainBatches.delete(attemptKey);throw new Error(detail.error);}
             if (error.exitCode!==2 || typeof detail.error!=='string' || !detail.error.startsWith('Batch preflight failed; no decisions saved: ') ||
                 !Array.isArray(detail.conflicts) || !detail.conflicts.length || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) {error.decisionUnknown=true;throw error;}
             uncertainBatches.delete(attemptKey);error.batchConflicts=detail.conflicts;throw error;

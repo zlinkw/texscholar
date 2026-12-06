@@ -119,6 +119,40 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             self.assertEqual(edit['accepted_option'],'B'); self.assertEqual(edit['versions'][-1],versions[id_])
             self.assertEqual(r.inspect(id_)['candidate'],expected)
 
+    def test_unrepresentable_eol_is_classified_before_journal(self):
+        from source_review import TransactionLineEndingBeforeStart
+        self.install_sidecar(dict(self.review().state, schema=3))
+        owner=self.root/'reply.tex'; owner.write_bytes(owner.read_bytes().replace(b'\r\n',b'\n'))
+        for target in ('mixed\nend\r\n', 'different\r\nend\r\n'):
+            r=Review(self.root,'.codex-review/state.json','missing-git'); state=r.state_path.read_bytes(); source=owner.read_bytes()
+            r.read('reply.tex')
+            with self.assertRaises(TransactionLineEndingBeforeStart): r.persist({'reply.tex':target},digest(r.raw))
+            self.assertEqual(r.state_path.read_bytes(),state);self.assertEqual(owner.read_bytes(),source)
+        for before,after in [('single line','two\r\nlines'),('one\nline\n','single line')]:
+            owner.write_bytes(before.encode('utf8'));r=Review(self.root,'.codex-review/state.json','missing-git')
+            r.read('reply.tex');r.persist({'reply.tex':after},digest(r.raw));self.assertEqual(owner.read_bytes(),after.encode('utf8'))
+
+    def test_public_command_reports_eol_before_start_and_preserves_files(self):
+        import contextlib, io, runpy, warnings
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state,schema=3))
+        owner=self.root/'reply.tex';owner.write_bytes(owner.read_bytes().replace(b'\r\n',b'\n'))
+        def review():return Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+        r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
+        block=apply('prepare_block',{'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        id_=apply('propose',{'file':'reply.tex','kind':'response','block_id':block,'before':'Thank you.','after':'Thanks.'})['id']
+        r=review();version=r.state['edits'][id_]['versions'][-1];source=owner.read_bytes();state=r.raw
+        spec={'block_id':block,'source_revision':r.source_digest(r.read('reply.tex')),'text':'Fictional reply.\r\n'}
+        args=['source_review.py','--project',str(self.root),'--state','.codex-review/state.json','--git','missing-git','--apply','--expect',digest(state),'save-block-source','--id',id_,'--version',version]
+        err=io.StringIO()
+        with patch.object(sys,'argv',args),patch.object(sys,'stdin',io.StringIO(json.dumps(spec))),contextlib.redirect_stderr(err),warnings.catch_warnings():
+            warnings.simplefilter('ignore',RuntimeWarning)
+            with self.assertRaises(SystemExit) as result:runpy.run_module('source_review',run_name='__main__')
+        self.assertEqual(result.exception.code,2);self.assertEqual(json.loads(err.getvalue())['code'],'transaction_invalid_eol_before_start')
+        self.assertEqual(owner.read_bytes(),source);self.assertEqual(review().raw,state)
+
     def test_mixed_eol_result_fails_before_journal(self):
         self.install_sidecar(dict(self.review().state, schema=3))
         owner = self.root / 'reply.tex'; owner.write_bytes(owner.read_bytes().replace(b'\r\n', b'\n'))

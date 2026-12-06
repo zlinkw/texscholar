@@ -71,11 +71,11 @@ class Conflict(ValueError):
     pass
 
 
-def source_line_ending(text):
+def source_line_ending(text, empty='\n'):
     endings = set(re.findall(r'\r\n|\r|\n', text))
     if '\r' in endings or len(endings) > 1:
         return None
-    return next(iter(endings), '\n')
+    return next(iter(endings), empty)
 
 
 def with_line_ending(value, ending):
@@ -120,6 +120,10 @@ class DecisionEntryBusy(Conflict):
 
 
 class DecisionSourceChanged(Conflict):
+    pass
+
+
+class TransactionLineEndingBeforeStart(Conflict):
     pass
 
 
@@ -2156,7 +2160,7 @@ class Review:
         if self.sidecar and (expected_versions is None or any(not expected_versions.get(id_) for id_ in ids)):
             raise Conflict('固定块审核必须提供每项准确版本。')
         updated, accepted, decisions, operations, conflicts = {}, {}, {}, {}, []
-        sources, spans = {}, {}
+        sources, source_endings, spans = {}, {}, {}
         inline_files = {e['file'] for e in self.state['edits'].values()
                         if e['status'] in PENDING and not e.get('deferred', False)}
         # All decisions are checked against the same source/state version.
@@ -2170,6 +2174,8 @@ class Review:
                 rel = edit['file']
                 if rel not in sources:
                     sources[rel] = self.read(rel)
+                    if self.sidecar:
+                        source_endings[rel] = source_line_ending(sources[rel])
                 text, item = sources[rel], self.payload(edit)
                 if id_ in accept or not edit.get('deferred', False):
                     try:
@@ -2211,7 +2217,7 @@ class Review:
                                     'entry_digest':candidate_entry_digest(entries[0])}
                     replacement = item['after'] if id_ in accept else item['before']
                     if id_ in accept and self.sidecar and edit.get('deferred', False):
-                        ending = source_line_ending(text)
+                        ending = source_endings[rel]
                         if ending:
                             replacement = with_line_ending(replacement, ending)
                             if replacement != item['after']:
@@ -2731,9 +2737,11 @@ class Review:
     def persist_sidecar(self, updated):
         targets = {}
         for rel, text in updated.items():
-            if source_line_ending(text) is None:
-                raise Conflict('事务结果含混合或不受编辑器支持的换行；未开始事务，请先核对文件换行：' + rel)
             raw = self.original[rel]
+            after_eol = source_line_ending(text, empty='')
+            before_eol = source_line_ending(raw.decode('utf-8-sig'), empty='')
+            if after_eol is None or before_eol and after_eol and before_eol != after_eol:
+                raise TransactionLineEndingBeforeStart('事务结果换行与源文件不兼容；未开始事务，请先核对文件换行：' + rel)
             targets[rel] = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
         if (self.state_path.exists() if self.new_sidecar else self.state_path.read_bytes() != self.raw) or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
             raise Conflict('Concurrent source/state modification; no source writes')
@@ -3368,6 +3376,8 @@ if __name__ == "__main__":
             result['code'] = 'decision_writer_busy_before_start'
         if isinstance(exc, DecisionSourceChanged):
             result['code'] = 'decision_source_changed_before_start'
+        if isinstance(exc, TransactionLineEndingBeforeStart):
+            result['code'] = 'transaction_invalid_eol_before_start'
         if isinstance(exc, BatchConflict):
             result['conflicts'] = exc.conflicts
         print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
