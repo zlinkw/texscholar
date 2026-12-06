@@ -1,6 +1,12 @@
 # 问题审核能力对照执行记录
 
-### BW 首次打开 PDF 浮窗（待集中复审）
+### BW 0.9.117 正式交付
+
+BW 通过集中复审，唯一版本源码 `b43410e196cadafe5c795a9305a1dc253756033d`。目标标签、Release 和输出原不存在；资格、七项发行工具检查及专属 FakeHost、虚构根、非默认管道下真实隔离 MCP stdio 初始化、列工具和读取上下文均 exit 0，唯一正式构建 exit 0。源码包成员与该提交逐字节一致，必要运行资源入包，三个历史未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BW117-*`。
+
+附注标签 `v0.9.117` 指向该源码并含双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.117) 三附件 API 摘要与本地一致：VSIX `57015646d07adf91c8ec64084bd5de4b899cbc77d8643ebf58c4e97effdb2ef8`，源码包 `82f0023a0f81d4fca750acbe2a9cd38f1420315469f523b4c6e50f0b3b2cde7e`，SHA256SUMS `e62c551232a07af4dc98eeed73060bdcf433041d972a2817637b5759f9e858ae`。Stable CLI 无 force 安装同一 VSIX exit 0，CLI、manifest 和 extensions.json 核对为 0.9.117、source=vsix、pinned；stderr 有 Node DEP0169 警告。现场小空白窗、Workshop 首次渲染和实窗尺寸未实测；未重载活动宿主或 MCP，加载状态未知，未做包后冒烟。
+
+### BW 首次打开 PDF 浮窗（已发行安装）
 
 本机 VS Code 1.149.0 的移窗命令等待新窗口创建后调用 `moveEditors`，但未等待该转移返回；插件原先紧接着按旧全局标签查找锚点。`BW-red-fixtures` 以受控标签组延迟事件，经真实 `openPDFGroup` 入口重现其余三页在首个标签移入新组前即被打开，exit 1；这证明竞争可达，不证明用户现场空白窗的唯一原因。现在订阅标签及标签组事件，观察首个 PDF 确实进入不同组后才将其作为后续页锚点；等待可由用户取消，不使用固定睡眠或自动关闭标签。
 

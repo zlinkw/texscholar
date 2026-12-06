@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BW 首次打开 PDF 标签组竞争修复通过集中复审，[0.9.117](https://github.com/zlinkw/texscholar/releases/tag/v0.9.117) 已正式发行并安装同一 VSIX。现场小空白窗、Workshop 首次渲染和实际浮窗尺寸未实测；活动宿主与 MCP 未重载。[执行记录](question-mode-parity/execution.md)
+
 BV 的审核 PDF 发布、MCP 写锁等待和回复整组范围修复通过集中复审，[0.9.116](https://github.com/zlinkw/texscholar/releases/tag/v0.9.116) 已正式发行并安装同一 VSIX。用户现场 11 项的具体失败原因未确定，未写入真实项目；活动宿主和 MCP 未重载，加载状态未知。[执行记录](question-mode-parity/execution.md)
 
 BU 接收相关文件误报修复通过集中复审，[0.9.115](https://github.com/zlinkw/texscholar/releases/tag/v0.9.115) 已正式发行并安装同一 VSIX，三附件摘要与本地一致。用户授权的结构脱敏后已验证，真实项目未接收或修改；活动宿主和 MCP 未重载。[执行记录](question-mode-parity/execution.md)
