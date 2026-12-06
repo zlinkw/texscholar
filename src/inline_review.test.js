@@ -347,6 +347,34 @@ test('open all PDF entry reuses live tabs and opens only missing verified target
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('open all waits for the first floating PDF group before opening missing targets',async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.rolesHook=async()=>({status:'confirmed',files:[{file:'paper.tex',root:'paper.tex',roles:['manuscript']},{file:'reply.tex',root:'reply.tex',roles:['response']}]});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const c=f.rows()[0].children[0].reviewTarget;
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    const dir=path.join(f.root,'.latex-build','review-diff','current');fs.mkdirSync(dir,{recursive:true});
+    const files=[];for(const stem of ['paper','reply'])for(const kind of ['review','source']){
+        const pdf=path.join(dir,`${stem}-${kind}.pdf`),bytes=Buffer.from('fixture '+stem+kind);fs.writeFileSync(pdf,bytes);
+        fs.writeFileSync(pdf.replace(/\.pdf$/,'.json'),JSON.stringify({pdf,document:path.join(f.root,stem+'.tex'),pdf_digest:require('node:crypto').createHash('sha256').update(bytes).digest('hex')}),'utf8');files.push(pdf);
+    }
+    const tabs=f.vscode.window.tabGroups,main=tabs.all[0],floating={viewColumn:7,tabs:[]},listeners=[],calls=[];
+    const event=fn=>{listeners.push(fn);return {dispose(){listeners.splice(listeners.indexOf(fn),1);}};};
+    tabs.onDidChangeTabs=event;tabs.onDidChangeTabGroups=event;
+    f.vscode.window.withProgress=async(_,action)=>action({}, {isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})});
+    f.vscode.commands.executeCommand=async(...args)=>{calls.push(args);if(args[0]==='vscode.openWith'){
+        const group=args[3].viewColumn===7?floating:main;let tab=group.tabs.find(t=>t.input?.uri?.fsPath===args[1].fsPath);
+        if(!tab){tab={input:{uri:args[1]},group};group.tabs.push(tab);}group.activeTab=tab;tabs.activeTabGroup=group;
+    }};
+    const opening=f.receive({type:'reopen',instance:'page',id:c.id,version:c.version});
+    await waitUntil(()=>calls.some(call=>call[0]==='workbench.action.moveEditorToNewWindow'));
+    const early=calls.filter(call=>call[0]==='vscode.openWith').length;
+    const tab=main.activeTab;main.tabs.splice(main.tabs.indexOf(tab),1);tab.group=floating;floating.tabs.push(tab);floating.activeTab=tab;tabs.all.push(floating);tabs.activeTabGroup=floating;
+    for(const listener of [...listeners])listener({opened:[tab],closed:[],changed:[]});
+    await opening;
+    assert.equal(early,1);assert.deepEqual(new Set(floating.tabs.map(t=>t.input.uri.fsPath)),new Set(files));
+    assert.equal(calls.filter(call=>call[0]==='workbench.action.moveEditorToNewWindow').length,1);
+});
+
 for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated with ${onlySecond?'only the second item':'both documents'}`,async t=>{
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;

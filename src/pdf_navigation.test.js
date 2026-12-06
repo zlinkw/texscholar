@@ -189,17 +189,59 @@ test('simultaneous first group and locate create only one floating group', async
     const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-open-race-'));
     const target=path.join(root,'main-review.pdf'),sibling=path.join(root,'reply-review.pdf');
     await Promise.all([fs.writeFile(target,'fixture'),fs.writeFile(sibling,'fixture')]);
-    const group={viewColumn:6,tabs:[]}, tabs={all:[group],activeTabGroup:group},calls=[];
+    const group={viewColumn:6,tabs:[]}, floating={viewColumn:7,tabs:[]}, tabs={all:[group],activeTabGroup:group,onDidChangeTabs:()=>({dispose(){}}),onDidChangeTabGroups:()=>({dispose(){}})},calls=[];
     let release,started; const gate=new Promise(resolve=>{release=resolve;}), entered=new Promise(resolve=>{started=resolve;});
     const vscode={workspace:{isTrusted:true},ViewColumn:{Beside:2},Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:tabs},commands:{getCommands:async()=>['workbench.action.moveEditorToNewWindow'],executeCommand:async(...args)=>{
         calls.push(args);
-        if(args[0]==='vscode.openWith') {if(calls.length===1){started();await gate;}let tab=group.tabs.find(t=>t.input.uri.fsPath===args[1].fsPath);if(!tab){tab={input:{uri:args[1]},group};group.tabs.push(tab);}group.activeTab=tab;}
+        if(args[0]==='vscode.openWith') {if(calls.length===1){started();await gate;}const destination=args[3].viewColumn===7?floating:group;let tab=destination.tabs.find(t=>t.input.uri.fsPath===args[1].fsPath);if(!tab){tab={input:{uri:args[1]},group:destination};destination.tabs.push(tab);}destination.activeTab=tab;tabs.activeTabGroup=destination;}
+        if(args[0]==='workbench.action.moveEditorToNewWindow'){const tab=group.tabs.shift();tab.group=floating;floating.tabs.push(tab);floating.activeTab=tab;tabs.all.push(floating);tabs.activeTabGroup=floating;}
     }}};
     const all=openPDFGroup(vscode,[target,sibling]), one=openPDFGroup(vscode,[target],()=>{},[target,sibling]);
     await entered;assert.equal(calls.length,1);release();await Promise.all([all,one]);
     assert.equal(calls.filter(c=>c[0]==='workbench.action.moveEditorToNewWindow').length,1);
-    assert.equal(group.tabs.filter(t=>t.input.uri.fsPath===target).length,1);
-    assert.equal(group.tabs.length,2);
+    assert.equal(floating.tabs.filter(t=>t.input.uri.fsPath===target).length,1);
+    assert.equal(floating.tabs.length,2);
+});
+test('cold group waits for the moved tab before opening its siblings', async () => {
+    const fs=require('node:fs/promises'),path=require('node:path');
+    const {openPDFGroup}=require('./pdf_navigation');
+    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-cold-move-'));
+    const files=['a.pdf','b.pdf','c.pdf','d.pdf'].map(name=>path.join(root,name));
+    await Promise.all(files.map(file=>fs.writeFile(file,'fixture')));
+    const main={viewColumn:1,tabs:[]},floating={viewColumn:undefined,tabs:[]},calls=[],listeners=[];
+    let started;const moving=new Promise(resolve=>{started=resolve;});
+    const tabs={all:[main],activeTabGroup:main,onDidChangeTabs:fn=>{listeners.push(fn);return {dispose(){listeners.splice(listeners.indexOf(fn),1);}};},onDidChangeTabGroups:fn=>{listeners.push(fn);return {dispose(){listeners.splice(listeners.indexOf(fn),1);}};}};
+    const vscode={workspace:{isTrusted:true},ViewColumn:{Beside:1},ProgressLocation:{Notification:15},Uri:{file:fsPath=>({scheme:'file',fsPath})},window:{tabGroups:tabs,withProgress:async(_,action)=>action({}, {isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})})},commands:{getCommands:async()=>['workbench.action.moveEditorToNewWindow'],executeCommand:async(...args)=>{
+        calls.push(args);
+        if(args[0]==='vscode.openWith') {const group=args[3].viewColumn===7?floating:main;const tab={input:{uri:args[1]},group};group.tabs.push(tab);group.activeTab=tab;tabs.activeTabGroup=group;}
+        if(args[0]==='workbench.action.moveEditorToNewWindow') started();
+    }}};
+    const opening=openPDFGroup(vscode,files);
+    await moving;await new Promise(resolve=>setImmediate(resolve));
+    const early=calls.filter(c=>c[0]==='vscode.openWith').length;
+    const moved=main.tabs.shift();moved.group=floating;floating.tabs.push(moved);floating.activeTab=moved;tabs.all.push(floating);tabs.activeTabGroup=floating;
+    for(const listener of [...listeners]) listener({opened:[moved],closed:[],changed:[]});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls.filter(c=>c[0]==='vscode.openWith').length,1,'the new group must have an addressable view column');
+    floating.viewColumn=7;for(const listener of [...listeners]) listener({opened:[],closed:[],changed:[floating]});
+    await opening;
+    assert.equal(early,1,'siblings must wait until the moved tab is observed in its new group');
+    assert.deepEqual(floating.tabs.map(tab=>tab.input.uri.fsPath),files);
+    assert(calls.filter(c=>c[0]==='vscode.openWith').slice(1).every(c=>c[3].viewColumn===7));
+});
+test('a cancelled pending window move opens no sibling PDFs', async () => {
+    const fs=require('node:fs/promises'),path=require('node:path');
+    const {openPDFGroup}=require('./pdf_navigation');
+    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-cold-cancel-'));
+    const files=['a.pdf','b.pdf'].map(name=>path.join(root,name));await Promise.all(files.map(file=>fs.writeFile(file,'fixture')));
+    const group={viewColumn:1,tabs:[]},calls=[],listeners=[];
+    const event=fn=>{listeners.push(fn);return {dispose(){listeners.splice(listeners.indexOf(fn),1);}};};
+    const tabs={all:[group],activeTabGroup:group,onDidChangeTabs:event,onDidChangeTabGroups:event};
+    const vscode={workspace:{isTrusted:true},ViewColumn:{Beside:1},ProgressLocation:{Notification:15},Uri:{file:fsPath=>({scheme:'file',fsPath})},
+        window:{tabGroups:tabs,withProgress:async(_,action)=>action({}, {isCancellationRequested:true,onCancellationRequested:()=>({dispose(){}})})},
+        commands:{getCommands:async()=>['workbench.action.moveEditorToNewWindow'],executeCommand:async(...args)=>{calls.push(args);if(args[0]==='vscode.openWith'){const tab={input:{uri:args[1]},group};group.tabs.push(tab);group.activeTab=tab;}}}};
+    await assert.rejects(openPDFGroup(vscode,files),/已取消等待/);
+    assert.equal(calls.filter(call=>call[0]==='vscode.openWith').length,1);assert.equal(listeners.length,0);
 });
 test('navigation refuses stale PDF bytes and ignores old viewer registrations', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');

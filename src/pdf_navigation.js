@@ -36,7 +36,7 @@ function pdfTabs(vscode) {
     return vscode.window.tabGroups.all.flatMap(group => group.tabs).map(tab => tab.input?.uri)
         .filter(uri => uri?.scheme === 'file' && reviewPath(uri.fsPath));
 }
-async function openFloating(vscode, uri, detachExisting = false) {
+async function openFloating(vscode, uri, detachExisting = false, waitForMove = false) {
     if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
     if (uri?.scheme !== 'file' || !/\.pdf$/i.test(uri.fsPath)) throw new Error('请在主编辑窗口选择需要查看的本地 PDF。');
     await fs.access(uri.fsPath);
@@ -52,7 +52,32 @@ async function openFloating(vscode, uri, detachExisting = false) {
     if (existing && !detachExisting) return;
     const active = vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri;
     if (!active || !samePath(active.fsPath, uri.fsPath)) throw new Error('目标 PDF 尚未激活，未移动其他编辑器。');
-    await vscode.commands.executeCommand(move);
+    if (!waitForMove) return vscode.commands.executeCommand(move);
+    const groups = vscode.window.tabGroups, source = groups.activeTabGroup;
+    let moved, notify;
+    const observed = new Promise(resolve => {notify = resolve;});
+    const check = () => {
+        moved = groups.all.filter(group => group !== source && group.viewColumn !== undefined).flatMap(group => group.tabs)
+            .find(tab => tab.input?.uri && samePath(tab.input.uri.fsPath, uri.fsPath));
+        if (moved) notify(moved);
+    };
+    const tabsChanged = groups.onDidChangeTabs(check), groupsChanged = groups.onDidChangeTabGroups(check);
+    try {
+        await vscode.commands.executeCommand(move);
+        check();
+        if (!moved) moved = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,
+            title:'等待 PDF 浮动窗口就绪',cancellable:true}, (_, token) => new Promise(resolve => {
+            let cancel;
+            const finish = value => {cancel?.dispose();resolve(value);};
+            cancel=token.onCancellationRequested(() => finish(undefined));
+            observed.then(finish);
+            if (token.isCancellationRequested) finish(undefined);
+        }));
+        if (!moved) throw new Error('已取消等待 PDF 浮动窗口；未打开其余 PDF。');
+        check();
+        if (!moved) throw new Error('PDF 浮动窗口已关闭或尚不可用；未打开其余 PDF。');
+        return moved;
+    } finally {tabsChanged.dispose();groupsChanged.dispose();}
 }
 function openPDFGroup(vscode, files, check = () => {}, anchors = files, activateExisting = false, existingOnly = false) {
     const previous = pdfGroupWrites.get(vscode) || Promise.resolve();
@@ -75,9 +100,9 @@ async function openPDFGroupNow(vscode, files, check, anchors, activateExisting, 
             if (anchor.group.viewColumn === undefined) throw new Error('无法定位现有 PDF 窗口的标签组，未创建重复窗口。');
             await vscode.commands.executeCommand('vscode.openWith', uri, 'latex-workshop-pdf-hook', {viewColumn: anchor.group.viewColumn, preview: false});
         } else if (!existing) {
-            await openFloating(vscode, uri, true);
+            anchor = await openFloating(vscode, uri, true, true);
         }
-        const opened = find(file);
+        const opened = anchor && samePath(anchor.input.uri.fsPath, file) ? anchor : find(file);
         if (!opened) throw new Error('PDF 标签尚未打开：' + file);
         check();
         if (!anchor) anchor = opened;
