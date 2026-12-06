@@ -30,6 +30,26 @@ class WriterLockErrors(unittest.TestCase):
 
 
 class NativeReview(unittest.TestCase):
+    def test_response_group_preserves_registered_scope_for_feedback_and_rework(self):
+        self.install_sidecar(dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+        reply=self.root/'reply.tex';text='\\documentclass{article}\n\\begin{document}\nFirst fictional paragraph.\n\nSecond fictional paragraph.\n\\end{document}\n'
+        reply.write_text(text,encoding='utf8',newline='');r=review();a=text.index('First fictional');b=text.index('\\end{document}')
+        block=apply('prepare_block',{'file':'reply.tex','kind':'group','start':a,'end':b,'source_revision':r.source_digest(text)})['block_id']
+        original=text[a:b].rstrip();candidate=original.replace('First fictional','First revised')
+        item=apply('propose',{'file':'reply.tex','kind':'response','block_id':block,'before':original,'after':candidate})
+        id_=item['id'];r=review();version=r.state['edits'][id_]['versions'][-1];self.assertEqual(r.state['edits'][id_]['scope_policy'],'group')
+        revised=apply('propose',{'after':candidate+' More detail.'},id_);self.assertEqual(revised['id'],id_)
+        version=review().state['edits'][id_]['versions'][-1]
+        source=reply.read_bytes();apply('feedback',{'id':id_,'version':version,'side':'original','start':0,'end':5,'quote':'First','text':'Fictional note'})
+        r=review();self.assertEqual(len(r.state['edits'][id_]['requests']),1);self.assertEqual(reply.read_bytes(),source)
+        # A regular paragraph still cannot silently become a multi-paragraph group.
+        with self.assertRaises(Conflict):
+            from source_review import validate_review_unit
+            validate_review_unit(original)
+
     def test_cards_include_exact_saved_dependency_and_excerpt_sources(self):
         self.install_sidecar(dict(self.review().state,schema=3))
         def review(): return Review(self.root,'.codex-review/state.json','missing-git')

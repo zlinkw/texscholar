@@ -1788,10 +1788,10 @@ class Review:
             if response_scope and registered_questions and any(q not in registered_questions for q in linked):
                 raise Conflict('回复候选的问题关联超出已登记的固定范围。')
             if not response_scope or not rework and not registered_questions:
-                (validate_review_group if group_scope and kind == 'manuscript' else validate_review_unit)(original)
+                (validate_review_group if group_scope else validate_review_unit)(original)
             elif response_scope:
                 validate_response_content(original)
-            validate_candidate = validate_response_content if response_scope else validate_review_group if group_scope and kind == 'manuscript' else validate_review_unit
+            validate_candidate = validate_response_content if response_scope else validate_review_group if group_scope else validate_review_unit
             if options:
                 for i, option in enumerate(options):
                     try:
@@ -1877,11 +1877,11 @@ class Review:
             if self.sidecar:
                 edit['block_id'] = block_id
             if self.storage == 'files':
-                edit['scope_policy'] = 'group' if group_scope and spec['kind'] == 'manuscript' else 'single-unit'
+                edit['scope_policy'] = 'group' if group_scope else 'single-unit'
             if deferred:
                 edit["deferred"] = True
             edits[id_] = edit
-        if rework and group_scope and edit['kind'] == 'manuscript' and edit.get('scope_policy') == 'single-unit':
+        if rework and group_scope and edit.get('scope_policy') == 'single-unit':
             edit['scope_policy'] = 'group'
         item = {"before": original, "after": after, "left": text[max(0, a - max(120,len(left))):a], "right": text[b:b + max(120,len(right))]}
         if options:
