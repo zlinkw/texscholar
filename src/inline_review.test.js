@@ -1782,6 +1782,70 @@ test('explicit batch is immediate and rejects any item already waiting', async t
     f.context.subscriptions.forEach(item=>item.dispose());await pending;assert.equal(f.allCards['1'].edit.status,'pending');
 });
 
+for(const outcome of ['success','failure','second failure','cancel']) test(`late waiting notification settles after ${outcome}`,async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    for(const id of ['2','3'])f.allCards[id]=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(r=>r.reviewTarget),row=id=>rows.find(r=>r.reviewTarget.id===id);
+    let release,started,writes=0,progressCallback;
+    const entered=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.vscode.window.withProgress=(_options,callback)=>{progressCallback=callback;return Promise.resolve();};
+    f.batchHook=async(_,input)=>{
+        if(++writes===1){started();await gate;if(outcome==='failure'){const e=new Error(JSON.stringify({code:'decision_source_changed_before_start',error:'fixture changed'}));e.exitCode=2;throw e;}}
+        for(const item of input.items)f.allCards[item.id].edit.status='accepted';
+        return {accepted:input.items.map(item=>item.id)};
+    };
+    f.select([row('1')]);await f.handlers.get('localLatex.reviewCheckedAccept')();await entered;
+    f.check([[row('1'),false],[row('2'),true]]);await f.handlers.get('localLatex.reviewCheckedAccept')();
+    assert(progressCallback);
+    if(outcome==='second failure') f.cardsTransform=packet=>{packet.edits['2'].versions.push('v2');packet.cards['2'].version='v2';return packet;};
+    if(outcome==='cancel') {await f.handlers.get('localLatex.cancelQueuedAcceptance')();assert(f.rows().flatMap(g=>g.children).some(r=>r.reviewTarget?.id==='2'));}
+    release();
+    if(outcome==='cancel') {await waitUntil(()=>f.allCards['1'].edit.status==='accepted');assert.equal(writes,1);}
+    else if(outcome==='second failure') {await waitUntil(()=>f.notices.some(n=>n.includes('本批未接收任何项')));assert.equal(writes,1);}
+    else {await waitUntil(()=>f.allCards['2'].edit.status==='accepted');assert.equal(writes,2);}
+    let settled=false;
+    const notification=progressCallback({}, {isCancellationRequested:false,onCancellationRequested:()=>disposable()});
+    notification.then(()=>{settled=true;});
+    await new Promise(r=>setImmediate(r));
+    assert.equal(settled,true,'late notification must close after the run stopped waiting');
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('cancelling a waiting batch does not bypass an active write',async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    for(const id of ['2','3'])f.allCards[id]=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(r=>r.reviewTarget),row=id=>rows.find(r=>r.reviewTarget.id===id);
+    let release,started,writes=0;const entered=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.batchHook=async(_,input)=>{if(++writes===1){started();await gate;}for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    f.select([row('1')]);await f.handlers.get('localLatex.reviewCheckedAccept')();await entered;
+    f.check([[row('1'),false],[row('2'),true]]);await f.handlers.get('localLatex.reviewCheckedAccept')();
+    await f.handlers.get('localLatex.cancelQueuedAcceptance')();
+    f.check([[row('2'),false],[row('3'),true]]);await f.handlers.get('localLatex.reviewCheckedAccept')();
+    await new Promise(r=>setImmediate(r));assert.equal(writes,1);
+    release();await waitUntil(()=>writes===2);assert.equal(f.allCards['2'].edit.status,'pending');
+    assert.deepEqual(f.backendCalls.filter(c=>c.args.includes('decide-batch')).map(c=>c.input.items.map(i=>i.id)),[['1'],['3']]);
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('cancelled preflight read does not hold later batches after it owns the queue',async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(r=>r.reviewTarget),row=id=>rows.find(r=>r.reviewTarget.id===id);
+    let release,entered,hold=true,writes=0;
+    const blocked=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+    f.cardsHook=async()=>{if(hold){hold=false;entered();await gate;}};
+    f.batchHook=async(_,input)=>{writes++;for(const item of input.items)f.allCards[item.id].edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    f.select([row('1')]);await f.handlers.get('localLatex.reviewCheckedAccept')();await blocked;
+    await f.handlers.get('localLatex.cancelQueuedAcceptance')();
+    assert(f.rows().flatMap(g=>g.children).some(r=>r.reviewTarget?.id==='1'));
+    f.check([[row('1'),false],[row('2'),true]]);await f.handlers.get('localLatex.reviewCheckedAccept')();
+    try {await waitUntil(()=>writes===1);assert.equal(f.allCards['2'].edit.status,'accepted');assert.equal(f.allCards['1'].edit.status,'pending');}
+    finally {release();f.context.subscriptions.forEach(item=>item.dispose());}
+    await new Promise(r=>setImmediate(r));assert.equal(writes,1);
+});
+
 test('explicit batch remains atomic when one queued item changes', async t => {
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;for(const id of ['2','3'])f.allCards[id]=structuredClone(f.data);

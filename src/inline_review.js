@@ -1562,7 +1562,8 @@ function createInlineReview(vscode, context, execute = run) {
         return (async()=>{
             try {
                 const checkCancelled=()=>{if(run.cancelled) {const error=new Error(run.cancelled);error.cancelled=true;throw error;}};
-                await priorWrite;checkCancelled();await waitForIdle();checkCancelled();
+                // A cancelled read-only wait can yield its turn, but never bypass the prior write.
+                await priorWrite;run.releaseWaiting=()=>finishWrite();checkCancelled();await waitForIdle();checkCancelled();
                 verify();if (uncertainBatches.has(uncertaintyKey(run))) throw new Error('上一批结果尚未确认；请在审核页点击“核对刚才这批”。本批未执行。');
                 let items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
                 const fresh=await backend(items[0],['cards','--reuse-diffs'],reusableVersions(items[0]));checkCancelled();verify();
@@ -1643,7 +1644,7 @@ function createInlineReview(vscode, context, execute = run) {
             run=acceptanceWindow={repo:c.repo,owner:c.owner,session,deadline:Date.now()+60000,entries:[]};
             waitingAcceptances.add(run);
             const settle=error=>{for(const row of run.entries) clearIntent(row);if(error) vscode.window.showWarningMessage(error.decisionUnknown ? `${run.entries.map(row=>row.item.id).join('、')} 接收结果未知，请在审核页点击“核对刚才这批”；不要重复接收。${error.message}` : `${run.entries.map(row=>row.item.id).join('、')} 未接收：${error.message}`);};
-            run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;if(acceptanceWindow===run)acceptanceWindow=undefined;
+            run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;run.releaseWaiting?.();if(acceptanceWindow===run)acceptanceWindow=undefined;
                 waitingAcceptances.delete(run);clearTimeout(run.timer);settle(reason==='已撤销待接收' ? undefined : new Error(`${reason}；本批未接收。`));queueChanged();};
             const commit=()=>{
                 if (acceptanceWindow===run) acceptanceWindow=undefined;
@@ -1672,13 +1673,14 @@ function createInlineReview(vscode, context, execute = run) {
         });
         const run={repo:c.repo,owner:c.owner,session,entries,atomic:true};for(const row of entries) acceptanceIntents.set(row.key,row);
         waitingAcceptances.add(run);queueChanged();
-        run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;waitingAcceptances.delete(run);
+        run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;run.releaseWaiting?.();waitingAcceptances.delete(run);
             for(const row of entries) clearIntent(row);queueChanged();vscode.window.showWarningMessage(`${entries.map(row=>row.item.id).join('、')} 未接收：${reason}。`);run.progressDone?.();};
         if (busy || acceptanceJobs) void vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:`${entries.length} 项批量等待接收`,cancellable:true},async(_,token)=>{
+            if(run.started || run.cancelled || run.finished)return;
             await new Promise(resolve=>{let subscription;run.progressDone=()=>{subscription?.dispose();resolve();};
                 subscription=token.onCancellationRequested(()=>run.cancel('已撤销待接收'));if(run.cancelled || token.isCancellationRequested){if(!run.cancelled)run.cancel('已撤销待接收');else run.progressDone();}});
         });
-        return submitAcceptance(run).finally(()=>{waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
+        return submitAcceptance(run).finally(()=>{run.finished=true;waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
     }
     async function batchExclusive(action) {
         if (pendingBatch) throw new Error('已有批量接收正在等待正文同步；本次操作未执行。');
