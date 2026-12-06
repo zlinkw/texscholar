@@ -91,7 +91,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
             async showTextDocument(target, options) {calls.push(['showTextDocument', target, options]); return editor;},
-            withProgress: async (_, action) => action({}, {isCancellationRequested:false,onCancellationRequested:disposable}), showInformationMessage: m => notices.push(m), showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
+            withProgress: async (_, action) => action({}, {isCancellationRequested:false,onCancellationRequested:disposable}), showInformationMessage: m => notices.push(m), showOpenDialog:async()=>undefined, showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
             showWarningMessage: async m => {notices.push(m);}, showErrorMessage: m => notices.push(m)},
         workspace: {isTrusted: true, workspaceFolders: [{uri: uri(root)}], textDocuments: [document],
             getWorkspaceFolder: () => ({uri: uri(root)}),
@@ -187,6 +187,9 @@ test('review opens its empty page before any review state exists', async () => {
 test('final review entry presents bounded findings and prepares a read-only report contract outside the project', async () => {
     const f=hostFixture({state:false,questionStore:true});await f.ui.ready;
     let report;
+    const skill=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'handoff-skill-'));
+    fs.writeFileSync(path.join(skill,'SKILL.md'),'# Fictional\n- First clause.\n- Second clause.\n','utf8');
+    f.vscode.window.showOpenDialog=async()=>[{fsPath:skill}];
     f.vscode.workspace.openTextDocument=async input=>{if(input.content)report=input.content;return input;};
     f.finalHook=async args=>args.some(x=>String(x).endsWith('paper_background.py'))
         ? {entries:[],personal_prompts:{entries:[]}}
@@ -201,6 +204,7 @@ test('final review entry presents bounded findings and prepares a read-only repo
     const request=fs.readFileSync(attachment,'utf8');
     for(const status of ['符合','需修改','证据不足','未检查','不适用']) assert(request.includes(status));
     assert.match(request,/规则 ID/);assert.match(request,/全部已用证据/);
+    assert.match(request,/First clause/);assert.match(request,/Second clause/);
     assert.equal(fs.existsSync(path.join(f.root,'.codex-review')),false);
 });
 
@@ -210,21 +214,24 @@ for(const state of [false,true]) test(`final review import displays validated re
     const rules=tools.localRules(require('./final_review_requirements').rules(prefs),prefs);
     const skill=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'report-skill-'));
     fs.writeFileSync(path.join(skill,'SKILL.md'),'# Fictional\n- Confirm evidence.\n','utf8');
-    const skillRule={id:'skill:proof',kind:'skill',text:'Confirm evidence.',source:'SKILL.md',line:2,scope:'正文',version:tools.hash(Buffer.from('# Fictional\n- Confirm evidence.\n'))};
+    const skillRule=(await require('./final_review_skill').inventory([skill])).rules[0];
     const currentFile={file:'paper.tex',roles:['manuscript'],sha256:tools.hash(fs.readFileSync(f.file)),lines:2};
     const evidence=[{file:'paper.tex',line:2,sha256:currentFile.sha256}];
+    const evidenceFile=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'evidence-'+path.basename(f.root)+'.csv');
+    fs.writeFileSync(evidenceFile,'metric,value\nA,7\n','utf8');
+    const external=[{file:evidenceFile,line:2,sha256:tools.hash(fs.readFileSync(evidenceFile))}];
     const statuses=['符合','需修改','证据不足','不适用'];
-    const resultRows=rules.map((r,i)=>({id:r.id,status:statuses[i],reason:'依据 '+i,evidence:i<2?evidence:[]}));
+    const resultRows=rules.map((r,i)=>({id:r.id,status:statuses[i],reason:'依据 '+i,evidence:i===0?evidence:i===1?external:[]}));
     const report={schema:1,rules:[...rules.map(r=>({...r,kind:'local',scope:'现稿'})),skillRule],results:resultRows};
     const reportFile=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'final-report-'+path.basename(f.root)+'.json');fs.writeFileSync(reportFile,JSON.stringify(report),'utf8');
-    const choices=[[{fsPath:reportFile}],[{fsPath:skill}]];f.vscode.window.showOpenDialog=async()=>choices.shift();
+    const choices=[[{fsPath:reportFile}],[{fsPath:skill}],[{fsPath:evidenceFile}]];f.vscode.window.showOpenDialog=async()=>choices.shift();
     let shown;
     f.finalHook=async args=>args.some(x=>String(x).endsWith('paper_background.py'))?prefs:{files:[currentFile]};
     const before=fs.readFileSync(f.file),statePath=path.join(f.root,'.codex-review','state.json'),stateBefore=state?fs.readFileSync(statePath):null;
     if(state){await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const c=f.rows()[0].children[0].reviewTarget;await f.ui.open(c);await f.receive({type:'ready',instance:'page'});f.vscode.workspace.openTextDocument=async input=>{shown=input.content;return input;};await f.receive({type:'importFinalReview',instance:'page',repo:f.root,owner:c.owner});}
     else {await f.ui.open();await f.receive({type:'emptyReady',instance:'page'});f.vscode.workspace.openTextDocument=async input=>{shown=input.content;return input;};await f.receive({type:'importFinalReview',instance:'page',repo:f.root,owner:'.codex-review/state.json'});}
     for(const status of [...statuses,'未检查'])assert(shown.includes('· '+status));
-    assert.match(shown,/paper\.tex:2/);assert.match(shown,/#L2/);assert.match(shown,/skill:proof · 未检查/);
+    assert.match(shown,/paper\.tex:2/);assert.match(shown,/evidence-.*\.csv:2/);assert.match(shown,/#L2/);assert(shown.includes(skillRule.id+' · 未检查'));
     assert.deepEqual(fs.readFileSync(f.file),before);
     if(state)assert.deepEqual(fs.readFileSync(statePath),stateBefore);else assert(!fs.existsSync(path.dirname(statePath)));
     f.context.subscriptions.forEach(x=>x.dispose());
