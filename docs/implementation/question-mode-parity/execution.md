@@ -1,12 +1,18 @@
 # 问题审核能力对照执行记录
 
-### BX-R1 已接收依赖的相关范围（待集中复审）
+### BX 0.9.118 正式交付
+
+BX 与 BX-R1 通过集中复审，唯一版本源码 `8d6330f98993092831683ca6b1eea2de4bdb8a7e`。目标标签、Release 和输出原不存在；资格、七项发行工具检查及专属 FakeHost、虚构根、非默认管道下真实隔离 MCP stdio 初始化、列工具和读取上下文均 exit 0，唯一正式构建 exit 0。源码包与提交成员逐字节一致，运行资源入包，三个历史未跟踪目录未入包。证据 `D:/latex-writing-checks/review-pdf-insertion-20261201/BX118-*`。
+
+附注标签 `v0.9.118` 指向该源码并含双包摘要；[正式 Release](https://github.com/zlinkw/texscholar/releases/tag/v0.9.118) 三附件 API 摘要与本地一致：VSIX `abb1e4979775ae6ac9f841d4a4e5f3ab1fbc5c50e94bf411ee36bb247668a1ac`，源码包 `2c9d8c93cf66e1850a8c10a94c430835c34c097707ff293924ef393bfcda0810`，SHA256SUMS `3bba2a93fca7bbc0f92aa143ea9943c78956dfa5e4217fd7e29c5e8c05da3b76`。Stable CLI 无 force 安装同一 VSIX exit 0，CLI、manifest 和 extensions.json 核对为 0.9.118、source=vsix、pinned；stderr 有 Node DEP0169 警告。用户现场 ru 未读取，原因未知；未重载活动宿主或 MCP，加载状态未知，未做包后冒烟。
+
+### BX-R1 已接收依赖的相关范围（已发行安装）
 
 `BX-r1-red2` 经真实普通接收入口先登记回复，已接收依赖所在正文无待审项；队列等待期间只在该文件的固定块外追加虚构注释。依赖块和锚点仍有效，但 BX 初版比较完整原始文件，误报关联依赖变化且未写入。现在对后端已验证的已接收依赖比较登记身份与锚点有效性，不把无关文件内容算成依赖内容；已解析摘录比较文件、块 ID 与实际摘录文本，不把全文修订号算成摘录变化。未能解析的摘录保留原完整投影保护，写入前仍对相关文件使用完整原始内容做并发校验。
 
 真实隔离 JS+Python `BX-r1-green1` 验证同文件无关变化可接收，`BX-r1-projection1` 保留原投影消失路径，`BX-r1-dep1` 验证依赖正文变化拒绝；`BX-r1-excerpt2` 验证带实际 `TSExcerpt` 的稳定摘录允许无关变化，`BX-r1-excerptdep2` 与 `BX-r1-excerptchange1` 验证依赖及独立摘录真实变化分别拒绝，均 exit 0。`BX-r1-node-final` 314 项 exit 0，含显式批原子和未知结果保护；日志在 `D:/latex-writing-checks/review-pdf-insertion-20261201/BX-r1-*`。`BXR1-red1` 的夹具名称不符合脚本约束、摘录首次夹具 `BX-r1-excerpt1/excerptdep1` 的 CRLF 匹配错误，均失败并保留。用户实际 ru 未读取，现场原因仍未知。
 
-### BX 排队接收依赖投影误报（待集中复审）
+### BX 排队接收依赖投影误报（已发行安装）
 
 隔离虚构项目 `BX-red9` 经真实普通排队接收入口登记回复项，其依赖为已接收正文；排队后通过真实 Python 拒绝该正文文件最后一个无关待审项。前后 `acceptance_dependencies` 均为 true，正文未变，而 `cards.sources` 从有该文件变为无，旧版报“审核项、相关内容或依赖已变化”，目标状态和正文未写入。BX 初版对递归依赖使用后端一致原始投影；上面的 BX-R1 进一步限定已验证依赖的相关范围。所选项和旧接口回退保持原有投影，锁内状态与相关文件校验不变。可区分时按项提示版本、定位、依赖或内容变化；显式批仍整体拒绝。
 

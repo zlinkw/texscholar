@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+BX 与 BX-R1 通过集中复审，[0.9.118](https://github.com/zlinkw/texscholar/releases/tag/v0.9.118) 已正式发行并安装同一 VSIX。唯一构建源码 `8d6330f98993092831683ca6b1eea2de4bdb8a7e`，附注标签指向该源码；安装登记 source=vsix、pinned。用户现场 ru 未读取，原因未知；活动宿主及 MCP 未重载。
+
 BW 首次打开 PDF 标签组竞争修复通过集中复审，[0.9.117](https://github.com/zlinkw/texscholar/releases/tag/v0.9.117) 已正式发行并安装同一 VSIX。唯一构建源码 `b43410e196cadafe5c795a9305a1dc253756033d`，附注标签指向该源码；安装登记 source=vsix、pinned。受控入口和延迟组事件已验证，用户现场小空白窗、Workshop 首次渲染和实窗尺寸未实测；活动宿主及 MCP 未重载，加载状态未知。
 
 BV 与 PDF 发布意图返修通过集中复审，[0.9.116](https://github.com/zlinkw/texscholar/releases/tag/v0.9.116) 已正式发行并安装同一 VSIX。唯一构建源码 `39d5ad0ade4b6f82e476f3ab5dad8dd43a2f6ec5`，附注标签指向该源码；安装登记 source=vsix、pinned。用户现场 11 项的失败原因未确定，未保存其批注或候选；活动宿主与 MCP 未重载，加载状态未知。
