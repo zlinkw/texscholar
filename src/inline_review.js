@@ -1497,13 +1497,16 @@ function createInlineReview(vscode, context, execute = run) {
             if (seen.has(key)) return; seen.add(key);
             const edit=state.edits[key]; if (!edit) {related[key]=null;return;}
             const {source_match,response_readiness,...stored}=edit;
-            const source=key===id ? state.sources?.[edit.file] : state.acceptance_sources ? state.acceptance_sources[edit.file] : state.sources?.[edit.file];
+            const source=key!==id && edit.status==='accepted' && state.acceptance_dependencies?.[key]===true ? undefined :
+                key===id ? state.sources?.[edit.file] : state.acceptance_sources ? state.acceptance_sources[edit.file] : state.sources?.[edit.file];
             related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : source,
                 valid:state.acceptance_dependencies?.[key]};
             for (const dep of edit.deps || []) visit(typeof dep==='string' ? dep : dep.id);
         }
         visit(id);
-        const excerpts=Object.fromEntries((card.excerpt_files || []).map(file=>[file,state.excerpt_sources?.[file]]));
+        const excerptViews=card.excerpt_views?.map(({source_revision,...view})=>view);
+        const resolvedExcerpts=excerptViews && (card.excerpt_files || []).every(file=>excerptViews.some(view=>view.file===file));
+        const excerpts=resolvedExcerpts ? excerptViews : Object.fromEntries((card.excerpt_files || []).map(file=>[file,state.excerpt_sources?.[file]]));
         const options=card.options?.map(({changes,scope,fact_changes,...option})=>option);
         const source=card.source && {side:card.source.side,
             start:card.block ? card.source.start-card.block.start : card.source.start,
@@ -1515,7 +1518,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
         return JSON.stringify({related,excerpts,version:card.version,original:card.original,
             options,explicit_options:card.explicit_options,fact_evidence:card.fact_evidence,response_readiness:card.response_readiness,
-            source_match:card.source_match,source,block,excerpt_views:card.excerpt_views});
+            source_match:card.source_match,source,block,excerpt_views:excerptViews});
     }
     function acceptanceFiles(state,id,card) {
         const files=new Set(card.excerpt_files || []),seen=new Set();

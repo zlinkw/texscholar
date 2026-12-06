@@ -1570,6 +1570,19 @@ for (const initial of [true,false]) test(`accepted dependency uses its authorita
     assert.equal(calls,1,JSON.stringify(f.notices));f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('unrelated changes in an accepted dependency do not invalidate a stable resolved excerpt', async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const file=path.join(f.root,'dependency.tex');fs.writeFileSync(file,'Stable excerpt.\n','utf8');
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.file='dependency.tex';f.allCards['2'].edit.status='accepted';f.edit.deps=['2'];f.data.excerpt_files=['dependency.tex'];
+    f.cardsTransform=packet=>{const raw=fs.readFileSync(file,'utf8');packet.acceptance_sources={...packet.sources,'dependency.tex':raw};packet.acceptance_dependencies={'2':true};packet.excerpt_sources={'dependency.tex':raw};
+        packet.cards['1'].excerpt_views=[{file:'dependency.tex',block_id:'stable',text:'Stable excerpt.',source_revision:raw}];return packet;};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children.find(r=>r.reviewTarget.id==='1').reviewTarget;
+    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});fs.appendFileSync(file,'Unrelated text.\n','utf8');
+    t.mock.timers.tick(60000);await waitUntil(()=>calls || f.notices.length);
+    assert.equal(calls,1,JSON.stringify(f.notices));f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('queued acceptance compares authoritative reused cards rather than derived display fields',async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     f.data.options.forEach(option=>Object.assign(option,{scope:{sentences:1},fact_changes:[]}));
@@ -1594,19 +1607,21 @@ test('independent queued clicks preserve valid items when one candidate changed'
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
-for(const change of ['dependency','candidate','excerpt','evidence']) test(`queued acceptance rejects a changed ${change}`,async t=>{
+for(const change of ['dependency','candidate','excerpt','resolved-excerpt','evidence']) test(`queued acceptance rejects a changed ${change}`,async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;f.allCards['2']=structuredClone(f.data);
     if(change==='dependency')f.edit.deps=['2'];
-    if(change==='excerpt'){f.data.excerpt_files=['excerpt.tex'];fs.writeFileSync(path.join(f.root,'excerpt.tex'),'old','utf8');}
-    f.cardsTransform=packet=>{if(change==='excerpt')packet.excerpt_sources={'excerpt.tex':'old'};return packet;};
+    if(change==='excerpt'||change==='resolved-excerpt'){f.data.excerpt_files=['excerpt.tex'];fs.writeFileSync(path.join(f.root,'excerpt.tex'),'old','utf8');}
+    f.cardsTransform=packet=>{if(change==='excerpt'||change==='resolved-excerpt')packet.excerpt_sources={'excerpt.tex':'old'};
+        if(change==='resolved-excerpt')packet.cards['1'].excerpt_views=[{file:'excerpt.tex',block_id:'e',text:'old',source_revision:'old'}];return packet;};
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children.find(r=>r.reviewTarget.id==='1');
     await f.handlers.get('localLatex.inlineAccept')({...row.reviewTarget,option:'A'});
     f.cardsTransform=packet=>{packet.sha256='changed';if(change==='dependency')packet.edits['2'].location='changed';
         if(change==='candidate')packet.cards['1'].options[0].after='changed';if(change==='excerpt')packet.excerpt_sources={'excerpt.tex':'new'};
+        if(change==='resolved-excerpt')packet.cards['1'].excerpt_views=[{file:'excerpt.tex',block_id:'e',text:'new',source_revision:'new'}];
         if(change==='evidence')packet.cards['1'].fact_evidence=[{status:'changed'}];return packet;};
     t.mock.timers.tick(60000);await waitUntil(()=>f.notices.some(n=>n.includes('未接收')));
-    const reasons={dependency:'关联依赖',candidate:'候选原文或方案',excerpt:'摘录或依据',evidence:'摘录或依据'};
+    const reasons={dependency:'关联依赖',candidate:'候选原文或方案',excerpt:'摘录或依据','resolved-excerpt':'摘录或依据',evidence:'摘录或依据'};
     assert(f.notices.some(n=>n.includes(reasons[change])),JSON.stringify(f.notices));
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));f.context.subscriptions.forEach(item=>item.dispose());
 });
