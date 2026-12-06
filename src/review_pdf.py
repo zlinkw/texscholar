@@ -16,6 +16,7 @@ from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import nullcontext, contextmanager
 from threading import Lock
+from types import MappingProxyType
 
 from source_review import Review, PENDING, Conflict, WriterBusy, body, locate, digest, writer_lock_at
 from review_excerpts import resolve as resolve_excerpts
@@ -918,7 +919,7 @@ def formal_source(raw):
                    for line in text.splitlines(keepends=True)).encode('utf-8')
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=False, request_token=None):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
@@ -934,13 +935,13 @@ def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=
     if not parent.resolve(strict=True).is_relative_to(review.repo):
         raise ValueError('审核 PDF 输出越出论文目录。')
     with (writer_lock_at(parent) if publish_lock is None else nullcontext()), ThreadPoolExecutor(max_workers=2) as differences:
-        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token)
+        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files)
 
 
-def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None):
+def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None):
     context = {'stage': '状态协调', 'file': document.relative_to(review.repo).as_posix(), 'id': '不涉及' if source_only else id_}
     try:
-        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token)
+        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files)
     except (ValueError, OSError) as error:
         count = re.search(r'\((\d+) matches\)', str(error))
         reason = ('未找到位置；' if count[1] == '0' else '存在多个匹配；') if count else ''
@@ -954,7 +955,21 @@ def _project_options(review, edit, item, label):
             [review.option_view(edit, item, edit['versions'][-1], option) for option in options])
 
 
-def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token):
+def snapshot_assets(repo):
+    files = {}
+    for folder, directories, leaves in os.walk(repo, followlinks=False):
+        directories[:] = [name for name in directories if name not in EXCLUDED]
+        for name in leaves:
+            source = Path(folder) / name
+            if source.suffix.lower() not in ASSETS:
+                continue
+            if source.is_symlink() or source.is_junction() or not source.resolve(strict=True).is_relative_to(repo):
+                raise ValueError('差异快照不复制链接或越界路径：' + str(source))
+            files[source.relative_to(repo)] = source.read_bytes()
+    return MappingProxyType(files)
+
+
+def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files):
     relative = document.relative_to(review.repo)
     data = {'edit': {'file': relative.as_posix()}} if source_only or not id_ else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
@@ -988,16 +1003,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     if not isinstance(choices, dict):
         raise ValueError('PDF choices must be an ID-to-version/option object')
     context.update(stage='预览源码生成')
-    files = {}
-    for folder, directories, leaves in os.walk(review.repo, followlinks=False):
-        directories[:] = [name for name in directories if name not in EXCLUDED]
-        for name in leaves:
-            source = Path(folder) / name
-            if source.suffix.lower() not in ASSETS:
-                continue
-            if source.is_symlink() or source.is_junction() or not source.resolve(strict=True).is_relative_to(review.repo):
-                raise ValueError('差异快照不复制链接或越界路径：' + str(source))
-            files[source.relative_to(review.repo)] = source.read_bytes()
+    files = frozen_files() if frozen_files else snapshot_assets(review.repo)
     if relative not in files:
         raise ValueError('主文档没有进入源码快照，请检查文件类型与路径。')
     previous = previous_build(parent, document, source_only)
@@ -1494,12 +1500,26 @@ def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choice
     """Keep the existing cache lock while isolated generations compile concurrently."""
     repo = Path(repo).resolve(strict=True)
     publish_lock = Lock()
+    snapshot_lock = Lock()
+    captured, capture_error = None, None
+    def batch_files():
+        nonlocal captured, capture_error
+        with snapshot_lock:
+            if capture_error is not None:
+                raise capture_error
+            if captured is None:
+                try:
+                    captured = snapshot_assets(repo)
+                except (ValueError, OSError) as error:
+                    capture_error = error
+                    raise
+            return captured
     def run(job):
         started = time.monotonic()
         try:
             result = preview(repo, state, job['document'], job.get('id', ''), job.get('version', ''),
                              git, latexdiff, latexmk, style=style, choices=choices,
-                             source_only=job['source_only'], publish_lock=publish_lock)
+                             source_only=job['source_only'], publish_lock=publish_lock, frozen_files=batch_files)
             return {'document': job['document'], 'source_only': job['source_only'], 'result': result, 'started': started, 'finished': time.monotonic()}
         except (ValueError, OSError) as error:
             return {'document': job['document'], 'source_only': job['source_only'], 'error': str(error), 'started': started, 'finished': time.monotonic()}

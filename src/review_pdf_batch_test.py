@@ -3,6 +3,7 @@ import contextlib
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,44 @@ import review_pdf
 
 
 class BatchPDF(unittest.TestCase):
+    def test_one_batch_shares_one_frozen_asset_snapshot(self):
+        root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        for name in ('paper.tex','reply.tex'):
+            (root/name).write_text('fictional '+name, encoding='utf-8')
+        jobs = [{'document':str(root/name), 'source_only':source} for name in ('paper.tex','reply.tex') for source in (False,True)]
+        gate, snapshots, reads = threading.Barrier(4), [], []
+        original = Path.read_bytes
+        def read(file):
+            if file.parent == root and file.suffix == '.tex': reads.append(file.name)
+            return original(file)
+        def preview(_repo, _state, document, *args, **kwargs):
+            provider=kwargs.get('frozen_files')
+            snapshots.append(provider() if provider else None)
+            gate.wait()
+            return {'pdf':document, 'source_only':kwargs['source_only']}
+        with patch.object(Path, 'read_bytes', read), patch.object(review_pdf, 'preview', preview), \
+                patch.object(review_pdf, 'prune_build_cache', lambda *args: []):
+            result=review_pdf.preview_batch(root, 'state', jobs, 'git', 'latexdiff', 'latexmk')
+        self.assertTrue(all('result' in row for row in result))
+        self.assertEqual(sorted(reads), ['paper.tex','reply.tex'])
+        self.assertTrue(all(value is snapshots[0] for value in snapshots))
+        with self.assertRaises(TypeError): snapshots[0][Path('paper.tex')] = b'changed'
+
+    def test_snapshot_error_is_reported_for_each_target(self):
+        root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-error-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        (root/'paper.tex').write_text('fictional',encoding='utf-8')
+        jobs=[{'document':str(root/'paper.tex'),'source_only':source} for source in (False,True)]
+        calls=[]
+        def capture(_repo):
+            calls.append(1)
+            raise ValueError('fixture asset path rejected')
+        def preview(*args, **kwargs):
+            kwargs['frozen_files']()
+        with patch.object(review_pdf,'snapshot_assets',capture), patch.object(review_pdf,'preview',preview):
+            rows=review_pdf.preview_batch(root,'state',jobs,'git','latexdiff','latexmk')
+        self.assertEqual(calls,[1])
+        self.assertTrue(all('fixture asset path rejected' in row.get('error','') for row in rows))
+
     def test_one_locked_document_does_not_block_the_other(self):
         root = Path(tempfile.mkdtemp(prefix='pdf-batch-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
         for folder in ('one', 'two'):
