@@ -733,6 +733,7 @@ function createInlineReview(vscode, context, execute = run) {
             while (changedFiles.size && !busy) {
                 const files = [...changedFiles]; changedFiles.clear();
                 const scope = watchedScope, session = expectedSession ?? batch;
+                let syncWriteCompleted = false;
                 expectedSession = undefined;
                 try {
                     if (!scope || batch !== session) break;
@@ -786,7 +787,9 @@ function createInlineReview(vscode, context, execute = run) {
                             if (watchedScope !== scope || batch !== session) continue;
                             for (const file of dueFiles) if (dueSync.get(file)===revisions.get(file) && !deferred.some(rel=>sameFile(file,path.join(scope.repo,rel)))) dueSync.delete(file);
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
+                            syncCompleted = !stale; syncWriteCompleted = !stale;
                             busy = false; signalIdle(); syncWriteHeld = false; syncWait = undefined;
+                            finishSyncWait(syncCompleted);
                             await refresh(scope, false, true);
                             if (stale || watchedScope !== scope || batch !== session) continue;
                             for (const rel of deferred) deferredFiles.add(path.join(watchedScope.repo, rel));
@@ -795,12 +798,11 @@ function createInlineReview(vscode, context, execute = run) {
                                 const record = [...records.values()].find(r => sameFile(file, path.join(r.c.repo, r.data.edit.file)));
                                 if (record && crypto.createHash('sha256').update(record.data.source.text, 'utf8').digest('hex') !== revision) deferredFiles.add(file);
                             }
-                            syncCompleted = true;
                         }
                         finally {if (syncWriteHeld) {busy = false;signalIdle();}syncInFlight=false;syncWait=undefined;finishSyncWait(syncCompleted);publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
-                    if (watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
+                    if (!syncWriteCompleted && watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
                         for (const file of files) changedFiles.add(file);
                         retryInvalidated = invalidated;
                         retryTimer = setTimeout(() => {
@@ -815,7 +817,7 @@ function createInlineReview(vscode, context, execute = run) {
                         break;
                     }
                     const superseded = changedFiles.size && /审核卡片读取期间原文发生变化|正文已再次变化|Concurrent source\/state modification|Stale\/missing --expect/.test(error.message);
-                    if (!superseded) vscode.window.showErrorMessage('自动同步未完成：' + error.message);
+                    if (!superseded) vscode.window.showErrorMessage((syncWriteCompleted ? '自动同步已完成，但刷新失败：' : '自动同步未完成：') + error.message);
                 }
             }
         })().catch(error => vscode.window.showErrorMessage(error.message)).finally(() => {
@@ -1619,7 +1621,11 @@ function createInlineReview(vscode, context, execute = run) {
                         return await acceptBatch(items,run.session,verify,false,completed,guard);
                     }
                 });
-            } catch(error) {finishWrite();throw error;}
+            } catch(error) {
+                finishWrite();
+                if(run.cancelled && !run.started) {const cancelled=new Error(run.cancelled);cancelled.cancelled=true;throw cancelled;}
+                throw error;
+            }
             finally {writingAcceptances.delete(run);for(const row of run.entries) clearIntent(row);queueChanged();}
         })();
     }
@@ -1676,11 +1682,10 @@ function createInlineReview(vscode, context, execute = run) {
         run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;run.releaseWaiting?.();waitingAcceptances.delete(run);
             for(const row of entries) clearIntent(row);queueChanged();vscode.window.showWarningMessage(`${entries.map(row=>row.item.id).join('、')} 未接收：${reason}。`);run.progressDone?.();};
         if (busy || acceptanceJobs) void vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:`${entries.length} 项批量等待接收`,cancellable:true},async(_,token)=>{
-            if(run.started || run.cancelled || run.finished)return;
             await new Promise(resolve=>{let subscription;run.progressDone=()=>{subscription?.dispose();resolve();};
                 subscription=token.onCancellationRequested(()=>run.cancel('已撤销待接收'));if(run.cancelled || token.isCancellationRequested){if(!run.cancelled)run.cancel('已撤销待接收');else run.progressDone();}});
         });
-        return submitAcceptance(run).finally(()=>{run.finished=true;waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
+        return submitAcceptance(run).finally(()=>{waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
     }
     async function batchExclusive(action) {
         if (pendingBatch) throw new Error('已有批量接收正在等待正文同步；本次操作未执行。');
