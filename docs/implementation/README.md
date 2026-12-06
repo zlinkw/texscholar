@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+CB 批量接收等待修复及返修通过集中复审，[0.9.121](https://github.com/zlinkw/texscholar/releases/tag/v0.9.121) 已正式发行并安装同一 VSIX。用户现场等待原因及旧任务结果未知；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
+
 CA 最终审核简化与本地边界补充通过集中复审，[0.9.120](https://github.com/zlinkw/texscholar/releases/tag/v0.9.120) 已正式发行并安装同一 VSIX。真实 Agent 未测，活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
 
 BY 终稿审核与 BZ 批量 PDF 优化通过集中复审，[0.9.119](https://github.com/zlinkw/texscholar/releases/tag/v0.9.119) 已正式发行并安装同一 VSIX。真实 Agent 和用户 Stable 完整流程未测；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
