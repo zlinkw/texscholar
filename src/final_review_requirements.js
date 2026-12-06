@@ -5,12 +5,16 @@ const personalPrefix = '【最终审核】';
 const defaults = [
     {id:'consistency', text:'核对每条审稿问题对应的现稿正文与回复是否一致；不能把待审候选当成已完成修改。', enabled:true},
     {id:'duplicates', text:'检查正文内部及回复内部的意外重复句段；引用、模板和合理复用不作为确定错误。', enabled:true},
-    {id:'format', text:'检查实际可判断的格式问题；未核对与现稿对应的 PDF 时明确说明版面未检查。', enabled:true}
+    {id:'format', text:'检查实际可判断的格式问题；未核对与现稿对应的 PDF 时明确说明版面未检查。', enabled:true},
+    {id:'integrity', text:'检查现稿和已纳入章节的占位、缺漏、未定义引用、缺失材料及不应保留的修订痕迹；区分确定问题、疑似和证据不足。', enabled:true}
 ];
 function rules(data) {
     const saved = data.entries.filter(e=>e.kind==='constraints' && e.source.startsWith(prefix));
     const mapped = saved.map(e=>({id:e.source.slice(prefix.length), text:e.text, enabled:e.scope!=='最终审核（停用）'}));
-    const project = defaults.map(base=>mapped.find(e=>e.id===base.id) || {...base});
+    const project = defaults.map(base=>{
+        const saved = mapped.find(e=>e.id===base.id);
+        return {...(saved || base), builtin:base.text, overridden:!!saved && (saved.text!==base.text || saved.enabled!==base.enabled)};
+    });
     project.push(...mapped.filter(e=>!defaults.some(d=>d.id===e.id)));
     const personal = data.personal_prompts.entries.filter(e=>e.category==='review' && e.text.startsWith(personalPrefix))
         .map(e=>({text:e.text.slice(personalPrefix.length),enabled:e.enabled}));
@@ -31,7 +35,7 @@ function html(data) {
 <h1>编辑最终审核要求</h1><p>项目要求只用于本论文；个人要求用于当前配置档案的各篇论文。停用的要求不会加入下一次最终审核。适用的 SKILL 和插件规则仍分别读取。</p><div id="areas"></div><p id="status" role="status"></p>
 <script nonce="${nonce}">const vscode=acquireVsCodeApi(), model=${model},root=document.getElementById('areas');
 const renderers={};for(const [scope,title] of [['project','本项目要求'],['personal','个人通用要求']]) {const section=document.createElement('section'),heading=document.createElement('h2'),list=document.createElement('div'),add=document.createElement('button'),save=document.createElement('button'),reload=document.createElement('button');heading.textContent=title;add.textContent='新增要求';save.textContent='保存'+title;reload.textContent='重新读取本栏（替换本栏草稿）';
-function render(){list.replaceChildren();model[scope].forEach(row=>{const box=document.createElement('label'),enabled=document.createElement('input'),text=document.createElement('textarea'),caption=document.createElement('span');enabled.type='checkbox';enabled.checked=row.enabled;caption.textContent='启用';text.value=row.text;enabled.onchange=()=>row.enabled=enabled.checked;text.oninput=()=>row.text=text.value;box.append(enabled,caption,text);list.append(box);});}
+function render(){list.replaceChildren();model[scope].forEach(row=>{const box=document.createElement('label'),enabled=document.createElement('input'),text=document.createElement('textarea'),caption=document.createElement('span');enabled.type='checkbox';enabled.checked=row.enabled;caption.textContent='启用';text.value=row.text;enabled.onchange=()=>row.enabled=enabled.checked;text.oninput=()=>row.text=text.value;box.append(enabled,caption,text);if(row.builtin){const origin=document.createElement('p');origin.textContent='插件内置规则（src/final_review_requirements.js；适用于最终审核）'+(row.overridden?'；项目已覆盖，原条目：'+row.builtin:'');box.append(origin);}list.append(box);});}
 add.onclick=()=>{model[scope].push(scope==='project'?{id:'custom-'+Date.now()+'-'+Math.random().toString(36).slice(2),text:'',enabled:true}:{text:'',enabled:true});render();};save.onclick=()=>vscode.postMessage({type:'save',scope,rows:model[scope]});reload.onclick=()=>vscode.postMessage({type:'reload',scope});renderers[scope]=render;section.append(heading,list,add,save,reload);root.append(section);render();}
 window.addEventListener('message',event=>{if(event.data.type==='saved')document.getElementById('status').textContent=event.data.message;if(event.data.type==='reloaded'){model[event.data.scope]=event.data.rows;renderers[event.data.scope]();document.getElementById('status').textContent=event.data.message;}});</script></body></html>`;
 }

@@ -10,6 +10,9 @@ test('final review rules preserve unrelated project and personal preferences',()
     const value=requirements.rules(data);
     assert.equal(value.project.find(r=>r.id==='duplicates').enabled,false);
     assert.equal(value.project.find(r=>r.id==='duplicates').text,'Custom duplicate check');
+    assert.equal(value.project.find(r=>r.id==='duplicates').overridden,true);
+    assert.equal(value.project.find(r=>r.id==='duplicates').builtin,requirements.defaults.find(r=>r.id==='duplicates').text);
+    assert.equal(value.project.find(r=>r.id==='integrity').enabled,true);
     assert.deepEqual(value.personal,[{text:'Check units',enabled:true}]);
     const project=requirements.projectEntries(data,value.project);
     assert.deepEqual(project[0],data.entries[0]);

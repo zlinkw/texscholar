@@ -1,5 +1,7 @@
 # 问题审核与段落审核能力对照及优化
 
+终稿审核批：本地初查与人工 Agent 交接分别呈现；完整性默认启用，规则来源及覆盖可追溯。完整逐条语义审核和按证据版本选择性重查由用户手动交接后的 Agent 执行，不能把初查或交接当作已完成审核。实际验证与限制见执行记录；待集中复审。
+
 BX 与 BX-R1 通过集中复审，[0.9.118](https://github.com/zlinkw/texscholar/releases/tag/v0.9.118) 已正式发行并安装同一 VSIX。唯一构建源码 `8d6330f98993092831683ca6b1eea2de4bdb8a7e`，附注标签指向该源码；安装登记 source=vsix、pinned。用户现场 ru 未读取，原因未知；活动宿主及 MCP 未重载。
 
 BW 首次打开 PDF 标签组竞争修复通过集中复审，[0.9.117](https://github.com/zlinkw/texscholar/releases/tag/v0.9.117) 已正式发行并安装同一 VSIX。唯一构建源码 `b43410e196cadafe5c795a9305a1dc253756033d`，附注标签指向该源码；安装登记 source=vsix、pinned。受控入口和延迟组事件已验证，用户现场小空白窗、Workshop 首次渲染和实窗尺寸未实测；活动宿主及 MCP 未重载，加载状态未知。

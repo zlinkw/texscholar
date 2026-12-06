@@ -92,7 +92,7 @@ TOOLS = [
     ('read_feedback', 'Read feedback generations grouped by ID/version. Optional ids scope or exact notes identities retain their original option and selection.', schema({**BASE, 'ids': STRINGS, 'notes': FEEDBACK_SELECTION}, ['project', 'state']), True),
     ('list_review_questions', 'List registered reviewer questions and their actual review stages, including questions linked only to fixed blocks.', schema(BASE, ['project','state']), True),
     ('read_review_question', 'For every reply draft or revision, read the exact question and associations, then use read_context on the actual manuscript source and range to reread current text. Distinguish saved text from pending proposals; do not guess missing links.', schema({**BASE,'question':QUESTION}, ['project','state','question']), True),
-    ('inspect_final_review', 'Run the local final-review source check on confirmed manuscript and response files and actual input children. Results are possible duplicates, not a semantic or PDF review.', schema({**BASE,'check_duplicates':{'type':'boolean'}}, ['project']), True),
+    ('inspect_final_review', 'Run limited local source checks on confirmed manuscript, response and actual input children. Duplicate and integrity clues require review; this is not a semantic, skill or PDF review.', schema({**BASE,'check_duplicates':{'type':'boolean'},'check_integrity':{'type':'boolean'}}, ['project']), True),
     ('read_candidate_version', 'Read a retained candidate version and manual edits without accepting or overwriting it; compacted items expose only their checkpoint.', schema({**BASE,'id':STRING,'version':STRING}, ['project','state','id','version']), True),
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
@@ -637,7 +637,7 @@ class Server:
         root, git = self.project(args['project'])
         if name == 'inspect_final_review':
             from final_review import inspect
-            return {**inspect(root, self.registrations.parent, args.get('check_duplicates', True)), 'plugin_version': VERSION}
+            return {**inspect(root, self.registrations.parent, args.get('check_duplicates', True), args.get('check_integrity', True)), 'plugin_version': VERSION}
         if name == 'find_reference_usages':
             from reference_context import read_usages
             return {**read_usages(root, args.get('kind'), args.get('key'), args.get('files')), 'plugin_version':VERSION}

@@ -63,7 +63,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [], acceptedStatus = {show() {}, hide() {}, dispose() {}}, queueStatus = {show() {}, hide() {}, dispose() {}};
     let statusItems=0;
-    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, statusSession = 'batch';
+    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, finalHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -72,7 +72,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         {label: 'C', after: 'Short sentence.', reason: 'Short', changes: []}],
         source_match: true, source: {text: original, start, end: start + 15, side: 'original'}, changes: [], sha256: 'fresh'};
     class Range {constructor(start, end) {Object.assign(this, {start, end});}}
-    const uri = p => ({scheme: 'file', fsPath: p});
+    const uri = p => ({scheme: 'file', fsPath: p, with:({fragment})=>({toString:()=>`file://${p}#${fragment}`})});
     const document = {uri: uri(file), languageId: tex ? 'latex' : 'javascript', isDirty: false,
         getText: r => r ? value.slice(r.start, r.end) : value, positionAt: x => x, offsetAt: x => x};
     const editor = {document, viewColumn:2, selection: {start: 0, end: 0, isEmpty: true, isEqual(other) {return this.start === other.start && this.end === other.end;}}, setDecorations() {}, revealRange() {}};
@@ -108,6 +108,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     const allCards = {'1': data};
     const backend = async (_, args, cwd, input) => {
         backendCalls.push({args, input, cwd});
+        if (finalHook && args.some(x=>String(x).endsWith('paper_background.py') || String(x).endsWith('final_review.py'))) return JSON.stringify(await finalHook(args));
         if (args.includes('migrate-state') || args.includes('recover-migration')) return JSON.stringify(await migrationHook(args,input));
         if (args.includes('manual-rebase')) return JSON.stringify(await manualHook(args,input));
         if (args.includes('save-block-source')) return JSON.stringify(await saveSourceHook(args,input));
@@ -163,7 +164,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         throw new Error('Unexpected backend operation: ' + args.join(' '));
     };
     const storage = () => {const values = new Map(); return {get:(key,fallback)=>values.has(key) ? values.get(key) : fallback, update:async(key,value)=>{values.set(key,value);}};};
-    const context = {subscriptions: [], ...(questionStore ? {workspaceState:storage(), globalState:storage()} : {})};
+    const context = {subscriptions: [], globalStorageUri:{fsPath:path.join(process.env.LOCAL_LATEX_TEST_ROOT,'final-review-global')}, ...(questionStore ? {workspaceState:storage(), globalState:storage()} : {})};
     if (initialMode) context.globalState.update('reviewMode',initialMode);
     if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
@@ -171,7 +172,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     const reveal=ui.reviewList.reveal;
     ui.reviewList.reveal=async(item,options)=>{if(revealHook)await revealHook(item,provider);assert(provider.getParent(item));reveals.push({item,options});return reveal(item,options);};
     return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, listPackets, reveals, acceptedStatus, ui,
-        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set statusSession(value) {statusSession = value;},
+        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set finalHook(fn) {finalHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
@@ -181,6 +182,26 @@ test('review opens its empty page before any review state exists', async () => {
     const f=hostFixture({state:false,questionStore:true});await f.ui.ready;
     await f.ui.open();assert.equal(f.panels,1);
     assert.equal(fs.existsSync(path.join(f.root,'.codex-review','state.json')),false);
+});
+
+test('final review entry presents bounded findings and prepares a read-only report contract outside the project', async () => {
+    const f=hostFixture({state:false,questionStore:true});await f.ui.ready;
+    let report;
+    f.vscode.workspace.openTextDocument=async input=>{if(input.content)report=input.content;return input;};
+    f.finalHook=async args=>args.some(x=>String(x).endsWith('paper_background.py'))
+        ? {entries:[],personal_prompts:{entries:[]}}
+        : {files:[{file:'paper.tex',roles:['manuscript']}],duplicate_candidates:[],duplicates_checked:true,
+            integrity_checked:true,integrity_candidates:[{file:'paper.tex',line:2,status:'证据不足',reason:'待核'}],unresolved_inputs:[],limits:'仅初查'};
+    await f.ui.open();await f.receive({type:'emptyReady',instance:'page'});
+    await f.receive({type:'finalReview',instance:'page',repo:f.root,owner:'.codex-review/state.json'});
+    assert.match(report,/证据不足.*paper\.tex:2/);
+    assert.match(report,/未检查/);
+    const attachment=f.calls.find(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
+    assert(!attachment.startsWith(f.root));
+    const request=fs.readFileSync(attachment,'utf8');
+    for(const status of ['符合','需修改','证据不足','未检查','不适用']) assert(request.includes(status));
+    assert.match(request,/规则 ID/);assert.match(request,/全部已用证据/);
+    assert.equal(fs.existsSync(path.join(f.root,'.codex-review')),false);
 });
 
 test('review list batch commands use only exact selected review rows', async () => {
