@@ -34,7 +34,7 @@ test('uncertain batch reconciliation requires exact session, version and chosen 
 test('one PDF queue coalesces pending document updates and preserves running work and errors', async () => {
     const text = fs.readFileSync(require.resolve('./inline_review'), 'utf8');
     const scheduler = text.slice(text.indexOf('    function schedulePDF('), text.indexOf('    async function queueAcceptedPDF('));
-    const schedule = new Function('const pdfRequests = new Map(), pdfGenerations = new Map(); let pdfRun; ' + scheduler + '; return schedulePDF;')();
+    const schedule = new Function('const pdfRequests = new Map(), pdfGenerations = new Map(), pdfRuns = new Map(); ' + scheduler + '; return schedulePDF;')();
     const events = []; let release, runningCurrent;
     const running = schedule('paper', async isCurrent => {runningCurrent = isCurrent; events.push('running'); await new Promise(r => {release = r;});});
     await Promise.resolve();
@@ -47,6 +47,11 @@ test('one PDF queue coalesces pending document updates and preserves running wor
     await assert.rejects(schedule('paper', async () => {throw Error('compile failed');}), /compile failed/);
     await schedule('paper', async () => events.push('recovered'));
     assert.equal(events.at(-1), 'recovered');
+    let releaseOther;
+    const held=schedule('paper',()=>new Promise(resolve=>{releaseOther=resolve;}),'project-a');
+    await Promise.resolve();
+    await schedule('other',async()=>events.push('other project'),'project-b');
+    assert.equal(events.at(-1),'other project');releaseOther();await held;
 });
 
 function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode} = {}) {
@@ -149,7 +154,9 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
             if (args.includes('--batch') && batchPDFHook) return JSON.stringify(await batchPDFHook(args,input));
             const fixtureResult = pdfHook && await pdfHook(args);
-            const navigation = path.join(root, 'review.json'), pdf = path.join(root, 'review.pdf');
+            const directory = path.join(path.dirname(file), '.latex-build', 'review-diff');
+            fs.mkdirSync(directory, {recursive:true});
+            const navigation = path.join(directory, 'review.json'), pdf = path.join(directory, 'review.pdf');
             fs.writeFileSync(navigation, JSON.stringify({document: file}), 'utf8'); fs.writeFileSync(pdf, 'viewer fixture', 'utf8');
             return JSON.stringify({pdf, navigation, shown_ids: ['1'], ...fixtureResult});
         }
@@ -231,10 +238,11 @@ test('single acceptance reports a saved decision when the subsequent refresh fai
 test('PDF update and recovery remain available after a committed single decision cannot refresh', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    fs.mkdirSync(path.join(f.root,'.latex-build','review-diff'),{recursive:true});
     f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const c=f.rows()[0].children.find(row=>row.reviewTarget?.id==='1').command.arguments[0];
-    const navigation=path.join(f.root,'affected.json');fs.writeFileSync(navigation,JSON.stringify({document:'one.tex'}));
+    const navigation=path.join(f.root,'affected.json');fs.writeFileSync(navigation,JSON.stringify({document:path.join(f.root,'one.tex')}));
     await f.context.workspaceState.update('reviewPDFMeta',{[JSON.stringify([f.root,c.owner,'batch','1'])]:navigation});
     await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     f.cardsHook=async()=>{if(f.edit.status==='accepted')throw Error('fixture refresh failed');};
@@ -246,6 +254,27 @@ test('PDF update and recovery remain available after a committed single decision
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     f.cardsHook=undefined;await f.receive({type:'recoverReview',id:'1',version:'v1',instance:'page'});
     assert.equal(f.ui.records.get('2').c.version,'v2');
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('closing a project invalidates the running accepted PDF publication intent', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    fs.mkdirSync(path.join(f.root,'.latex-build','review-diff'),{recursive:true});
+    await f.ui.open();await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children[0].reviewTarget;
+    const navigation=path.join(f.root,'fixture-nav.json');fs.writeFileSync(navigation,JSON.stringify({document:f.file}));
+    await f.context.workspaceState.update('reviewPDFMeta',{[JSON.stringify([f.root,c.owner,'batch','1'])]:navigation});
+    let release,entered;const waiting=new Promise(resolve=>{entered=resolve;});
+    f.pdfHook=async args=>{const file=args[args.indexOf('--request-file')+1],token=args[args.indexOf('--request-token')+1];entered({file,token});await new Promise(resolve=>{release=resolve;});};
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});t.mock.timers.tick(60000);
+    const intent=await waiting;assert.equal(JSON.parse(fs.readFileSync(intent.file,'utf8')).token,intent.token);
+    f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
+    try {await waitUntil(()=>fs.readFileSync(intent.file,'utf8').endsWith('!'));}
+    catch (error) {throw new Error('publication intent was not invalidated: '+JSON.stringify(f.notices),{cause:error});}
+    release();await f.ui.whenPDFIdle();
     assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
     for(const item of f.context.subscriptions)item.dispose();
 });
@@ -321,11 +350,12 @@ test('open all PDF entry reuses live tabs and opens only missing verified target
 for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated with ${onlySecond?'only the second item':'both documents'}`,async t=>{
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    fs.mkdirSync(path.join(f.root,'.latex-build','review-diff'),{recursive:true});
     f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const rows=f.rows()[0].children.filter(row=>row.reviewTarget),items=rows.map(row=>row.reviewTarget);
     const nav1=path.join(f.root,'nav-one.json'),nav2=path.join(f.root,'nav-two.json');
-    fs.writeFileSync(nav1,JSON.stringify({document:'one.tex'}));fs.writeFileSync(nav2,JSON.stringify({document:'two.tex'}));
+    fs.writeFileSync(nav1,JSON.stringify({document:path.join(f.root,'one.tex')}));fs.writeFileSync(nav2,JSON.stringify({document:path.join(f.root,'two.tex')}));
     const meta={[JSON.stringify([f.root,'.codex-review/state.json','batch','2'])]:nav2};
     if(!onlySecond)meta[JSON.stringify([f.root,'.codex-review/state.json','batch','1'])]=nav1;
     await f.context.workspaceState.update('reviewPDFMeta',meta);
@@ -334,18 +364,19 @@ for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated
     await waitUntil(()=>f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).length===(onlySecond?1:2));
     await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();
     const calls=f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py')));
-    assert.deepEqual(calls.map(call=>[call.args[call.args.indexOf('--document')+1],call.args[call.args.indexOf('--id')+1],call.args[call.args.indexOf('--version')+1]]).sort(),onlySecond?[['two.tex','2','v2']]:[['one.tex','1','v1'],['two.tex','2','v2']]);
+    assert.deepEqual(calls.map(call=>[path.basename(call.args[call.args.indexOf('--document')+1]),call.args[call.args.indexOf('--id')+1],call.args[call.args.indexOf('--version')+1]]).sort(),onlySecond?[['two.tex','2','v2']]:[['one.tex','1','v1'],['two.tex','2','v2']]);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
 test('batch schedules both associated PDFs even when returned cards fail', async t=>{
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    fs.mkdirSync(path.join(f.root,'.latex-build','review-diff'),{recursive:true});
     f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const rows=f.rows()[0].children.filter(row=>row.reviewTarget),meta={};
     for(const [id,document] of [['1','one.tex'],['2','two.tex']]) {
-        const navigation=path.join(f.root,id+'.json');fs.writeFileSync(navigation,JSON.stringify({document}));
+        const navigation=path.join(f.root,id+'.json');fs.writeFileSync(navigation,JSON.stringify({document:path.join(f.root,document)}));
         meta[JSON.stringify([f.root,'.codex-review/state.json','batch',id])]=navigation;
     }
     await f.context.workspaceState.update('reviewPDFMeta',meta);

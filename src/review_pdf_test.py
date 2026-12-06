@@ -649,6 +649,46 @@ class ReviewPDF(unittest.TestCase):
     apply = NativeReview.apply
     proposal = NativeReview.proposal
 
+    def test_automatic_publication_retries_only_writer_contention_and_rechecks_intent(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import review_pdf
+        from source_review import Review, WriterBusy
+        id_=self.proposal();version=self.review().inspect(id_)['version']
+        args=(self.root,'reply.tex',self.root/'main.tex',id_,version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        real_lock=Review.writer_lock;real_command=review_pdf.command;attempts=[];compiles=[]
+        @contextmanager
+        def busy_once(review):
+            attempts.append(1)
+            if len(attempts)==1: raise WriterBusy('fixture contention')
+            with real_lock(review): yield
+        def command(argv,cwd,log):
+            if argv[0]==args[-1]: compiles.append(argv)
+            return real_command(argv,cwd,log)
+        with patch.object(Review,'writer_lock',busy_once),patch.object(review_pdf,'command',command),patch.object(review_pdf,'prune_build_cache',return_value=[]):
+            result=preview(*args,wait_publication=True)
+        self.assertEqual(len(attempts),2);self.assertEqual(len(compiles),1)
+        paths=[Path(result['pdf']),Path(result['navigation']),Path(result['pdf']).with_suffix('.synctex.gz')]
+        before=[p.read_bytes() for p in paths]; request=paths[0].parent.parent/'intent.json'
+        request.write_text(json.dumps({'token':'old','choices':{}}),encoding='utf8')
+        @contextmanager
+        def stale_while_busy(review):
+            request.write_text(json.dumps({'token':'new','choices':{}}),encoding='utf8')
+            raise WriterBusy('fixture contention')
+            yield
+        with patch.object(Review,'writer_lock',stale_while_busy),patch.object(review_pdf,'prune_build_cache',return_value=[]):
+            with self.assertRaisesRegex(ValueError,'已有更新的 PDF 请求'):
+                preview(*args,style={'addedColor':'#008844'},request_file=str(request),request_token='old',wait_publication=True)
+        self.assertEqual([p.read_bytes() for p in paths],before)
+        replace=review_pdf.os.replace
+        def failed_pdf(src,dst):
+            if Path(dst)==paths[0]: raise PermissionError('fixture locked PDF')
+            return replace(src,dst)
+        with patch.object(review_pdf.os,'replace',failed_pdf),patch.object(review_pdf,'prune_build_cache',return_value=[]):
+            with self.assertRaisesRegex(OSError,'发布失败'):
+                preview(*args,style={'addedColor':'#008844'},wait_publication=True)
+        self.assertEqual([p.read_bytes() for p in paths],before)
+
     def test_includeonly_reports_only_compiled_candidates_and_rejects_excluded_target(self):
         from unittest.mock import patch
         main = self.root / 'main.tex'

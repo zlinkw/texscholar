@@ -14,10 +14,10 @@ import shutil
 import stat
 from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 from threading import Lock
 
-from source_review import Review, PENDING, Conflict, body, locate, digest, writer_lock_at
+from source_review import Review, PENDING, Conflict, WriterBusy, body, locate, digest, writer_lock_at
 from review_excerpts import resolve as resolve_excerpts
 
 ASSETS = {'.tex', '.bib', '.cls', '.sty', '.bst', '.bbx', '.cbx', '.cfg', '.def', '.fd',
@@ -918,7 +918,7 @@ def formal_source(raw):
                    for line in text.splitlines(keepends=True)).encode('utf-8')
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=False, request_token=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
@@ -934,13 +934,13 @@ def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=
     if not parent.resolve(strict=True).is_relative_to(review.repo):
         raise ValueError('审核 PDF 输出越出论文目录。')
     with (writer_lock_at(parent) if publish_lock is None else nullcontext()), ThreadPoolExecutor(max_workers=2) as differences:
-        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock)
+        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token)
 
 
-def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None):
+def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None):
     context = {'stage': '状态协调', 'file': document.relative_to(review.repo).as_posix(), 'id': '不涉及' if source_only else id_}
     try:
-        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock)
+        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token)
     except (ValueError, OSError) as error:
         count = re.search(r'\((\d+) matches\)', str(error))
         reason = ('未找到位置；' if count[1] == '0' else '存在多个匹配；') if count else ''
@@ -954,7 +954,7 @@ def _project_options(review, edit, item, label):
             [review.option_view(edit, item, edit['versions'][-1], option) for option in options])
 
 
-def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock):
+def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token):
     relative = document.relative_to(review.repo)
     data = {'edit': {'file': relative.as_posix()}} if source_only or not id_ else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
@@ -981,6 +981,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             raise ValueError('PDF 预览选择请求不属于当前文档输出目录。')
         request_raw = request_path.read_bytes()
         request = json.loads(request_raw)
+        if request_token is not None and request.get('token') != request_token:
+            raise ValueError('已有更新的 PDF 请求；此旧任务未替换 PDF。')
         choices, compare_id = request['choices'], request.get('compare_id')
     choices = choices or {}
     if not isinstance(choices, dict):
@@ -1432,8 +1434,28 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     prior_metadata = {target: target.read_bytes() if target.exists() else None for target in (navigation, sync)}
     published = []
     context.update(stage='替换')
+    @contextmanager
+    def publication_writer():
+        # Windows' blocking file lock uses a ten-second bound; only automatic
+        # publication contention waits, with the existing 250 ms retry cadence.
+        deadline = time.monotonic() + 10
+        while True:
+            assert_current()
+            lock = review.writer_lock()
+            try:
+                lock.__enter__()
+            except WriterBusy:
+                if not wait_publication or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+            else:
+                break
+        try:
+            yield
+        finally:
+            lock.__exit__(*sys.exc_info())
     try:
-        with (publish_lock if publish_lock is not None else nullcontext()), review.writer_lock():
+        with (publish_lock if publish_lock is not None else nullcontext()), publication_writer():
             assert_current()
             os.replace(temporary, navigation); published.append(navigation)
             os.replace(temporary_sync, sync); published.append(sync)
@@ -1528,6 +1550,8 @@ if __name__ == '__main__':
     parser.add_argument('--choices', type=json.loads)
     parser.add_argument('--compare-id')
     parser.add_argument('--request-file')
+    parser.add_argument('--request-token')
+    parser.add_argument('--wait-publication', action='store_true')
     parser.add_argument('--source-only', action='store_true', help='Compile formal source without applying or locating review candidates')
     parser.add_argument('--batch', action='store_true', help='Read isolated document/purpose jobs and choices from standard input')
     args = vars(parser.parse_args())
