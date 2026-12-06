@@ -1,5 +1,6 @@
 """Read saved, author-confirmed TeX sources for an optional final review."""
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -29,13 +30,14 @@ def inspect(project, storage, check_duplicates=True, check_integrity=True):
             visit(name)
     if not selected:
         raise ValueError('已确认的文件角色中没有正文或回复信。')
-    files, lines, integrity = [], {}, []
+    files, lines, integrity, labels, references, resources = [], {}, [], set(), [], []
     for name, kinds in sorted(selected.items()):
-        text = relative_file(root, name).read_text(encoding='utf-8-sig')
+        raw = relative_file(root, name).read_bytes()
+        text = raw.decode('utf-8-sig')
         if BEGIN in text or END in text:
             before, state, after = split_state(text)
             text = before + re.sub(r'[^\r\n]', ' ', state) + after
-        files.append({'file': name, 'roles': sorted(kinds)})
+        files.append({'file': name, 'roles': sorted(kinds), 'sha256': hashlib.sha256(raw).hexdigest(), 'lines': len(text.splitlines())})
         if check_integrity:
             for number, line in enumerate(text.splitlines(), 1):
                 # These are clues, not findings that the author must change.
@@ -45,6 +47,18 @@ def inspect(project, storage, check_duplicates=True, check_integrity=True):
                 if re.search(r'\\(?:includegraphics|bibliography|addbibresource)\s*(?:\[[^]]*\]\s*)?\{\s*\}', line):
                     integrity.append({'file': name, 'line': number, 'status': '证据不足',
                                       'reason': '资源参数为空；须核对是否为有效模板或实际缺漏。'})
+                # Literal references only. TeX expansion, external labels and
+                # graphic search paths require a separate semantic check.
+                plain = re.split(r'(?<!\\)%', line, maxsplit=1)[0]
+                for hit in re.finditer(r'\\(label|ref|eqref|autoref|cref|Cref)\s*\{([^{}\\%]+)\}', plain):
+                    keys = [v.strip() for v in hit[2].split(',') if v.strip()]
+                    if hit[1] == 'label': labels.update(keys)
+                    else: references.extend((name, number, key) for key in keys)
+                for hit in re.finditer(r'\\(?:cite|citep|citet)\s*(?:\[[^]]*\]\s*)?\{([^{}\\%]+)\}', plain):
+                    integrity.append({'file':name,'line':number,'status':'未检查',
+                                      'reason':'文献引用键需与实际文献源和现稿编译日志核对。'})
+                for hit in re.finditer(r'\\(includegraphics|bibliography|addbibresource)\s*(?:\[[^]]*\]\s*)?\{([^{}\\%]+)\}', plain):
+                    resources.extend((name, number, hit[1], value.strip()) for value in hit[2].split(',') if value.strip())
         for number, line in enumerate(text.splitlines(), 1) if check_duplicates else ():
             value = line.strip()
             # Only whole plain-text source lines are compared. Commands, comments,
@@ -53,6 +67,19 @@ def inspect(project, storage, check_duplicates=True, check_integrity=True):
                 continue
             for kind in kinds:
                 lines.setdefault((kind, value), []).append({'file': name, 'line': number})
+    for name, number, key in references:
+        if key not in labels:
+            integrity.append({'file':name,'line':number,'status':'证据不足',
+                              'reason':'未在已确认源文件找到标签 '+key+'；外部文档或动态定义需另行核对。'})
+    for name, number, kind, target in resources:
+        rel = Path(target)
+        if rel.is_absolute() or '..' in rel.parts or ':' in target:
+            continue
+        extensions = (['.bib'] if kind != 'includegraphics' else ['.pdf','.png','.jpg','.jpeg','.eps']) if not rel.suffix else ['']
+        candidates = [(parent / (target+ext)) for parent in ((root/name).parent,root) for ext in extensions]
+        if not any(p.resolve().is_relative_to(root) and p.is_file() for p in candidates):
+            integrity.append({'file':name,'line':number,'status':'证据不足',
+                              'reason':'未在文档目录或项目根找到资源 '+target+'；自定义搜索路径或生成资源需另行核对。'})
     duplicates = [{'role': kind, 'text': text, 'locations': places}
                   for (kind, text), places in lines.items() if len(places) > 1]
     return {'files': files, 'duplicate_candidates': duplicates, 'duplicates_checked': check_duplicates,

@@ -204,6 +204,32 @@ test('final review entry presents bounded findings and prepares a read-only repo
     assert.equal(fs.existsSync(path.join(f.root,'.codex-review')),false);
 });
 
+for(const state of [false,true]) test(`final review import displays validated results and omissions with ${state?'existing':'no'} review state`,async()=>{
+    const f=hostFixture({state,sidecar:state,questionStore:true});await f.ui.ready;
+    const tools=require('./final_review_report'), prefs={entries:[],personal_prompts:{entries:[]}};
+    const rules=tools.localRules(require('./final_review_requirements').rules(prefs),prefs);
+    const skill=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'report-skill-'));
+    fs.writeFileSync(path.join(skill,'SKILL.md'),'# Fictional\n- Confirm evidence.\n','utf8');
+    const skillRule={id:'skill:proof',kind:'skill',text:'Confirm evidence.',source:'SKILL.md',line:2,scope:'正文',version:tools.hash(Buffer.from('# Fictional\n- Confirm evidence.\n'))};
+    const currentFile={file:'paper.tex',roles:['manuscript'],sha256:tools.hash(fs.readFileSync(f.file)),lines:2};
+    const evidence=[{file:'paper.tex',line:2,sha256:currentFile.sha256}];
+    const statuses=['符合','需修改','证据不足','不适用'];
+    const resultRows=rules.map((r,i)=>({id:r.id,status:statuses[i],reason:'依据 '+i,evidence:i<2?evidence:[]}));
+    const report={schema:1,rules:[...rules.map(r=>({...r,kind:'local',scope:'现稿'})),skillRule],results:resultRows};
+    const reportFile=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'final-report-'+path.basename(f.root)+'.json');fs.writeFileSync(reportFile,JSON.stringify(report),'utf8');
+    const choices=[[{fsPath:reportFile}],[{fsPath:skill}]];f.vscode.window.showOpenDialog=async()=>choices.shift();
+    let shown;
+    f.finalHook=async args=>args.some(x=>String(x).endsWith('paper_background.py'))?prefs:{files:[currentFile]};
+    const before=fs.readFileSync(f.file),statePath=path.join(f.root,'.codex-review','state.json'),stateBefore=state?fs.readFileSync(statePath):null;
+    if(state){await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const c=f.rows()[0].children[0].reviewTarget;await f.ui.open(c);await f.receive({type:'ready',instance:'page'});f.vscode.workspace.openTextDocument=async input=>{shown=input.content;return input;};await f.receive({type:'importFinalReview',instance:'page',repo:f.root,owner:c.owner});}
+    else {await f.ui.open();await f.receive({type:'emptyReady',instance:'page'});f.vscode.workspace.openTextDocument=async input=>{shown=input.content;return input;};await f.receive({type:'importFinalReview',instance:'page',repo:f.root,owner:'.codex-review/state.json'});}
+    for(const status of [...statuses,'未检查'])assert(shown.includes('· '+status));
+    assert.match(shown,/paper\.tex:2/);assert.match(shown,/#L2/);assert.match(shown,/skill:proof · 未检查/);
+    assert.deepEqual(fs.readFileSync(f.file),before);
+    if(state)assert.deepEqual(fs.readFileSync(statePath),stateBefore);else assert(!fs.existsSync(path.dirname(statePath)));
+    f.context.subscriptions.forEach(x=>x.dispose());
+});
+
 test('review list batch commands use only exact selected review rows', async () => {
     const f=hostFixture({autoPDF:false}); await f.ui.ready;
     const tree=f.ui.reviewList, row=f.rows()[0].children[0], group=f.rows()[0];
