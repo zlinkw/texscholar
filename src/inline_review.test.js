@@ -1556,6 +1556,20 @@ test('unrelated state changes do not invalidate a precise queued intent', async 
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+for (const initial of [true,false]) test(`accepted dependency uses its authoritative source when pending projection ${initial?'disappears':'appears'}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.file='dependency.tex';f.allCards['2'].edit.status='accepted';f.edit.deps=['2'];
+    fs.writeFileSync(path.join(f.root,'dependency.tex'),'Fictional dependency.','utf8');let pendingProjection=initial;
+    f.cardsTransform=packet=>{packet.acceptance_sources={...packet.sources,'dependency.tex':'Fictional dependency.'};packet.acceptance_dependencies={'2':true};
+        if(pendingProjection)packet.sources['dependency.tex']='Fictional dependency.';return packet;};
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children.find(r=>r.reviewTarget.id==='1').reviewTarget;
+    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});pendingProjection=!initial;
+    t.mock.timers.tick(60000);await waitUntil(()=>calls || f.notices.length);
+    assert.equal(calls,1,JSON.stringify(f.notices));f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('queued acceptance compares authoritative reused cards rather than derived display fields',async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     f.data.options.forEach(option=>Object.assign(option,{scope:{sentences:1},fact_changes:[]}));
@@ -1592,6 +1606,8 @@ for(const change of ['dependency','candidate','excerpt','evidence']) test(`queue
         if(change==='candidate')packet.cards['1'].options[0].after='changed';if(change==='excerpt')packet.excerpt_sources={'excerpt.tex':'new'};
         if(change==='evidence')packet.cards['1'].fact_evidence=[{status:'changed'}];return packet;};
     t.mock.timers.tick(60000);await waitUntil(()=>f.notices.some(n=>n.includes('未接收')));
+    const reasons={dependency:'关联依赖',candidate:'候选原文或方案',excerpt:'摘录或依据',evidence:'摘录或依据'};
+    assert(f.notices.some(n=>n.includes(reasons[change])),JSON.stringify(f.notices));
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));f.context.subscriptions.forEach(item=>item.dispose());
 });
 
@@ -1702,6 +1718,21 @@ test('explicit batch is immediate and rejects any item already waiting', async t
     f.check([[one,false],[two,true]]);let calls=0;f.batchHook=async(_,input)=>{calls++;f.allCards[input.items[0].id].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
     await f.handlers.get('localLatex.reviewCheckedAccept')();await waitUntil(()=>calls===1);assert.equal(f.allCards['2'].edit.status,'accepted');
     f.context.subscriptions.forEach(item=>item.dispose());await pending;assert.equal(f.allCards['1'].edit.status,'pending');
+});
+
+test('explicit batch remains atomic when one queued item changes', async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;for(const id of ['2','3'])f.allCards[id]=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    let release,started,calls=0;const entered=new Promise(resolve=>started=resolve);
+    f.batchHook=async(_,input)=>{calls++;await new Promise(resolve=>{release=resolve;started();});f.allCards['3'].edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...rows.find(r=>r.reviewTarget.id==='3').reviewTarget,option:'A'});
+    t.mock.timers.tick(60000);await entered;
+    f.select(rows.filter(r=>['1','2'].includes(r.reviewTarget.id)));await f.handlers.get('localLatex.reviewCheckedAccept')();
+    f.cardsTransform=packet=>{packet.edits['2'].versions.push('v2');packet.cards['2'].version='v2';return packet;};
+    release();await waitUntil(()=>f.notices.some(n=>n.includes('本批未接收任何项')));
+    assert.equal(calls,1);assert.equal(f.allCards['1'].edit.status,'pending');assert.equal(f.allCards['2'].edit.status,'pending');
+    assert(f.notices.some(n=>n.includes('2 未接收：候选版本已变化')));f.context.subscriptions.forEach(item=>item.dispose());
 });
 
 test('visible workbench and explicit batch register during a held write in transaction order', async t => {

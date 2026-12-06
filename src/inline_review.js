@@ -1497,7 +1497,8 @@ function createInlineReview(vscode, context, execute = run) {
             if (seen.has(key)) return; seen.add(key);
             const edit=state.edits[key]; if (!edit) {related[key]=null;return;}
             const {source_match,response_readiness,...stored}=edit;
-            related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : state.sources?.[edit.file],
+            const source=key===id ? state.sources?.[edit.file] : state.acceptance_sources ? state.acceptance_sources[edit.file] : state.sources?.[edit.file];
+            related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : source,
                 valid:state.acceptance_dependencies?.[key]};
             for (const dep of edit.deps || []) visit(typeof dep==='string' ? dep : dep.id);
         }
@@ -1528,6 +1529,23 @@ function createInlineReview(vscode, context, execute = run) {
             if(state.acceptance_dependencies?.[key]===false)return true;
             return (state.edits[key]?.deps || []).some(dep=>visit(typeof dep==='string' ? dep : dep.id));}
         return visit(id);
+    }
+    function acceptanceMismatch(row,state) {
+        const id=row.item.id, current=state.edits?.[id], card=state.cards?.[id], file=row.file;
+        if (!current || !card || !OPEN.has(current.status)) return '审核项已不存在或不再待审';
+        if (current.file!==file) return '审核项所属文件已变化';
+        if (current.versions.at(-1)!==row.item.version) return '候选版本已变化';
+        if (!card.source_match) return `文件 ${file} 的正文定位已失效`;
+        if (invalidAcceptanceDependency(state,id)) return '关联依赖的正文或锚点已失效';
+        if (!card.block && state.sources?.[file]!==row.source) return `文件 ${file} 的正文已变化`;
+        if (!row.snapshot) return '缺少登记时的审核快照';
+        const before=JSON.parse(row.snapshot), now=JSON.parse(acceptanceSnapshot(state,id,card));
+        const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        const deps=value=>Object.fromEntries(Object.entries(value.related).filter(([key])=>key!==id));
+        if (!same(deps(before),deps(now))) return '关联依赖的版本、内容或登记信息已变化';
+        if (!same(before.related[id],now.related[id])) return '审核项的状态或登记信息已变化';
+        if (!same(before.options,now.options) || !same(before.original,now.original) || !same(before.explicit_options,now.explicit_options)) return '候选原文或方案已变化';
+        return '审核项的位置、摘录或依据已变化';
     }
     const captureAcceptance=(item,session,record)=>({key:intentKey(item,session),item,session,sha256:record.data.sha256,
         file:record.data.edit.file,source:record.data.source.text,snapshot:acceptanceSnapshot({...latestReviewState,
@@ -1569,12 +1587,12 @@ function createInlineReview(vscode, context, execute = run) {
                     if (!current || current.file!==file || !OPEN.has(current.status) || current.versions.at(-1)!==row.item.version || !unchanged || invalidAcceptanceDependency(fresh,row.item.id)) invalid.push(row);
                 }
                 if(invalid.length) {
-                    const ids=invalid.map(row=>row.item.id).join('、');
-                    if(run.atomic) throw new Error(`待接收的 ${ids} 或正文已变化；本批未接收任何项。`);
+                    const details=invalid.map(row=>`${row.item.id} 未接收：${acceptanceMismatch(row,fresh)}`).join('；');
+                    if(run.atomic) throw new Error(`${details}；本批未接收任何项。`);
                     await refresh(items[0],false,false,fresh);checkCancelled();verify();
                     for(const row of invalid) clearIntent(row);
                     run.entries=run.entries.filter(row=>!invalid.includes(row));items=items.filter(item=>!invalid.some(row=>row.item.id===item.id));
-                    vscode.window.showWarningMessage(`${ids} 未接收：审核项、相关内容或依赖已变化，请重新核对。`);queueChanged();
+                    vscode.window.showWarningMessage(`${details}；请重新核对。`);queueChanged();
                     if(!items.length) {finishWrite();return {accepted:[]};}
                 }
                 const guardSources={};
