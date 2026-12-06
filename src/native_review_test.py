@@ -30,6 +30,105 @@ class WriterLockErrors(unittest.TestCase):
 
 
 class NativeReview(unittest.TestCase):
+    def test_response_eol_for_new_and_stored_candidates_and_projections(self):
+        from unittest.mock import patch
+        from review_host_test_support import FakeHostSession
+        from review_host_client import HostError
+        self.install_sidecar(dict(self.review().state, schema=3))
+        owner = self.root / 'reply.tex'; owner.write_bytes(owner.read_bytes().replace(b'\r\n', b'\n'))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        def apply(method, *args):
+            r = review(); changed, result = getattr(r, method)(*args); r.persist(changed, digest(r.raw)); return result
+        r = review(); text = r.read('reply.tex'); start = text.index('Thank you.'); end = text.index('\n', start) + 1
+        block = apply('prepare_block', {'file':'reply.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                        'source_revision':r.source_digest(text)})['block_id']
+        apply('begin', 'eol-fixture', ['main.tex', 'reply.tex'])
+        item = apply('propose', {'file':'reply.tex', 'kind':'response', 'block_id':block, 'before':'Thank you.',
+                                 'after':'First line.\r\nSecond line.'})['id']
+        r = review(); edit = r.state['edits'][item]
+        # Model an immutable candidate saved by the previous version, without replacing its identity at acceptance.
+        span = r.payload(edit); span['after'] = 'First line.\r\nSecond line.'
+        old = r.snapshot({'span.json':json.dumps(span, ensure_ascii=False).encode('utf8'),
+                          'original.tex':b'Thank you.', 'candidate.tex':span['after'].encode('utf8')}, 'fictional old candidate')
+        edit['versions'][-1] = old; edit['anchor']['version'] = old; r.persist({}, digest(r.raw))
+        js = r'''const fs=require('fs'); const {applyTransaction}=require(process.argv[1]);
+const [root,sha,commit]=process.argv.slice(2); const uri=p=>({scheme:'file',fsPath:p});
+const vscode={Uri:{file:uri},EndOfLine:{CRLF:2},workspace:{isTrusted:true,textDocuments:[],
+getWorkspaceFolder:()=>({uri:uri(root)}),openTextDocument:async u=>({uri:u,isDirty:false,version:1,
+eol:fs.readFileSync(u.fsPath,'utf8').includes('\r\n')?2:1,getText:()=>fs.readFileSync(u.fsPath,'utf8')})}};
+const registry={check:async()=>{throw Error('PRECHECK_OK')},state:()=>({eligible:true,generation:1})};
+applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>{if(e.message==='PRECHECK_OK')process.exit(0);console.error(e.message);process.exit(1)});'''
+        real_apply = FakeHostSession.apply
+        def checked(host, state_sha, commit, final_raw, recover=False):
+            run = subprocess.run(['node', '-e', js, str(Path(__file__).with_name('review_host_transaction.js')),
+                                  str(host.root), state_sha, commit], capture_output=True, text=True, encoding='utf8')
+            if run.returncode: raise HostError(run.stderr.strip())
+            return real_apply(host, state_sha, commit, final_raw, recover)
+        import contextlib, io, source_review
+        args = ['source_review.py', '--project', str(self.root), '--state', '.codex-review/state.json',
+                '--git', 'missing-git', '--apply', '--expect', digest(review().raw), 'decide', '--accept', item, '--version', old]
+        with patch.object(FakeHostSession, 'apply', checked), patch.object(sys, 'argv', args), contextlib.redirect_stdout(io.StringIO()):
+            source_review.main()
+        r = review(); edit = r.state['edits'][item]; actual = r.read('reply.tex')
+        self.assertEqual(edit['versions'][-1], old)
+        self.assertEqual(r.payload(edit)['after'], 'First line.\nSecond line.')
+        a, b = r.locate_edit(actual, edit); self.assertEqual(actual[a:b], r.payload(edit)['after'])
+        self.assertEqual(r.contents(r.state['accepted'], 'reply.tex'), actual)
+        self.assertIn('First line.\nSecond line.', r.contents(r.state['auto_backup_projection'], 'reply.tex'))
+        self.assertNotIn('\r', actual)
+
+    def test_new_response_candidate_uses_lf_source(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        owner = self.root / 'reply.tex'; owner.write_bytes(owner.read_bytes().replace(b'\r\n', b'\n'))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('reply.tex'); start = text.index('Thank you.'); end = text.index('\n', start) + 1
+        changed, block = r.prepare_block({'file':'reply.tex', 'kind':'paragraph', 'start':start, 'end':end, 'source_revision':r.source_digest(text)}); r.persist(changed, digest(r.raw))
+        r = review(); changed, item = r.propose({'file':'reply.tex', 'kind':'response', 'block_id':block['block_id'], 'before':'Thank you.', 'after':'First line.\r\nSecond line.'}); r.persist(changed, digest(r.raw))
+        r = review(); self.assertEqual(r.payload(r.state['edits'][item['id']])['after'], 'First line.\nSecond line.')
+
+    def test_batch_normalizes_old_selected_options_for_each_target(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        reply = self.root / 'reply.tex'; reply.write_bytes(reply.read_bytes().replace(b'\r\n', b'\n'))
+        main = self.root / 'main.tex'; main.write_bytes(main.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        def apply(method, *args):
+            r=review(); changed,result=getattr(r,method)(*args); r.persist(changed,digest(r.raw)); return result
+        blocks=[]
+        for file, kind, before in [('reply.tex','response','Thank you.'),('main.tex','manuscript','The model is strong and fast.')]:
+            r=review(); text=r.read(file); start=text.index(before); end=text.index('\n',start)+1
+            blocks.append(apply('prepare_block', {'file':file,'kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id'])
+        apply('begin','eol-batch',['main.tex','reply.tex'])
+        ids=[]; versions={}
+        for (file,kind,before),block in zip([('reply.tex','response','Thank you.'),('main.tex','manuscript','The model is strong and fast.')],blocks):
+            options=[{'label':label,'after':f'{label} first.\n{label} second.','reason':label} for label in 'ABC']
+            id_=apply('propose',{'file':file,'kind':kind,'block_id':block,'before':before,'options':options})['id']
+            r=review(); edit=r.state['edits'][id_]; span=r.payload(edit)
+            # Old candidates may have the opposite convention to the target file.
+            ending='\r\n' if file=='reply.tex' else '\n'
+            for opt in span['options']: opt['after']=opt['after'].replace('\r\n','\n').replace('\n',ending)
+            span['after']=span['options'][0]['after']
+            version=r.snapshot({'span.json':json.dumps(span,ensure_ascii=False).encode('utf8'), 'original.tex':before.encode('utf8'), 'candidate.tex':span['after'].encode('utf8')},'fictional old options')
+            edit['versions'][-1]=version; edit['anchor']['version']=version; r.persist({},digest(r.raw)); ids.append(id_); versions[id_]=version
+        apply('decide',ids,[],versions,{id_:'B' for id_ in ids})
+        r=review()
+        for id_,file,ending in zip(ids,['reply.tex','main.tex'],['\n','\r\n']):
+            edit=r.state['edits'][id_]; text=r.read(file); expected='B first.'+ending+'B second.'
+            self.assertEqual(r.payload(edit)['after'],expected); a,b=r.locate_edit(text,edit); self.assertEqual(text[a:b],expected)
+            self.assertEqual(r.contents(r.state['accepted'],file),text)
+            self.assertIn(expected,r.contents(r.state['auto_backup_projection'],file))
+            self.assertEqual(edit['accepted_option'],'B'); self.assertEqual(edit['versions'][-1],versions[id_])
+            self.assertEqual(r.inspect(id_)['candidate'],expected)
+
+    def test_mixed_eol_result_fails_before_journal(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        owner = self.root / 'reply.tex'; owner.write_bytes(owner.read_bytes().replace(b'\r\n', b'\n'))
+        r = Review(self.root, '.codex-review/state.json', 'missing-git')
+        before_state = r.state_path.read_bytes(); before_source = (self.root / 'reply.tex').read_bytes()
+        with self.assertRaisesRegex(Conflict, '未开始事务'):
+            r.persist({'reply.tex':r.read('reply.tex') + 'fictional\r\n'}, digest(r.raw))
+        self.assertEqual(r.state_path.read_bytes(), before_state)
+        self.assertEqual((self.root / 'reply.tex').read_bytes(), before_source)
+
     def test_response_group_preserves_registered_scope_for_feedback_and_rework(self):
         self.install_sidecar(dict(self.review().state,schema=3))
         def review(): return Review(self.root,'.codex-review/state.json','missing-git')
@@ -55,7 +154,7 @@ class NativeReview(unittest.TestCase):
         def review(): return Review(self.root,'.codex-review/state.json','missing-git')
         def apply(method,*args):
             r=review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
-        main=self.root/'main.tex';main.write_bytes(b'\xef\xbb\xbf'+main.read_bytes().replace(b'\n',b'\r\n'))
+        main=self.root/'main.tex';main.write_bytes(b'\xef\xbb\xbf'+main.read_bytes().replace(b'\r\n',b'\n').replace(b'\n',b'\r\n'))
         r=review();source=r.read('main.tex');start=source.index('The model is strong and fast.');end=source.index('\n',start)+1
         depblock=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source)})
         dep=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':depblock['block_id'],'before':'The model is strong and fast.','after':'The model is reliable.'})['id']
@@ -1366,7 +1465,7 @@ class NativeReview(unittest.TestCase):
 
     def test_manual_rebase_maps_unicode_and_crlf_selection(self):
         self.install_sidecar(dict(self.review().state, schema=3))
-        file = self.root/'main.tex'; file.write_bytes(file.read_bytes().replace(b'\n',b'\r\n'))
+        file = self.root/'main.tex'; file.write_bytes(file.read_bytes().replace(b'\r\n',b'\n').replace(b'\n',b'\r\n'))
         def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
         r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
         changed, block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})

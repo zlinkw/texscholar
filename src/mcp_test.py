@@ -1485,6 +1485,26 @@ class MCP(unittest.TestCase):
             server.call('rework_options', {**args, 'version': saved['version'], 'expected_sha256': digest(self.review().raw)})
         self.assertEqual((self.root / 'main.tex').read_bytes(), accepted)
 
+    def test_lf_rework_rejects_range_splitting_crlf(self):
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        path=self.root/'main.tex'; path.write_bytes(path.read_bytes().replace(b'\r\n',b'\n'))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        def apply(method,*args):
+            r=review(); changed,result=getattr(r,method)(*args); r.persist(changed,digest(r.raw)); return result
+        r=review(); text=r.read('main.tex'); start=text.index('The model is strong and fast.'); end=text.index('\n',start)+1
+        block=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})['block_id']
+        options=[{'label':k,'after':k+' first.\nsecond.','reason':k} for k in 'ABC']
+        id_=apply('propose_options',{'file':'main.tex','kind':'manuscript','block_id':block,'before':'The model is strong and fast.','options':options})['id']
+        version=review().state['edits'][id_]['versions'][-1]
+        note=apply('feedback',{'id':id_,'version':version,'side':'original','start':0,'end':0,'quote':'','text':'Fictional request'})['request']
+        revised=[{**o,'after':o['after'].replace('\n','\r\n')+' Revised.'} for o in options]
+        candidate=revised[0]['after']; split=candidate.index('\r')+1
+        mapping={'request':note['id'],'request_version':version,'request_text':note['text'],'option':'A','start':split,'end':split+1,'quote':'\n','explanation':'Fictional explanation','status':'attempted'}
+        r=review(); before=r.raw
+        with self.assertRaisesRegex(ValueError,'splits a line ending'):
+            self.server().call('rework_options',{'project':str(self.root),'state':'.codex-review/state.json','id':id_,'version':version,'expected_sha256':digest(before),'spec':{'options':revised,'fulfillment':[mapping]}})
+        self.assertEqual(review().raw,before)
+
     def test_crlf_rework_maps_multiline_fulfillment_through_mcp(self):
         fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
         path = self.root / 'main.tex'

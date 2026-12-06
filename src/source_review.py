@@ -70,6 +70,17 @@ def discard_completed_feedback(edit):
 class Conflict(ValueError):
     pass
 
+
+def source_line_ending(text):
+    endings = set(re.findall(r'\r\n|\r|\n', text))
+    if '\r' in endings or len(endings) > 1:
+        return None
+    return next(iter(endings), '\n')
+
+
+def with_line_ending(value, ending):
+    return re.sub(r'\r\n|\r|\n', lambda _: ending, value)
+
 class BatchConflict(Conflict):
     def __init__(self, conflicts):
         self.conflicts = conflicts
@@ -1201,6 +1212,9 @@ class Review:
         item = json.loads(self.contents(edit["versions"][-1], "span.json"))
         if edit.get('accepted_option'):
             item['after'] = self.option_effect(edit, item, edit['versions'][-1], edit['accepted_option'])
+        fact = edit.get('accepted_fact')
+        if edit['status'] == 'accepted' and fact and fact['version'] == edit['versions'][-1] and fact['option'] == edit.get('accepted_option'):
+            item['after'] = fact['after']
         return item
 
     def option_effect(self, edit, item, version, label):
@@ -1735,9 +1749,10 @@ class Review:
                      ([spec.get('after', '')] if options is None else [option['after'] for option in options])):
                 raise Conflict('新返修方案含旧版机器注释；请先明确方案内容，未替换候选。')
         after = options[0]['after'] if options else spec["after"]
-        if self.sidecar and '\r\n' in text:
+        ending = source_line_ending(text) if self.sidecar else None
+        if ending:
             def source_eol(value):
-                return value.replace('\r\n', '\n').replace('\n', '\r\n')
+                return with_line_ending(value, ending)
             after = source_eol(after)
             if options:
                 for option in options:
@@ -1945,7 +1960,9 @@ class Review:
                 saved = copy.deepcopy(mapping)
                 stored = choices[mapping['option']]
                 if stored != candidate:
-                    if self.sidecar and '\r\n' in text and source_eol(candidate) == stored:
+                    if ending and source_eol(candidate) == stored:
+                        if any(source_eol(candidate[:point]) + source_eol(candidate[point:]) != stored for point in (a_, b_)):
+                            raise FieldConflict('spec.fulfillment', 'Range splits a line ending in the saved option')
                         saved['start'] = len(source_eol(candidate[:a_]))
                         saved['end'] = len(source_eol(candidate[:b_]))
                         saved['quote'] = stored[saved['start']:saved['end']]
@@ -2193,6 +2210,12 @@ class Review:
                                     'id':id_, 'version':edit['versions'][-1], 'origin_version':origin_version, 'option':label,
                                     'entry_digest':candidate_entry_digest(entries[0])}
                     replacement = item['after'] if id_ in accept else item['before']
+                    if id_ in accept and self.sidecar and edit.get('deferred', False):
+                        ending = source_line_ending(text)
+                        if ending:
+                            replacement = with_line_ending(replacement, ending)
+                            if replacement != item['after']:
+                                edit['accepted_fact'] = {'version': edit['versions'][-1], 'option': label, 'after': replacement}
                     if id_ in accept and ('% TS-BLOCK-' in replacement or '% TS-BLOCK-' in text[a:b]):
                         raise Conflict('候选包含固定审核块标记；未接收。')
                     protect_excerpt_slots(text, a, b, replacement)
@@ -2388,6 +2411,8 @@ class Review:
         elif result['options']:
             result['candidate'] = result['options'][0]['after']
         obj = self.payload(edit)
+        if edit['status'] == 'accepted' and edit['versions'] and version == edit['versions'][-1]:
+            result['candidate'] = obj['after']
         if self.sidecar:
             text = self.read(edit['file'])
             try:
@@ -2706,6 +2731,8 @@ class Review:
     def persist_sidecar(self, updated):
         targets = {}
         for rel, text in updated.items():
+            if source_line_ending(text) is None:
+                raise Conflict('事务结果含混合或不受编辑器支持的换行；未开始事务，请先核对文件换行：' + rel)
             raw = self.original[rel]
             targets[rel] = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
         if (self.state_path.exists() if self.new_sidecar else self.state_path.read_bytes() != self.raw) or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
