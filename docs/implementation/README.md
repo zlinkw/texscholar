@@ -1,5 +1,7 @@
 # TeXScholar 实施索引
 
+BY 终稿审核与 BZ 批量 PDF 优化通过集中复审，[0.9.119](https://github.com/zlinkw/texscholar/releases/tag/v0.9.119) 已正式发行并安装同一 VSIX。真实 Agent 和用户 Stable 完整流程未测；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
+
 BX 与 BX-R1 接收依赖误报修复通过集中复审，[0.9.118](https://github.com/zlinkw/texscholar/releases/tag/v0.9.118) 已正式发行并安装同一 VSIX。用户现场 ru 未读取，原因未知；活动宿主及 MCP 未重载。[执行记录](question-mode-parity/execution.md)
 
 BW 首次打开 PDF 标签组竞争修复通过集中复审，[0.9.117](https://github.com/zlinkw/texscholar/releases/tag/v0.9.117) 已正式发行并安装同一 VSIX。现场小空白窗、Workshop 首次渲染和实际浮窗尺寸未实测；活动宿主与 MCP 未重载。[执行记录](question-mode-parity/execution.md)
