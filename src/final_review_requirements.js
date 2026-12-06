@@ -6,7 +6,8 @@ const defaults = [
     {id:'consistency', text:'核对每条审稿问题对应的现稿正文与回复是否一致；不能把待审候选当成已完成修改。', enabled:true},
     {id:'duplicates', text:'检查正文内部及回复内部的意外重复句段；引用、模板和合理复用不作为确定错误。', enabled:true},
     {id:'format', text:'检查实际可判断的格式问题；未核对与现稿对应的 PDF 时明确说明版面未检查。', enabled:true},
-    {id:'integrity', text:'检查现稿和已纳入章节的占位、缺漏、未定义引用、缺失材料及不应保留的修订痕迹；区分确定问题、疑似和证据不足。', enabled:true}
+    {id:'integrity', text:'检查现稿和已纳入章节的占位、缺漏、未定义引用、缺失材料及不应保留的修订痕迹；区分确定问题、疑似和证据不足。', enabled:true},
+    {id:'skill-review', text:'由 AI 读取当前会话已经生效的写作和审核 SKILL 及适用章节，逐条对照最新已保存正文及回复；发现不符合就提供新一轮批注，写明文件、行或实际原句、对应要求与修改方向。无法读取时说明具体缺项，不声称符合；合法引用和适用性由 AI 判断。', enabled:true}
 ];
 function rules(data) {
     const saved = data.entries.filter(e=>e.kind==='constraints' && e.source.startsWith(prefix));
@@ -32,7 +33,7 @@ function html(data) {
     const nonce=crypto.randomBytes(16).toString('base64');
     const model=JSON.stringify(rules(data)).replace(/</g,'\\u003c');
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'nonce-${nonce}'"><style>body{font:var(--vscode-font-size) var(--vscode-font-family);padding:1em;max-width:950px}textarea{box-sizing:border-box;width:100%;min-height:5em;font:inherit;color:var(--vscode-input-foreground);background:var(--vscode-input-background)}button{font:inherit;margin:.5em .5em .5em 0}section{margin:1em 0}label{display:block;margin:.7em 0}</style></head><body>
-<h1>编辑最终审核要求</h1><p>项目要求只用于本论文；个人要求用于当前配置档案的各篇论文。停用的要求不会加入下一次最终审核。适用的 SKILL 和插件规则仍分别读取。</p><div id="areas"></div><p id="status" role="status"></p>
+<h1>编辑最终审核要求</h1><p>项目要求只用于本论文；个人要求用于当前配置档案的各篇论文。停用的要求不会加入下一次最终审核。</p><div id="areas"></div><p id="status" role="status"></p>
 <script nonce="${nonce}">const vscode=acquireVsCodeApi(), model=${model},root=document.getElementById('areas');
 const renderers={};for(const [scope,title] of [['project','本项目要求'],['personal','个人通用要求']]) {const section=document.createElement('section'),heading=document.createElement('h2'),list=document.createElement('div'),add=document.createElement('button'),save=document.createElement('button'),reload=document.createElement('button');heading.textContent=title;add.textContent='新增要求';save.textContent='保存'+title;reload.textContent='重新读取本栏（替换本栏草稿）';
 function render(){list.replaceChildren();model[scope].forEach(row=>{const box=document.createElement('label'),enabled=document.createElement('input'),text=document.createElement('textarea'),caption=document.createElement('span');enabled.type='checkbox';enabled.checked=row.enabled;caption.textContent='启用';text.value=row.text;enabled.onchange=()=>row.enabled=enabled.checked;text.oninput=()=>row.text=text.value;box.append(enabled,caption,text);if(row.builtin){const origin=document.createElement('p');origin.textContent='插件内置规则（src/final_review_requirements.js；适用于最终审核）'+(row.overridden?'；项目已覆盖，原条目：'+row.builtin:'');box.append(origin);}list.append(box);});}

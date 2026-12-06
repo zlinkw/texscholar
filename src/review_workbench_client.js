@@ -38,7 +38,7 @@ let sourceDraftStale = false, candidateDraftStale = false, oldOriginal;
 let selectedBlockRevision;
 $('currentBlock').addEventListener('pointerup', () => {selectedBlockRevision = data?.block?.source_revision;});
 $('currentBlock').addEventListener('keyup', () => {selectedBlockRevision = data?.block?.source_revision;});
-const passiveActions = new Set(['finalReview', 'editFinalRequirements', 'importFinalReview', 'reopen', 'locate', 'source', 'question', 'evidence', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start', 'checkUpdates', 'sourcePDF']);
+const passiveActions = new Set(['finalReview', 'editFinalRequirements', 'reopen', 'locate', 'source', 'question', 'evidence', 'translate', 'handoff', 'configuration', 'paperBackground', 'personalPrompts', 'start', 'checkUpdates', 'sourcePDF']);
 const sideBusy = new Set();
 const actionNames = {prepareResponse: '准备撰写回复', save: '保存候选', saveSource: '保存当前原文', syncBlock: '同步候选', repairBlock: '修复审核块', manualRebase: '人工更新候选', saveSwitch: '保存并切换', saveAccept: '保存并接收候选', retryHandoff: '重试本项交接', noteHandoff: '保存并准备 Agent 批注', note: '保存批注', editNote: '保存批注修改', accept: '接收候选', reject: '拒绝候选',
     next: '切换审核项', previous: '切换审核项', switch: '切换审核项', postpone: '暂缓本项', restorePostponed: '恢复本项', stashClose: '暂存并关闭', restoreStash: '恢复草稿', discardStash: '放弃暂存', questionEntry:'查看关联项', questionCard:'打开问题卡操作', backRelated: '返回原审核项', latest: '读取新版', handoff: '准备 Agent 批注', finish: '备份已接收成果',
