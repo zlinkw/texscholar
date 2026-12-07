@@ -1,17 +1,16 @@
 /* Compact E02. Reading sizes stay independent from all three button classes. */
 body{--space:.25em;--section-space:.4em;--settings-width:310px}
-button,.more>summary{border-radius:3px}
+button,.more>summary,.more>.menu button,#directoryResults button,#staleSelections button,.noteQuote{text-align:center}
 header{display:block;padding:6px 10px;z-index:5}
 .primaryBar,.ribbonTabs,.ribbonRow{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .primaryBar{padding-bottom:5px}
 .primaryBar .modeActions{margin-left:auto}
 #primaryNavigation{display:flex;gap:5px}
 #primaryNavigation button,#acceptRecommended{font-size:var(--primary-button-font,14px);min-height:var(--primary-button-height,34px);padding:4px var(--primary-button-padding,14px);font-weight:600}
-#primaryNavigation button{border-color:var(--vscode-focusBorder)}
 #progress{max-width:24em;font-size:var(--control-font-size,13px)}
-.ribbonTabs{gap:0;border-bottom:1px solid var(--vscode-panel-border)}
-.ribbonTabs button{background:transparent;color:var(--vscode-descriptionForeground);border-radius:0;border-bottom:2px solid transparent;padding:3px 10px}
-.ribbonTabs button[aria-pressed=true]{color:var(--vscode-foreground);border-bottom-color:var(--vscode-focusBorder)}
+.ribbonTabs{gap:4px;padding-bottom:4px;border-bottom:1px solid var(--vscode-panel-border)}
+.ribbonTabs button{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);padding:3px 10px}
+.ribbonTabs button[aria-pressed=true]{background:color-mix(in srgb,var(--vscode-button-secondaryBackground) 75%,var(--vscode-list-activeSelectionBackground) 25%)}
 .ribbonTabs .ribbonTail{margin-left:auto}
 .ribbonRow{padding-top:4px;min-height:28px}
 #toolbarCustom{gap:4px;flex-wrap:wrap}
@@ -74,4 +73,8 @@ body.translation-parallel .reference>h4,body.translation-parallel .reference>det
 @media(max-width:1050px){body.settings-open #options{grid-template-columns:1fr}}
 #requirementsSection{font-size:12px}#requirementsSection .review-text{font-size:var(--review-font-size,16px)}
 
-#projectDialog section{display:grid;gap:4px;margin-bottom:14px}#projectDialog h3{font-size:12px;margin:6px 0;color:var(--vscode-descriptionForeground)}#projectDialog button[data-command]{text-align:left}#projectDialog button.selected{outline:1px solid var(--vscode-focusBorder);background:var(--vscode-list-activeSelectionBackground);color:var(--vscode-list-activeSelectionForeground)}
+#projectTools>.menu{right:auto;left:0;width:min(20em,calc(100vw - 16px));min-width:0}
+#projectTools section{display:grid;gap:4px;margin:0}
+#projectTools h3{font-size:12px;margin:6px 0;color:var(--vscode-descriptionForeground)}
+#projectTools button.selected{outline:1px solid var(--vscode-focusBorder)}
+#projectStatus:empty{display:none}

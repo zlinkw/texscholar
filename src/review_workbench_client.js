@@ -34,7 +34,7 @@ let rendering = false, stateFrame, restoration;
 const toolbarLabels = Object.fromEntries(Object.entries(toolbarDefinition).map(([id,[label]])=>[id,label]));
 const toolbarOrder = Object.keys(toolbarLabels), toolbarDefault = {order:toolbarOrder, visible:['previous','next','source','reopen','pdf','manageNotes','toggleChinese']};
 const toolbarNodes = Object.fromEntries(toolbarOrder.map(id => [id, document.querySelector('header [data-action="' + id + '"]')]));
-for (const [id,node] of Object.entries(toolbarNodes)) {node.dataset.toolbarId=id;node.classList.add('secondary');}
+for (const [id,node] of Object.entries(toolbarNodes)) node.dataset.toolbarId=id;
 let toolbar = toolbarDefault, toolbarDraft, ribbonGroup='常用', draggingToolbar;
 let sourceDraftStale = false, candidateDraftStale = false, oldOriginal;
 let selectedBlockRevision;
@@ -48,6 +48,7 @@ const actionNames = {prepareResponse: '准备撰写回复', save: '保存候选'
 function fitToolbar() {
     const header = document.querySelector('header');
     document.documentElement.style.setProperty('--toolbar-height', header.offsetHeight + 'px');
+    positionProjectMenu();
 }
 function applyToolbar(value, draft=false) {
     if (!draft) toolbar = value;
@@ -321,7 +322,7 @@ function cardButtonDisabled(button) {
 }
 function buttons() {
     if (phaseOnly) {
-        const available=new Set(['finalReview','editFinalRequirements','reopen','pdf','appearance','toolbarSettings','toolbarCancel','toolbarSave','toolbarReset','ribbon','collapseTools','followFont','resetAppearance','emptyPrepare','projectTools','projectCommand']);
+        const available=new Set(['finalReview','editFinalRequirements','reopen','pdf','appearance','toolbarSettings','toolbarCancel','toolbarSave','toolbarReset','ribbon','collapseTools','followFont','resetAppearance','emptyPrepare','projectCommand']);
         for (const button of document.querySelectorAll('header button[data-action]')) {
             button.disabled=!available.has(button.dataset.action);
             if (button.disabled) button.title='有待审候选后可用';
@@ -1457,10 +1458,9 @@ document.addEventListener('click', event => {
     const menu = button.closest('.more'); if (menu) menu.open = false;
     if (type === 'ribbon') {ribbonGroup=button.dataset.group;applyToolbar(toolbarDraft || toolbar,!!toolbarDraft);return;}
     if (type === 'collapseTools') {$('ribbonRow').hidden=!$('ribbonRow').hidden;button.textContent=$('ribbonRow').hidden?'展开工具':'收起工具';button.setAttribute('aria-expanded',String(!$('ribbonRow').hidden));return;}
-    if (type === 'projectTools') {showProjectTools();return;}
     if (type === 'projectCommand') {
         const command=button.dataset.command;
-        if (command==='localLatex.reviewWorkbench') {$('projectDialog').close();return;}
+        if (command==='localLatex.reviewWorkbench') return;
         if (!phaseOnly && ['localLatex.openReviewList','localLatex.manageReviewNotes'].includes(command)) {focusSidebar(command);return;}
         $('projectStatus').textContent='正在打开…';send(type,{command,session:currentSession},false);return;
     }
@@ -1626,9 +1626,19 @@ function executeCardAction(action) {
     if (!target || target.disabled) {status('目标方案当前不可操作，请核对状态。',true);return;}
     target.click();
 }
+function positionProjectMenu() {
+    if (!$('projectTools').open) return;
+    const box=$('projectTools').getBoundingClientRect(),menu=$('projectMenu');
+    menu.style.left=Math.max(8-box.left,Math.min(0,innerWidth-8-box.left-menu.getBoundingClientRect().width))+'px';
+    menu.style.maxHeight=Math.max(0,innerHeight-box.bottom-8)+'px';
+}
+$('projectTools').addEventListener('toggle',positionProjectMenu);
+$('projectTools').addEventListener('keydown',event=>{
+    if(event.key==='Escape') {event.preventDefault();event.stopPropagation();$('projectTools').open=false;$('projectTrigger').focus();}
+});
 function showProjectTools(command) {
-    showSettings('projectDialog');
-    for(const button of $('projectDialog').querySelectorAll('[data-command]')) {
+    $('projectTools').open=true;positionProjectMenu();
+    for(const button of $('projectTools').querySelectorAll('[data-command]')) {
         const selected=button.dataset.command===command;button.classList.toggle('selected',selected);
         if(selected) {button.focus();button.scrollIntoView({block:'nearest'});}
     }
@@ -1636,13 +1646,13 @@ function showProjectTools(command) {
 function focusSidebar(command) {
     if (command==='localLatex.reviewWorkbench') return;
     if (!phaseOnly && ['localLatex.openReviewList','localLatex.manageReviewNotes'].includes(command)) {
-        $('projectDialog').close();document.querySelector('[data-action="'+(command==='localLatex.openReviewList'?'directory':'manageNotes')+'"]').click();return;
+        $('projectTools').open=false;document.querySelector('[data-action="'+(command==='localLatex.openReviewList'?'directory':'manageNotes')+'"]').click();return;
     }
     showProjectTools(command);
 }
 window.addEventListener('message', ({data: message}) => {
     if (message.type==='sidebarFocus') {focusSidebar(message.command);return;}
-    if (message.type==='projectResult') {$('projectStatus').textContent=message.message;return;}
+    if (message.type==='projectResult') {$('projectStatus').textContent=message.message;if(message.error)showProjectTools();return;}
     if (message.type === 'emptyContent') {
         phaseOnly=true;current=message.scope;currentSession=message.session;
         $('layout').hidden=true;$('phaseView').hidden=false;$('progress').textContent='暂无待审候选';

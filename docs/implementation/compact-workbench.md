@@ -10,4 +10,6 @@
 
 状态：实现、规定检查和打包完成。editor 首轮环境及旧断言失败已定向补验；真实 HTML 和 Windows 隔离界面通过，B 接收/写入/下一项已验证，最终侧栏跳转不展开旧底部列表。失败过程与补验定位见 DEVELOPMENT.md 的 0.9.123 节。无性能测试或独立包后验收；Mac 未实机验证。
 
-交付版本 0.9.123，`python -X utf8 scripts/build.py --output dist/v0.9.123` 退出 0。VSIX SHA256 为 `0fb3c23225b3789c16fd9af07028f47dbb9ccf588d6c0a6042c1e59623fc9c59`，源码包 SHA256 为 `44e9dda6afa10001db112850317db9d2e834e4660509ca0a947e210a212b74c0`。本轮源码与文档纳入同一功能提交，提交身份以 Git 记录为准；产物留在忽略的 dist 中。未安装到用户 VS Code，也未创建公开发行。
+交付版本 0.9.123，`python -X utf8 scripts/build.py --output dist/v0.9.123` 退出 0。VSIX SHA256 为 `0fb3c23225b3789c16fd9af07028f47dbb9ccf588d6c0a6042c1e59623fc9c59`，源码包 SHA256 为 `44e9dda6afa10001db112850317db9d2e834e4660509ca0a947e210a212b74c0`。本轮源码与文档纳入同一功能提交，提交身份以 Git 记录为准；产物留在忽略的 dist 中。随后按用户安装要求安装 0.9.123，CLI 确认版本，未创建公开发行。
+
+0.9.124 根据安装后的反馈恢复原按钮配色、圆角和居中文字，将项目工具改成下拉菜单；保留原有 12 项操作、侧栏定位和命令分发。工作台及侧栏 87 项检查、浏览器实际交互和私有桌面 VS Code 验证通过，范围与一次脚本点击失败见 DEVELOPMENT.md。按既有安装授权交付同一已测源码，日志位于 `D:/latex-writing-checks/ui-style-20261207`。
