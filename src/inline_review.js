@@ -2526,7 +2526,13 @@ function createInlineReview(vscode, context, execute = run) {
             } catch (error) {await vscode.window.showErrorMessage('批注未更改：' + error.message);}
         }
     });
-    command('localLatex.reviewWorkbench', openWorkbench, true);
+    command('localLatex.reviewWorkbench', async arg => {
+        await openWorkbench(arg);
+        if (arg?.sidebarCommand && workbench.active) {
+            await vscode.commands.executeCommand('workbench.action.closePanel');
+            workbench.focusSidebar(arg.sidebarCommand);
+        }
+    }, true);
     command('localLatex.reviewListOpenItem', async target => {
         if (target.session !== batch) throw new Error('审核批次已变化，请重新选择。');
         const task = listOpen = {...target};

@@ -1776,6 +1776,18 @@ test('a conflict-shaped unknown error never causes an automatic second write',as
     assert.equal(f.rows().length,0);f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('sidebar command opens the full workbench without changing manuscript or review data',async()=>{
+    const f=hostFixture({autoPDF:false});await f.ui.ready;
+    const before=fs.readFileSync(f.file),data=JSON.stringify(f.allCards);
+    await f.handlers.get('localLatex.reviewWorkbench')({sidebarCommand:'localLatex.paperBackground'});
+    assert(f.calls.some(([command])=>command==='workbench.action.closePanel'));
+    await f.receive({type:'ready',instance:'sidebar'});
+    assert.equal(f.packets.findLast(m=>m.type==='sidebarFocus').command,'localLatex.paperBackground');
+    assert(f.packets.some(m=>m.type==='content'));
+    assert.deepEqual(fs.readFileSync(f.file),before);assert.equal(JSON.stringify(f.allCards),data);
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('an unknown result in one project does not block a different project',async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({autoPDF:false});await f.ui.ready;const first=f.rows()[0].children[0].reviewTarget;

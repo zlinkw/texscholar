@@ -101,5 +101,7 @@ test('association warning copies plugin-owned task rules without modifying skill
     assert(copied.includes('link_questions'));
     assert(copied.includes('apply 默认 true'));
     assert(copied.includes('不能按候选编号'));
-    assert(copied.includes('最多一个自然段'));
+    assert(copied.includes('正文默认按自然段细审'));
+    assert(copied.includes('作者明确选择的连续多段'));
+    assert(copied.includes('不吞入相邻回复，不自动拆分或迁移旧项'));
 });

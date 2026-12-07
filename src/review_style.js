@@ -2,8 +2,12 @@
 // Display preferences only, never author-source color macros or writing rules.
 const defaults = Object.freeze({removedColor: '#d32f2f', addedColor: '#1565c0', unchangedColor: '',
     strikeDeleted: true, cardLayout: 'compact', showLegend: true, candidateFontSize: 16, candidateLineHeight: 1.5,
-    fontFamily: '', controlFontSize: 13, translationFontSize: 15});
-const screenKeys = Object.freeze(['fontFamily', 'candidateFontSize', 'candidateLineHeight', 'controlFontSize', 'translationFontSize', 'cardLayout']);
+    fontFamily: '', controlFontSize: 13, translationFontSize: 15,
+    primaryButtonFontSize:14, primaryButtonHeight:34, primaryButtonPadding:14,
+    toolButtonFontSize:12, toolButtonHeight:26, toolButtonPadding:8,
+    cardButtonFontSize:11, cardButtonHeight:24, cardButtonPadding:6});
+const screenKeys = Object.freeze(['fontFamily', 'candidateFontSize', 'candidateLineHeight', 'controlFontSize', 'translationFontSize', 'cardLayout',
+    ...['primary','tool','card'].flatMap(kind => ['FontSize','Height','Padding'].map(part => kind + 'Button' + part))]);
 const pdfKeys = Object.freeze(['removedColor', 'addedColor', 'unchangedColor', 'strikeDeleted', 'showLegend']);
 function read(config) {
     const style = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, config.get('reviewStyle.' + key, value)]));
@@ -16,6 +20,10 @@ function read(config) {
         || !Number.isFinite(style.controlFontSize) || style.controlFontSize < 10 || style.controlFontSize > 24
         || !Number.isFinite(style.translationFontSize) || style.translationFontSize < 10 || style.translationFontSize > 32)
         throw new Error('审核样式配置无效，请检查插件设置。');
+    for (const kind of ['primary','tool','card']) for (const [part,min,max] of [['FontSize',10,24],['Height',22,52],['Padding',2,24]]) {
+        const value=style[kind+'Button'+part];
+        if (!Number.isFinite(value) || value<min || value>max) throw new Error('按钮大小超出允许范围，请检查界面设置。');
+    }
     return style;
 }
 module.exports = {defaults, read, screenKeys, pdfKeys};

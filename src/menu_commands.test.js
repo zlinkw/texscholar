@@ -43,10 +43,12 @@ test('Chinese menu aliases retain original targets, URI arguments, results and f
     assert(!definitions.get('localLatex.startPaperTask').title.includes('配置与任务合一'));
     assert(pkg.contributes.menus['localLatex.reviewActions'].some(item => item.submenu === 'localLatex.reviewAdvanced'));
     const hidden = new Set(pkg.contributes.menus.commandPalette.filter(item => item.when === 'false').map(item => item.command));
-    for (const id of ['localLatex.prepareReviewBlock','localLatex.resolveReviewHost','localLatex.migrateReviewState','localLatex.recoverReviewMigration']) {
+    for (const id of ['localLatex.prepareReviewBlock','localLatex.migrateReviewState','localLatex.recoverReviewMigration']) {
         assert(hidden.has(id) && definitions.has(id));
         assert(pkg.contributes.menus['localLatex.reviewAdvanced'].some(item => item.command === id));
     }
+    assert(definitions.has('localLatex.resolveReviewHost') && !hidden.has('localLatex.resolveReviewHost'));
+    assert(pkg.contributes.menus['localLatex.reviewAdvanced'].some(item=>item.command==='localLatex.resolveReviewHost'));
     for (const id of ['localLatex.inlineEditCandidate','localLatex.inlineTranslate','localLatex.inlineQuestions']) assert(hidden.has(id) && definitions.has(id));
     assert(definitions.has('localLatex.reviewWorkbench'));
 });

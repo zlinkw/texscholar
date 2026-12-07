@@ -2,6 +2,22 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {createWorkbench, html, filterItems, batchEligible, staleBatchSelections} = require('./review_workbench');
 
+test('sidebar destinations reach the workbench and retain original project commands',async()=>{
+    let receive;const calls=[],messages=[],scope={repo:'/fixture',owner:'state'};
+    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>panel},commands:{executeCommand:async(...args)=>{calls.push(args);if(args[0]==='localLatex.checkEnvironment')throw Error('原命令失败');}}};
+    const services={style:()=>require('./review_style').defaults,session:()=> 's',questions:()=>[],directory:()=>[]};
+    const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,d)=>d}},services);
+    await view.showEmpty(scope);view.focusSidebar('localLatex.exportCleanSource');
+    assert(!messages.some(m=>m.type==='sidebarFocus'));await receive({type:'ready',instance:'page'});
+    assert.equal(messages.findLast(m=>m.type==='sidebarFocus').command,'localLatex.exportCleanSource');
+    const message={type:'projectCommand',instance:'page',...scope,session:'s',command:'localLatex.exportCleanSource'};
+    await receive({...message,repo:'/other'});await receive({...message,session:'old'});await receive({...message,command:'workbench.action.closeWindow'});assert.equal(calls.length,0);
+    for(const [,command] of require('./quick_actions').GROUPS.flatMap(g=>g.actions))await receive({...message,command});
+    assert.deepEqual(calls,require('./quick_actions').GROUPS.flatMap(g=>g.actions.map(([,command])=>[command])));
+    assert(messages.some(m=>m.type==='projectResult' && m.error && m.message==='原命令失败'));
+});
+
 test('final review is available with and without a candidate',async()=>{
     let receive;const calls=[],messages=[];
     const c={repo:'/fixture',owner:'state',id:'1',version:'v1'};
@@ -24,9 +40,9 @@ test('final review is available with and without a candidate',async()=>{
 
 test('empty review without a session still initializes final review controls',async()=>{
     let receive, called=false;const messages=[];
-    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
+    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:"vscode:",asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
     const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>panel}};
-    const services={session:()=>undefined,questions:()=>[],directory:()=>[],finalReview:async()=>{called=true;}};
+    const services={style:()=>require('./review_style').defaults,session:()=>undefined,questions:()=>[],directory:()=>[],finalReview:async()=>{called=true;}};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,fallback)=>fallback}},services);
     await view.showEmpty({repo:'/fixture',owner:'state'});
     await receive({type:'emptyReady',instance:'page'});
@@ -37,9 +53,9 @@ test('empty review without a session still initializes final review controls',as
 
 test('empty review opens and updates PDFs for its exact project',async()=>{
     let receive;const calls=[],messages=[];
-    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
+    const panel={visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:"vscode:",asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}};
     const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>panel}};
-    const services={session:()=> 's',questions:()=>[],directory:()=>[],reopen:async c=>{calls.push(['open',c.repo]);return '已打开';},updateAll:async c=>{calls.push(['update',c.repo]);return '已更新';}};
+    const services={style:()=>require('./review_style').defaults,session:()=> 's',questions:()=>[],directory:()=>[],reopen:async c=>{calls.push(['open',c.repo]);return '已打开';},updateAll:async c=>{calls.push(['update',c.repo]);return '已更新';}};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,fallback)=>fallback}},services);
     await view.showEmpty({repo:'/fixture',owner:'state'});await receive({type:'emptyReady',instance:'page'});
     assert.match(panel.webview.html,/打开所有 PDF/);assert.match(panel.webview.html,/更新所有 PDF/);
@@ -188,7 +204,7 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const accept={dataset:{action:'accept'},hasAttribute:()=>true,disabled:false}, reject={dataset:{action:'reject'},hasAttribute:()=>true,disabled:false};
     const elements={note:{value:''},blockSource:{},acceptRecommended:accept,operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
     const client={data:structuredClone(data),draft:{A:'unsaved'},keepReading:f=>f(),renderNotes(){},renderQuestions(){},renderFeedbackManager(){},
-        waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
+        phaseOnly:false,waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
         options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
         document:{querySelector:()=>({disabled:false}),querySelectorAll:selector=>selector==='button[data-write]'||selector==='button[data-action]'?[accept,reject]:selector==='[data-action="accept"],[data-action="saveAccept"]'?[accept]:[]}};
     const buttonStart=source.indexOf('function buttons()'),buttonEnd=source.indexOf('\nfunction style(',buttonStart);
@@ -988,8 +1004,8 @@ test('question selector retains a registered question without entries', () => {
 test('empty review accepts only a current exact question for response handoff', async () => {
     let receive,prepared;const messages=[],session='round',q={id:'Q2',file:'q',quote:'Exact'},key=JSON.stringify([q.id,q.file,q.quote]);
     const row={key,question:q,entries:[],snapshot:'fresh',phase:'可撰写回复'};
-    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
-    const services={session:()=>session,questions:()=>[row],directory:()=>[],responseAction:async(c,q,s,action)=>{prepared={c,q,s,action};return 'prepared';}};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:"vscode:",asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={style:()=>require('./review_style').defaults,session:()=>session,questions:()=>[row],directory:()=>[],responseAction:async(c,q,s,action)=>{prepared={c,q,s,action};return 'prepared';}};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState:{get:(_,f)=>f,update:async()=>{}}},services);
     await view.showEmpty({repo:'/fixture',owner:'state'},key);await receive({type:'emptyReady',instance:'empty'});
     assert.equal(messages.findLast(m=>m.type==='emptyContent').selected,key);
@@ -1138,10 +1154,10 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     assert(page.includes('id="configuration"'));
     assert(page.includes('data-action="checkUpdates"'));
     const header = page.slice(page.indexOf('<header>'), page.indexOf('</header>'));
-    assert(header.split('<details class="more">')[0].includes('id="sourceLocation" data-action="source"'), 'real source navigation has a direct top toolbar entry');
+    assert(header.includes('id="sourceLocation" data-action="source"'));
+    assert(require('./review_toolbar').defaults.visible.includes('source'), 'source navigation is visible in the default ribbon');
     assert.equal((header.match(/data-action="source"/g) || []).length, 1, 'one source button moves into the overflow menu on narrow windows');
-    assert(header.split('<details class="more">')[0].includes('data-action="handoff"'));
-    assert(!header.split('<details class="more">')[1].includes('data-action="handoff"'));
+    assert.equal((header.match(/data-action="handoff"/g) || []).length,1);
     assert(!page.includes('data-action="connect"')); assert(!page.includes('data-action="copy"'));
     let translations = 0;
     services.autoTranslate = () => true; services.provider = () => 'fixture';
@@ -1203,10 +1219,16 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
         inspect: key => key === 'reviewStyle.controlFontSize' ? {workspaceValue: 13} : {},
         update: async (key, value, target) => {stored.set(key, value); updatedSettings.push({key, value, target});}})};
     services.style = () => require('./review_style').read(vscode.workspace.getConfiguration());
-    await send('appearance', {values: {candidateFontSize: 20, controlFontSize: 15, fontFamily: 'Arial, sans-serif'}});
+    await send('appearance', {values: {candidateFontSize: 20, controlFontSize: 15, fontFamily: 'Arial, sans-serif', primaryButtonHeight:40,toolButtonFontSize:14,cardButtonPadding:10}});
     assert.equal(stored.get('reviewStyle.candidateFontSize'), 20);
     assert.equal(updatedSettings.find(s => s.key === 'reviewStyle.controlFontSize').target, 2, 'preserve effective workspace override');
+    assert.equal(stored.get('reviewStyle.primaryButtonHeight'),40);
+    assert.equal(stored.get('reviewStyle.toolButtonFontSize'),14);
+    assert.equal(stored.get('reviewStyle.cardButtonPadding'),10);
     const countSettings = updatedSettings.length;
+    await send('appearance', {values:{primaryButtonHeight:53}});
+    assert.equal(updatedSettings.length,countSettings);
+    assert(messages.at(-1).error);
     await send('appearance', {values: {candidateFontSize: 24, controlFontSize: 99}});
     assert.equal(updatedSettings.length, countSettings, 'validate the complete appearance change before writing');
     assert(messages.at(-1).error);
@@ -1214,6 +1236,7 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     assert.equal(updatedSettings.length, countSettings, 'screen appearance cannot change shared PDF colors');
     await send('appearance', {reset: true});
     assert.equal(stored.get('reviewStyle.candidateFontSize'), 16);
+    assert.equal(stored.get('reviewStyle.primaryButtonHeight'),34);
     assert.equal(records.get('a').data.original, original);
 
     // Combined actions preserve ordering, version checks, drafts and failure recovery.
@@ -1513,7 +1536,7 @@ test('toolbar preferences save only supported action order and remain profile sc
     const services={session:()=> 's',read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],
         toolbar:()=>values.reviewToolbar,saveToolbar:async value=>{writes.push('reviewToolbar');values.reviewToolbar=structuredClone(value);}};
     const view=createWorkbench(vscode,{subscriptions:[],globalState},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
-    const initial=messages.findLast(m=>m.type==='content').toolbar;assert.deepEqual(initial.visible,['previous','next']);
+    const initial=messages.findLast(m=>m.type==='content').toolbar;assert.deepEqual(initial.visible,require('./review_toolbar').defaults.visible);
     await receive({type:'toolbarSave',instance:'page',toolbar:{order:['unknown'],visible:['unknown']}});assert.deepEqual(writes,[]);assert(messages.findLast(m=>m.type==='toolbarResult').error);
     const value={order:[...initial.order].reverse(),visible:['handoff','source']};await receive({type:'toolbarSave',instance:'page',toolbar:value});
     assert.deepEqual(writes,['reviewToolbar']);assert.deepEqual(values.reviewToolbar,value);
@@ -1828,4 +1851,12 @@ test('single and batch advance stop at a shared blocked response', async () => {
         const result=await sharedAdvanceFixture(mode);
         assert.equal(result.opened,'a');assert(result.blockedBodyStillPending);
     }
+});
+
+test('toolbar catalog preserves old saved choices and rejects unknown actions',()=>{
+    const catalog=require('./review_toolbar'),legacy=catalog.defaults.order.slice(0,19).reverse();
+    const upgraded=catalog.read({order:legacy,visible:['source','next']});
+    assert.deepEqual(upgraded.order.slice(0,19),legacy);assert.deepEqual(upgraded.visible,['source','next']);
+    assert(catalog.valid(upgraded));assert.equal(catalog.read(null),catalog.defaults);
+    assert.throws(()=>catalog.read({order:legacy,visible:['unknown']}),/无效/);
 });

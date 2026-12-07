@@ -3,7 +3,8 @@
 const api = acquireVsCodeApi(), $ = id => document.getElementById(id);
 const feedbackNode = $('status');
 let current, data, options = [], preview = 'A', selected, waiting = false, coordinating = false, unavailable = false, conflict = false, transactionBlocked = false, focused, chinese = true;
-let currentSession, pendingCardAction, consumedCardAction;
+let currentSession, pendingCardAction, consumedCardAction, phaseOnly=false;
+let translationLayout=api.getState()?.translationLayout || 'below';
 let reviewMode = 'paragraph', selectedQuestion = '';
 let editingNote, appearance, appearanceRequest, directoryItems = [], pendingSelection, selectionStale = false;
 let navigationFilter = {query: '', kind: '', notes: false};
@@ -30,10 +31,11 @@ let comparison = 'original', draftFrame;
 const math = globalThis.TeXScholarMath;
 const instance = crypto.randomUUID();
 let rendering = false, stateFrame, restoration;
-const toolbarLabels = {previous:'上一项', next:'下一项', handoff:'批注 → Agent', source:'定位源文件', mathMode:'LaTeX 源码', reopen:'打开所有 PDF', locate:'定位 PDF', pdf:'更新所有 PDF', sourcePDF:'正式 PDF', translate:'翻译／重试', provider:'翻译来源', toggleChinese:'显示／收起中文', paperBackground:'当前论文背景', personalPrompts:'个人论文提示词', configuration:'检查配置', start:'AI 论文助手', checkUpdates:'检查插件更新', finish:'Git 备份', stashClose:'暂存并关闭'};
-const toolbarOrder = Object.keys(toolbarLabels), toolbarDefault = {order:toolbarOrder, visible:['previous','next']};
+const toolbarLabels = Object.fromEntries(Object.entries(toolbarDefinition).map(([id,[label]])=>[id,label]));
+const toolbarOrder = Object.keys(toolbarLabels), toolbarDefault = {order:toolbarOrder, visible:['previous','next','source','reopen','pdf','manageNotes','toggleChinese']};
 const toolbarNodes = Object.fromEntries(toolbarOrder.map(id => [id, document.querySelector('header [data-action="' + id + '"]')]));
-let toolbar = toolbarDefault, toolbarDraft;
+for (const [id,node] of Object.entries(toolbarNodes)) {node.dataset.toolbarId=id;node.classList.add('secondary');}
+let toolbar = toolbarDefault, toolbarDraft, ribbonGroup='常用', draggingToolbar;
 let sourceDraftStale = false, candidateDraftStale = false, oldOriginal;
 let selectedBlockRevision;
 $('currentBlock').addEventListener('pointerup', () => {selectedBlockRevision = data?.block?.source_revision;});
@@ -47,28 +49,70 @@ function fitToolbar() {
     const header = document.querySelector('header');
     document.documentElement.style.setProperty('--toolbar-height', header.offsetHeight + 'px');
 }
-function applyToolbar(value) {
-    toolbar = value;
-    for (const id of value.order) (value.visible.includes(id) ? $('toolbarCustom') : $('overflowActions')).appendChild(toolbarNodes[id]);
-    $('overflowActions').appendChild($('pdfStatus'));
+function applyToolbar(value, draft=false) {
+    if (!draft) toolbar = value;
+    for (const id of value.order) {
+        const primary=['previous','next'].includes(id) && value.visible.includes(id);
+        const shown=!['previous','next'].includes(id) && (ribbonGroup==='常用' ? value.visible.includes(id) : toolbarDefinition[id][1]===ribbonGroup);
+        (primary ? $('primaryNavigation') : shown ? $('toolbarCustom') : $('overflowActions')).appendChild(toolbarNodes[id]);
+        toolbarNodes[id].draggable=!!toolbarDraft;
+        toolbarNodes[id].setAttribute('aria-label',toolbarLabels[id]+(toolbarDraft ? '，拖动或 Alt 加左右键排序' : ''));
+    }
+    $('toolbarCount').textContent=value.visible.length;
+    for (const button of document.querySelectorAll('[data-action="ribbon"]')) button.setAttribute('aria-pressed',String(button.dataset.group===ribbonGroup));
     fitToolbar();
+}
+function showSettings(id) {
+    for (const pane of document.querySelectorAll('.settingsPane[open]')) if (pane.id!==id) pane.close();
+    document.body.classList.add('settings-open');
+    if (!$(id).open) $(id).show();
+    fitToolbar();
+}
+function finishToolbarEdit(saved) {
+    toolbarDraft=undefined;document.body.classList.remove('toolbar-editing');$('toolbarEditor').hidden=true;
+    applyToolbar(saved || toolbar);$('toolbarDialog').close();
+}
+for (const pane of document.querySelectorAll('.settingsPane')) {
+    pane.addEventListener('close',()=>{
+        if (pane.id==='toolbarDialog' && toolbarDraft) finishToolbarEdit();
+        document.body.classList.toggle('settings-open',!!document.querySelector('.settingsPane[open]'));fitToolbar();
+    });
+    pane.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();pane.close();}});
+}
+function moveToolbar(id,target) {
+    if (!toolbarDraft || id===target) return;
+    const order=toolbarDraft.order, from=order.indexOf(id), to=order.indexOf(target);
+    order.splice(from,1);order.splice(to,0,id);applyToolbar(toolbarDraft,true);renderToolbarChoices();
 }
 function renderToolbarChoices() {
     const root = $('toolbarChoices'); root.replaceChildren();
     toolbarDraft.order.forEach((id, index) => {
         const row=document.createElement('div'), label=document.createElement('label'), input=document.createElement('input');
+        row.dataset.toolbarId=id;row.draggable=true;
         input.type='checkbox'; input.checked=toolbarDraft.visible.includes(id);
-        input.addEventListener('change', () => {toolbarDraft.visible = input.checked ? [...toolbarDraft.visible,id] : toolbarDraft.visible.filter(value => value!==id);});
+        input.addEventListener('change', () => {toolbarDraft.visible = input.checked ? [...toolbarDraft.visible,id] : toolbarDraft.visible.filter(value => value!==id);applyToolbar(toolbarDraft,true);});
         label.append(input, document.createTextNode(' ' + toolbarLabels[id])); row.appendChild(label);
-        for (const [delta,text] of [[-1,'上移'],[1,'下移']]) {
-            const button=document.createElement('button'); button.className='secondary'; button.textContent=text;
+        for (const [delta,text] of [[-1,'↑'],[1,'↓']]) {
+            const button=document.createElement('button'); button.className='secondary'; button.textContent=text;button.setAttribute('aria-label',toolbarLabels[id]+(delta<0?' 上移':' 下移'));
             button.disabled=index+delta<0 || index+delta>=toolbarDraft.order.length;
-            button.addEventListener('click', () => {const order=toolbarDraft.order; [order[index],order[index+delta]]=[order[index+delta],order[index]]; renderToolbarChoices();});
+            button.addEventListener('click', () => {moveToolbar(id,toolbarDraft.order[index+delta]);root.querySelector('[data-toolbar-id="'+id+'"] button:not(:disabled)')?.focus();});
             row.appendChild(button);
         }
         root.appendChild(row);
     });
 }
+document.addEventListener('dragstart',event=>{const node=event.target.closest('[data-toolbar-id]');if(!toolbarDraft||!node)return;draggingToolbar=node.dataset.toolbarId;event.dataTransfer.setData('text/plain',draggingToolbar);event.dataTransfer.effectAllowed='move';});
+document.addEventListener('dragover',event=>{const node=event.target.closest('[data-toolbar-id]');if(!toolbarDraft||!draggingToolbar||!node)return;event.preventDefault();event.dataTransfer.dropEffect='move';document.querySelectorAll('.dragTarget').forEach(n=>n.classList.remove('dragTarget'));node.classList.add('dragTarget');});
+document.addEventListener('drop',event=>{const node=event.target.closest('[data-toolbar-id]');if(!toolbarDraft||!draggingToolbar||!node)return;event.preventDefault();moveToolbar(draggingToolbar,node.dataset.toolbarId);draggingToolbar=undefined;document.querySelectorAll('.dragTarget').forEach(n=>n.classList.remove('dragTarget'));});
+document.addEventListener('dragend',()=>{draggingToolbar=undefined;document.querySelectorAll('.dragTarget').forEach(n=>n.classList.remove('dragTarget'));});
+document.addEventListener('keydown',event=>{
+    const node=event.target.closest('header [data-toolbar-id]');
+    if (!toolbarDraft || !node || !event.altKey || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+    event.preventDefault();event.stopImmediatePropagation();
+    const id=node.dataset.toolbarId,index=toolbarDraft.order.indexOf(id),target=toolbarDraft.order[index+(event.key==='ArrowLeft'?-1:1)];
+    if(target){moveToolbar(id,target);toolbarNodes[id].focus();}
+},true);
+document.addEventListener('click',event=>{if(toolbarDraft && event.target.closest('header [data-toolbar-id]')){event.preventDefault();event.stopImmediatePropagation();}},true);
 new ResizeObserver(fitToolbar).observe(document.documentElement);
 new ResizeObserver(fitToolbar).observe(document.querySelector('header'));
 document.fonts.ready.then(fitToolbar);
@@ -110,7 +154,7 @@ function readingAnchor() {
 }
 function snapshot() {
     return {c: {...current}, drafts: Object.fromEntries(drafts), colorWarnings:Object.fromEntries(colorWarnings), colorRevisions:Object.fromEntries(colorRevisions), blockDraft: data?.block || sourceDraftStale ? $('blockSource').value : undefined, sourceDraftStale, candidateDraftStale, oldOriginal, note: $('note').value, purpose:$('notePurpose').value, batchNote:$('batchNote').value, batchPurpose:$('batchPurpose').value, batchScope:$('batchNoteScope').value, batchItems:$('batchNote').value.trim() ? [...batchSelection.values()].map(item=>({...item})) : undefined, selected, editingNote,
-        composer: !$('noteComposer').hidden, scope: $('scopeChoice').value, selectionStale, sourceMode, chinese, focused, comparison,
+        composer: !$('noteComposer').hidden, scope: $('scopeChoice').value, selectionStale, sourceMode, chinese, translationLayout, focused, comparison,
         compare: $('compare').checked, scrollTop: restoration?.scrollTop ?? window.scrollY, anchor: restoration?.anchor ?? readingAnchor(), focus: document.activeElement?.id,
         editors: options.filter(o => !$('editor-' + o.label).hidden).map(o => o.label),
         textareas: Object.fromEntries([...document.querySelectorAll('textarea')].map(node => [node.id,
@@ -118,7 +162,7 @@ function snapshot() {
         expandedNotes: [...document.querySelectorAll('#notes .note details[open]')].map(node => node.closest('.note').dataset.noteId)};
 }
 function remember(notify = true) {
-    if (!current || rendering) return;
+    if (!current || rendering || phaseOnly) return;
     const state = snapshot(); api.setState(state);
     if (notify) send('viewState', {state}, false);
     return state;
@@ -129,7 +173,7 @@ function saveBatchSelection() {
 function queueRemember() {
     if (stateFrame === undefined) stateFrame = requestAnimationFrame(() => {
         stateFrame = undefined;
-        if (!current || rendering) return;
+        if (!current || rendering || phaseOnly) return;
         send('viewStatePatch', {patch: {scrollTop: window.scrollY, anchor: readingAnchor(), focus: document.activeElement?.id,
             textareas: Object.fromEntries([...document.querySelectorAll('textarea')].map(node => [node.id,
                 {start: node.selectionStart, end: node.selectionEnd, top: node.scrollTop, left: node.scrollLeft}]))}}, false);
@@ -226,6 +270,7 @@ function openAdaptation() {
 }
 function send(type, extra = {}, blocks = true) {
     if (!current) return;
+    if (phaseOnly) {api.postMessage({type:type==='pdf'?'updateAll':type,instance,...current,session:currentSession,...extra});return;}
     if (actionNames[type] || passiveActions.has(type)) feedbackTargets.set(type, localFeedback);
     if (passiveActions.has(type)) {if (sideBusy.has(type)) return; sideBusy.add(type); buttons();}
     if (blocks && !passiveActions.has(type)) {waiting = type; status(''); buttons();}
@@ -275,6 +320,14 @@ function cardButtonDisabled(button) {
         button.dataset.intent === 'preview' && mismatch;
 }
 function buttons() {
+    if (phaseOnly) {
+        const available=new Set(['finalReview','editFinalRequirements','reopen','pdf','appearance','toolbarSettings','toolbarCancel','toolbarSave','toolbarReset','ribbon','collapseTools','followFont','resetAppearance','emptyPrepare','projectTools','projectCommand']);
+        for (const button of document.querySelectorAll('header button[data-action]')) {
+            button.disabled=!available.has(button.dataset.action);
+            if (button.disabled) button.title='有待审候选后可用';
+        }
+        return;
+    }
     $('note').readOnly = !!waiting;
     $('blockSource').readOnly = !!waiting;
     for (const b of document.querySelectorAll('[data-action="newNote"],[data-action="cancelNote"],[data-action="editNoteOpen"]')) b.disabled = waiting;
@@ -315,6 +368,8 @@ function style(value) {
     root.setProperty('--review-line-height', value.candidateLineHeight);
     root.setProperty('--control-font-size', value.controlFontSize + 'px');
     root.setProperty('--translation-font-size', value.translationFontSize + 'px');
+    for (const kind of ['primary','tool','card']) for (const [part,variable] of [['FontSize','font'],['Height','height'],['Padding','padding']])
+        root.setProperty('--'+kind+'-button-'+variable,value[kind+'Button'+part]+'px');
     root.setProperty('--review-font-family', value.fontFamily || 'var(--vscode-font-family)');
     document.body.classList.toggle('comfortable', value.cardLayout === 'comfortable');
     root.setProperty('--removed', value.removedColor); root.setProperty('--added', value.addedColor);
@@ -897,6 +952,9 @@ function renderOption(o) {
         + '<div class="optionActions"><button data-action="preview" data-option="' + o.label + '" class="secondary" title="预览本方案的审核 PDF">预览</button><button data-action="focus" data-option="' + o.label + '" class="secondary">' + (focused === o.label ? '返回比较' : '展开') + '</button><button data-action="translateCard" data-option="' + o.label + '" class="secondary">翻译／收起</button><button data-action="accept" data-write data-option="' + o.label + '">接收 ' + o.label + '</button><details class="more"><summary title="更多方案操作" aria-label="更多方案操作">⋯</summary><div class="menu"><button data-action="editToggle" data-option="' + o.label + '">编辑候选</button><button data-action="optionNote" data-option="' + o.label + '">针对 ' + o.label + ' 写返修要求</button></div></details></div></div><small class="draftLabel"></small>'
         + '<details class="migrationIntent"><summary>查看此方案的旧版局部要求</summary><pre></pre></details><div class="detail"><div class="review-text" id="text-' + o.label + '" data-side="candidate" data-option="' + o.label + '"></div><div class="evidenceLinks"></div><div class="zh" id="zh-' + o.label + '" ' + (chinese ? '' : 'hidden') + '></div>'
         + '<div id="editor-' + o.label + '" hidden><textarea class="edit" id="edit-' + o.label + '" data-option="' + o.label + '" spellcheck="false"></textarea><button data-action="previewColorMarks" class="secondary" data-option="' + o.label + '">预览合并修订标记</button><p id="colorMarkWarning-' + o.label + '" role="alert" hidden></p><button data-action="save" title="保存此候选（Ctrl/Cmd+Enter）" data-write data-option="' + o.label + '">保存 ' + o.label + '（不接收）</button><button data-action="saveAccept" data-write data-option="' + o.label + '">保存并接收 ' + o.label + '</button><small>“保存”只更新待审版本；“保存并接收”替换正文并进入下一项。</small></div></div>';
+    const menu=article.querySelector('.optionActions .menu');
+    for (const action of ['preview','editToggle','optionNote']) menu.appendChild(article.querySelector('[data-action="'+action+'"]'));
+    article.querySelector('[data-action="translateCard"]').textContent='译文';
     const migration=article.querySelector('.migrationIntent');
     article.querySelector('.evidenceLinks').innerHTML=(data.fact_evidence || []).map((item,index)=>item.option===o.label ? '<button class="secondary" data-action="evidence" data-option="'+esc(o.label)+'" data-index="'+index+'">证据：'+esc(item.file)+' · '+esc(item.quote)+'</button>' : '').join('');
     migration.hidden=!o.migration;
@@ -1309,6 +1367,15 @@ document.addEventListener('input', event => {
     if (event.target.matches('textarea')) dirty();
 });
 document.addEventListener('compositionend', event => {if (event.target.classList.contains('edit')) queueDraftPreview();});
+function setTranslationLayout(value) {
+    translationLayout=value;chinese=value!=='hidden';
+    document.body.classList.toggle('translation-parallel',value==='parallel');
+    $('translationLayout').value=value;
+    document.querySelectorAll('.zh').forEach(node=>node.hidden=!chinese);
+    if(data){renderReadings();for(const entry of questionNodes.values())entry.draw();observeQuestionTranslations();}
+    remember();
+}
+$('translationLayout').addEventListener('change',()=>setTranslationLayout($('translationLayout').value));
 $('comparisonChoice').addEventListener('change', () => {
     comparison = $('comparisonChoice').value; focused = undefined;
     for (const article of $('options').children) {article.classList.remove('focused', 'folded'); article.querySelector('[data-action="focus"]').textContent = '展开';}
@@ -1335,6 +1402,10 @@ $('directoryDialog').addEventListener('keydown', event => {
 $('directoryResults').addEventListener('focusin', event => {
     const node = event.target.closest('button[data-target]');
     if (node) {directoryCursor = node.dataset.target; markDirectoryCursor();}
+});
+document.addEventListener('input', event => {
+    const input=event.target;
+    if(input.dataset.style && input.validity.valid) style({...appearance,[input.dataset.style]:input.type==='number'?input.valueAsNumber:input.value});
 });
 document.addEventListener('change', event => {
     const input = event.target;
@@ -1384,10 +1455,20 @@ document.addEventListener('click', event => {
     if (type === 'checkLastBatch' || type === 'cancelQueuedAcceptances') {send(type,{},false); return;}
     localFeedback = feedbackFor(button);
     const menu = button.closest('.more'); if (menu) menu.open = false;
-    if (type === 'toolbarSettings') {toolbarDraft={order:[...toolbar.order],visible:[...toolbar.visible]}; $('toolbarStatus').textContent=''; renderToolbarChoices(); $('toolbarDialog').showModal(); return;}
-    if (type === 'toolbarCancel') {$('toolbarDialog').close(); return;}
-    if (type === 'toolbarReset') {toolbarDraft={order:[...toolbarDefault.order],visible:[...toolbarDefault.visible]}; renderToolbarChoices(); return;}
+    if (type === 'ribbon') {ribbonGroup=button.dataset.group;applyToolbar(toolbarDraft || toolbar,!!toolbarDraft);return;}
+    if (type === 'collapseTools') {$('ribbonRow').hidden=!$('ribbonRow').hidden;button.textContent=$('ribbonRow').hidden?'展开工具':'收起工具';button.setAttribute('aria-expanded',String(!$('ribbonRow').hidden));return;}
+    if (type === 'projectTools') {showProjectTools();return;}
+    if (type === 'projectCommand') {
+        const command=button.dataset.command;
+        if (command==='localLatex.reviewWorkbench') {$('projectDialog').close();return;}
+        if (!phaseOnly && ['localLatex.openReviewList','localLatex.manageReviewNotes'].includes(command)) {focusSidebar(command);return;}
+        $('projectStatus').textContent='正在打开…';send(type,{command,session:currentSession},false);return;
+    }
+    if (type === 'toolbarSettings') {if(!toolbarDraft)toolbarDraft={order:[...toolbar.order],visible:[...toolbar.visible]}; ribbonGroup='常用';$('ribbonRow').hidden=false;$('toolbarStatus').textContent=''; document.body.classList.add('toolbar-editing');$('toolbarEditor').hidden=false;applyToolbar(toolbarDraft,true);renderToolbarChoices();showSettings('toolbarDialog');return;}
+    if (type === 'toolbarCancel') {finishToolbarEdit();return;}
+    if (type === 'toolbarReset') {toolbarDraft={order:[...toolbarDefault.order],visible:[...toolbarDefault.visible]};applyToolbar(toolbarDraft,true);renderToolbarChoices();return;}
     if (type === 'toolbarSave') {$('toolbarStatus').textContent='正在保存…'; send(type,{toolbar:toolbarDraft},false); return;}
+    if (phaseOnly && !['appearance','followFont','resetAppearance'].includes(type)) {send(type,{},false);return;}
     if (type === 'adaptOldFeedback') {openAdaptation(); return;}
     if (type === 'manageNotes' || type === 'handoff' || type === 'handoffSelected') {
         adaptingFeedback = false;
@@ -1430,7 +1511,7 @@ document.addEventListener('click', event => {
         const items=[...batchSelection.values()].filter(item=>type==='questionAcceptAll'||ids.has(item.id));
         send('acceptBatch',{items,session:currentSession,questionKey:selectedQuestion,questionOnly:type==='questionAccept'});return;
     }
-    if (type === 'appearance') {style(appearance); $('appearanceDialog').showModal(); return;}
+    if (type === 'appearance') {style(appearance);showSettings('appearanceDialog');return;}
     if (type === 'followFont') {style({...appearance, fontFamily:''}); saveAppearance({values:{fontFamily:''}}); return;}
     if (type === 'resetAppearance') {saveAppearance({reset: true}); return;}
     if (type === 'selectAll') {
@@ -1467,7 +1548,13 @@ document.addEventListener('click', event => {
         $('saveNote').textContent = '保存修改'; placeComposer(); openComposer(); $('note').focus(); dirty(); return;
     }
     if (type === 'mathMode') {toggleMathMode(); return;}
-    if (type === 'toggleChinese') {chinese = !chinese; document.querySelectorAll('.zh').forEach(n => n.hidden = !chinese); renderReadings(); for (const value of questionNodes.values()) value.draw(); observeQuestionTranslations(); return;}
+    if (type === 'toggleChinese') {setTranslationLayout(chinese?'hidden':translationLayout==='parallel'?'parallel':'below');return;}
+    if (type === 'toggleOriginalTranslation') {
+        const key=JSON.stringify([current.id,current.version,'original']),entry=translatedText.get('original');
+        const visible=chinese && !paragraphClosed.has(key) && !!entry;
+        if(visible)paragraphClosed.add(key);else {paragraphClosed.delete(key);if(!chinese)setTranslationLayout('below');}
+        if(entry)renderTranslation('original',entry);else send('translate',{},false);remember();return;
+    }
     if (type === 'translate' && reviewMode==='question') {
         chinese=true;
         questionVisible=new Set([...questionNodes].filter(([,value])=>{const r=value.node.parentElement.getBoundingClientRect();return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;}).map(([key])=>key));
@@ -1479,9 +1566,9 @@ document.addEventListener('click', event => {
     if (type === 'translateCard') {
         const item=options.find(value=>value.label===option), key=JSON.stringify([current.id,current.version,option]), result=translatedText.get(option);
         if (!item || hasDraft(item)) {status('候选含未保存草稿，请先保存后翻译。',true);return;}
-        chinese=true;
-        if (paragraphClosed.delete(key)) {if (result && !result.error && !result.warning) {renderTranslation(option,result);return;}}
-        else if (result && !result.error && !result.warning) {paragraphClosed.add(key);renderTranslation(option,result);return;}
+        const visible=chinese && !paragraphClosed.has(key) && result && !result.error && !result.warning;
+        if(visible)paragraphClosed.add(key);else {paragraphClosed.delete(key);if(!chinese)setTranslationLayout('below');}
+        if(result && !result.error && !result.warning) {renderTranslation(option,result);remember();return;}
         send('translateCard',{option},false);return;
     }
     if (type === 'focus') {
@@ -1539,10 +1626,41 @@ function executeCardAction(action) {
     if (!target || target.disabled) {status('目标方案当前不可操作，请核对状态。',true);return;}
     target.click();
 }
+function showProjectTools(command) {
+    showSettings('projectDialog');
+    for(const button of $('projectDialog').querySelectorAll('[data-command]')) {
+        const selected=button.dataset.command===command;button.classList.toggle('selected',selected);
+        if(selected) {button.focus();button.scrollIntoView({block:'nearest'});}
+    }
+}
+function focusSidebar(command) {
+    if (command==='localLatex.reviewWorkbench') return;
+    if (!phaseOnly && ['localLatex.openReviewList','localLatex.manageReviewNotes'].includes(command)) {
+        $('projectDialog').close();document.querySelector('[data-action="'+(command==='localLatex.openReviewList'?'directory':'manageNotes')+'"]').click();return;
+    }
+    showProjectTools(command);
+}
 window.addEventListener('message', ({data: message}) => {
+    if (message.type==='sidebarFocus') {focusSidebar(message.command);return;}
+    if (message.type==='projectResult') {$('projectStatus').textContent=message.message;return;}
+    if (message.type === 'emptyContent') {
+        phaseOnly=true;current=message.scope;currentSession=message.session;
+        $('layout').hidden=true;$('phaseView').hidden=false;$('progress').textContent='暂无待审候选';
+        style(message.style);if(!toolbarDraft)applyToolbar(message.toolbar);buttons();
+        const root=$('phaseQuestions');root.replaceChildren();
+        for (const row of message.questions) {
+            const details=document.createElement('details'),summary=document.createElement('summary'),quote=document.createElement('pre'),button=document.createElement('button');
+            summary.textContent=row.question.id+' · '+row.question.file;quote.textContent=row.question.quote;button.textContent='准备回复候选';
+            button.addEventListener('click',()=>send('emptyPrepare',{questionKey:row.key,snapshot:row.snapshot},false));
+            details.append(summary,quote,button);details.open=row.key===message.selected;root.appendChild(details);
+        }
+        return;
+    }
+    if (message.type === 'emptyResult') {status(message.message,!!message.error);return;}
+
     if (message.type === 'toolbarResult') {
         $('toolbarStatus').textContent=message.message || '';
-        if (!message.error) {applyToolbar(message.toolbar); $('toolbarDialog').close();}
+        if (!message.error) finishToolbarEdit(message.toolbar);
         return;
     }
     if (message.type === 'cardActionGrant') {executeCardAction(message.action); return;}
@@ -1698,11 +1816,12 @@ window.addEventListener('message', ({data: message}) => {
         return;
     }
     if (message.type === 'batchCheck') {
+        $('statusTools').open=true;
         $('batchCheck').textContent = message.error ? '核对失败：' + message.error : message.rows.length ?
             '只读核对，不重发决定：\n' + message.rows.map(row => row.id + ' · ' + row.version + ' · ' + row.option + '：' + row.result).join('\n') : '没有结果不明的批量接收记录。';
         return;
     }
-    if (message.type === 'backupStatus') {$('backupStatus').textContent = message.message || '后台 Git 备份尚无任务'; if (['failed','local'].includes(message.status)) $('backupDetails').open=true; return;}
+    if (message.type === 'backupStatus') {$('backupStatus').textContent = message.message || '后台 Git 备份尚无任务'; if (['failed','local'].includes(message.status)) {$('backupDetails').open=true;$('statusTools').open=true;} return;}
     if (message.type === 'directory') {renderDirectory(message.directory); return;}
     if (message.type === 'feedbackRows') {feedbackRows = message.rows; if (data) renderNotes(data.edit.requests || []); renderFeedbackManager(); return;}
     if (message.type === 'feedbackManaged') {if (message.items) {noteSelection.clear(); for (const item of message.items) noteSelection.set(noteKey(item),item);} if (message.rows) feedbackRows=message.rows; $('notesStatus').textContent=message.message || (message.cancelled ? '已取消，批注未改变。' : ''); renderFeedbackManager();}
@@ -1757,9 +1876,10 @@ window.addEventListener('message', ({data: message}) => {
         if (Array.isArray(message.noteItems)) {noteSelection.clear(); for (const item of message.noteItems) noteSelection.set(noteKey(item),item);}
         feedbackRows = message.feedbackRows || [];
         if (message.session !== undefined) currentSession = message.session;
+        phaseOnly=false;$('phaseView').hidden=true;$('layout').hidden=false;
         current = message.c; data = message.data; options = message.options;
         renderFeedbackManager();
-        if (message.toolbar) applyToolbar(message.toolbar);
+        if (message.toolbar && !toolbarDraft) applyToolbar(message.toolbar);
         renderQuestionTable(message.questions || []);
         stashes = message.stashes || [];
         const priorStash = $('stashChoice').value;
@@ -1776,6 +1896,8 @@ window.addEventListener('message', ({data: message}) => {
         const postponed = message.directory.some(item => item.id === current.id && item.postponed);
         $('postpone').hidden = postponed; $('restorePostponed').hidden = !postponed;
         if (message.reading) {sourceMode = message.reading.sourceMode; chinese = message.reading.chinese;}
+        translationLayout=resume?.translationLayout || translationLayout;
+        document.body.classList.toggle('translation-parallel',translationLayout==='parallel');$('translationLayout').value=chinese?translationLayout==='hidden'?'below':translationLayout:'hidden';
         $('originalZh').hidden = !chinese;
         $('mathMode').textContent = sourceMode ? '公式预览' : 'LaTeX 源码';
         $('mathMode').setAttribute('aria-pressed', String(sourceMode));
