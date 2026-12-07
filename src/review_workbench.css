@@ -1,6 +1,7 @@
 /* Compact E02. Reading sizes stay independent from all three button classes. */
 body{--space:.25em;--section-space:.4em;--settings-width:310px}
 button,.more>summary,.more>.menu button,#directoryResults button,#staleSelections button,.noteQuote{text-align:center}
+.more>summary{display:flex;align-items:center;justify-content:center}
 header{display:block;padding:6px 10px;z-index:5}
 .primaryBar,.ribbonTabs,.ribbonRow{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .primaryBar{padding-bottom:5px}
