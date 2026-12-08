@@ -128,7 +128,7 @@ function parseSync(text) {
         throw new Error('审核 PDF 的 SyncTeX 坐标无效。');
     return {...value, indicator: true};
 }
-async function locate(vscode, context, metaFile, c, anchors = []) {
+async function locate(vscode, context, metaFile, c, anchors = [], isCurrent = () => true) {
     const meta = JSON.parse(await fs.readFile(metaFile, 'utf8'));
     if (!reviewPath(meta.pdf) || meta.versions[c.id] !== c.version || !meta.targets[c.id] || (c.option && (meta.options?.[c.id] || 'A') !== c.option && !meta.option_targets?.[c.id]?.[c.option]))
         throw new Error('审核 PDF 未包含当前候选版本，请先生成／更新。');
@@ -139,18 +139,21 @@ async function locate(vscode, context, metaFile, c, anchors = []) {
     }
     if (crypto.createHash('sha256').update(await fs.readFile(meta.pdf)).digest('hex') !== meta.pdf_digest)
         throw new Error('审核 PDF 与定位元数据版本不一致，请重新生成／更新；未猜测位置。');
-    await openPDFGroup(vscode, [meta.pdf], () => {}, anchors, true);
+    if (!isCurrent()) return;
+    await openPDFGroup(vscode, [meta.pdf], () => {if (!isCurrent()) throw new Error('审核项已切换；停止旧 PDF 定位。');}, anchors, true);
     const synctex = vscode.workspace.getConfiguration('latex-workshop').get('synctex.path', 'synctex');
     const stdout = await new Promise((resolve, reject) => cp.execFile(synctex,
         ['view', '-i', `${item.line}:0:${item.file}`, '-o', meta.compiled_pdf],
         {env: environment(), windowsHide: true, shell: false}, (error, out, err) => error ? reject(new Error(err || error.message)) : resolve(out)));
     const record = parseSync(stdout);
+    if (!isCurrent()) return;
     const query = new URLSearchParams();
     query.set('pdf', meta.pdf); query.set('record', JSON.stringify(record));
     query.set('digest', meta.pdf_digest);
-    await handleUri(vscode, vscode.Uri.parse(`${vscode.env.uriScheme}://${context.extension.id}/review-pdf`).with({query:query.toString()}));
+    await handleUri(vscode, vscode.Uri.parse(`${vscode.env.uriScheme}://${context.extension.id}/review-pdf`).with({query:query.toString()}), isCurrent);
 }
-async function handleUri(vscode, uri) {
+async function handleUri(vscode, uri, isCurrent = () => true) {
+    if (!isCurrent()) return;
     const q = new URLSearchParams(uri.query), pdf = q.get('pdf'), record = JSON.parse(q.get('record'));
     if (!pdf || !pdfTabs(vscode).some(item => samePath(item.fsPath, pdf))) throw new Error('对应审核 PDF 未在本窗口打开，请重新打开审核 PDF 窗口。');
     if (crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex') !== q.get('digest'))
@@ -176,7 +179,7 @@ async function handleUri(vscode, uri) {
     // Its public commands cannot specify a PDF plus coordinates in another window.
     const viewer = workshopModule(workshop, 'preview/viewer.js');
     if (typeof viewer.locate !== 'function') throw new Error('当前 Workshop 不提供已核对的定位接口；未修改第三方扩展，请报告版本。');
-    await viewer.locate(pdfUri, record);
+    if (isCurrent()) await viewer.locate(pdfUri, record);
 }
 function activate(context, vscode = require('vscode')) {
     let registering = Promise.resolve();

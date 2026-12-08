@@ -449,7 +449,8 @@ function createWorkbench(vscode, context, services) {
         const eligible = filterItems(directory(c), {...navigationFilter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && lastRecords.has(r.id) && !services.acceptPending?.(c,r.id));
         const row = original && questionTable(c).find(item => item.key === original.key);
         const related = row && eligible.filter(item => row.entries.some(entry => entry.id === item.id));
-        let next = related?.find(item => item.kind === 'manuscript');
+        let next = related?.find(item => item.kind === kind);
+        if (!next) next = related?.find(item => item.kind === 'manuscript');
         if (!next) next = related?.find(item => item.kind === 'response');
         if (!next && original) {
             const following = nextQuestionItem(questionTable(c), eligible, original.key, directory(c), navigationFilter);

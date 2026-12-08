@@ -778,7 +778,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual([n['text'] for n in review().state['edits'][result['id']]['requests']], ['事务中保留的暂留批注'])
         self.assertNotIn('auto_backup_projection_error', review().state)
 
-    def test_fixed_block_detects_author_edit_and_missing_marker_without_relocation(self):
+    def test_exact_quote_recovers_missing_marker_but_rejects_changed_prose(self):
         sidecar = self.root / '.codex-review' / 'state.json'
         self.install_sidecar(dict(self.review().state, schema=3))
         def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
@@ -798,12 +798,45 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual(review().raw, before_state)
         self.assertIn(b'changed by author', file.read_bytes())
         text = marked.decode('utf-8')
+        file.write_bytes(marked + marked)
+        self.assertFalse(review().inspect(result['id'])['source_match'], 'copied block identities remain ambiguous')
         line = next(line for line in text.splitlines(keepends=True) if line.startswith('% TS-BLOCK-END'))
         file.write_bytes(text.replace(line, '', 1).encode('utf-8'))
         r = review()
-        self.assertFalse(r.cards()['cards'][result['id']]['source_match'])
-        with self.assertRaisesRegex(Conflict, '标记'):
-            r.decide([result['id']], [], {result['id']: r.state['edits'][result['id']]['versions'][-1]})
+        self.assertTrue(r.cards()['cards'][result['id']]['source_match'])
+        updated, _ = r.decide([result['id']], [], {result['id']: r.state['edits'][result['id']]['versions'][-1]})
+        r.persist(updated, digest(r.raw))
+        self.assertIn('The model is reliable.', review().read('main.tex'))
+        self.assertTrue(review().inspect(result['id'])['source_match'])
+
+    def test_independent_spans_survive_marker_removal_and_sequential_acceptance(self):
+        from review_blocks import without_markers
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n', start)+1
+        updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw))
+        ids = []
+        for before,after in [('strong','reliable'),('fast','efficient')]:
+            r = review(); updated,item = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':before,'after':after})
+            r.persist(updated,digest(r.raw)); ids.append(item['id'])
+        file = self.root/'main.tex'
+        file.write_bytes(without_markers(review().read('main.tex')).encode('utf-8'))
+        for id_ in ids:
+            r = review(); self.assertTrue(r.inspect(id_)['source_match'])
+            updated,_ = r.decide([id_],[],{id_:r.state['edits'][id_]['versions'][-1]}); r.persist(updated,digest(r.raw))
+        self.assertIn('The model is reliable and efficient.',review().read('main.tex'))
+
+    def test_disjoint_author_edit_maps_only_the_unchanged_candidate_span(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)}); r.persist(updated,digest(r.raw))
+        r=review(); updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'fast','after':'efficient'}); r.persist(updated,digest(r.raw))
+        file=self.root/'main.tex'; file.write_bytes(file.read_bytes().replace(b'strong',b'very reliable'))
+        r=review(); card=r.inspect(item['id'],source=True); self.assertTrue(card['source_match'])
+        updated,_=r.decide([item['id']],[],{item['id']:card['version']}); r.persist(updated,digest(r.raw))
+        self.assertIn('very reliable and efficient',review().read('main.tex'))
 
     def test_explicitly_restore_a_missing_block_identity(self):
         from review_blocks import index

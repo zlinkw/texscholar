@@ -155,6 +155,23 @@ def changes(before, after):
     return result
 
 
+def map_span(before, current, start, end):
+    """Map an unchanged span through disjoint edits; never relocate changed prose."""
+    edits = changes(before, current)
+    if any(max(start, a) < min(end, b) or a == b and start < a < end
+           or start == end and a <= start <= b for a, b, _ in edits):
+        raise ValueError('正文已修改，且与当前候选范围重叠；请核对后同步。')
+    left = start + sum(len(value) - (b - a) for a, b, value in edits if b <= start)
+    right = end + sum(len(value) - (b - a) for a, b, value in edits if b <= end and (a < end or start == end))
+    if current[left:right] != before[start:end]:
+        raise ValueError('映射后的原文与候选基准不同；未移动审核项。')
+    return left, right
+
+
+def without_markers(text):
+    return re.sub(r'(?m)^% TS-BLOCK-(?:BEGIN|END)\b[^\r\n]*(?:\r?\n|$)', '', text)
+
+
 def reconcile(before, current, start, end, options):
     """Conservatively replay non-overlapping option changes over an author edit."""
     author = changes(before, current)

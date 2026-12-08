@@ -528,6 +528,7 @@ class Review:
         self._raw_sources = {}
         self._source_digests = {}
         self._block_indexes = {}
+        self._mapped_blocks = {}
         self.migration_entries = None
         if self.state:
             backup = self.backup_status()
@@ -781,6 +782,9 @@ class Review:
 
     def block_row(self, text, file, block_id):
         from review_blocks import index, index_target
+        mapped = self._mapped_blocks.get((file, block_id))
+        if mapped and mapped[0] == text:
+            return mapped[1]
         def indexed(name, source):
             cached = self._block_indexes.get(name)
             if cached is None or cached[0] != source:
@@ -789,9 +793,12 @@ class Review:
             return cached[1]
         try:
             try:
-                row = indexed(file, text)[block_id]
-            except ValueError:
-                row = index_target(text, block_id)
+                try:
+                    row = indexed(file, text)[block_id]
+                except ValueError:
+                    row = index_target(text, block_id)
+            except (ValueError, KeyError):
+                row = self.quoted_block(text, file, block_id)
             for other in self.state['rounds'][-1]['files']:
                 if other == file:
                     continue
@@ -809,6 +816,76 @@ class Review:
         except (ValueError, KeyError) as error:
             raise Conflict('审核块标记缺失、重复或错配：' + str(block_id)) from error
 
+    def quoted_block(self, text, file, block_id):
+        """Recover exact block content using its saved quote and surrounding text."""
+        from review_blocks import without_markers
+        block = self.state['blocks'][block_id]
+        selector = block.get('locator')
+        mentions = [line for line in text.splitlines() if line.startswith('% TS-BLOCK-') and block_id in line]
+        if block['file'] != file or not selector or len(mentions) >= 2:
+            raise ValueError('没有唯一的原文定位依据')
+        quote = self.contents(selector['snapshot'], 'block.tex')
+        if selector['source'] == self.source_digest(text):
+            a, b = selector['start'], selector['end']
+            if text[a:b] != quote:
+                raise Conflict('已记录的位置与原文快照不一致。')
+        elif not quote:
+            plain = without_markers(text)
+            context = selector['left'] + selector['right']
+            point = plain.find(context)
+            if not context or point < 0 or plain.find(context, point+1) >= 0:
+                raise ValueError('插入点上下文缺失或不唯一')
+            a = point + len(selector['left'])
+            for marker in re.finditer(r'(?m)^% TS-BLOCK-(?:BEGIN|END)\b[^\r\n]*(?:\r?\n|$)', text):
+                if marker.start() > a:
+                    break
+                a += len(marker.group())
+            b = a
+        else:
+            hits, position = [], 0
+            while position <= len(text):
+                a = text.find(quote, position)
+                if a < 0:
+                    break
+                b = a + len(quote)
+                left = without_markers(text[:a]).endswith(selector['left']) if selector['left'] else a == 0
+                right = without_markers(text[b:]).startswith(selector['right']) if selector['right'] else b == len(text)
+                if left or right:
+                    hits.append((int(left) + int(right), a, b))
+                position = a + len(quote)
+            if hits:
+                hits = [hit for hit in hits if hit[0] == max(value[0] for value in hits)]
+            if len(hits) != 1:
+                raise ValueError('原文引用缺失或不唯一')
+            _, a, b = hits[0]
+        return {'id': block_id, 'kind': block['kind'], 'start': a, 'end': b,
+                'marker_start': a, 'marker_end': b, 'parent': None}
+
+    def remember_block(self, text, file, row):
+        from review_blocks import without_markers
+        snapshot = self.snapshot({'block.tex': text[row['start']:row['end']].encode('utf-8')}, 'verified review block')
+        self.state['blocks'][row['id']]['locator'] = {
+            'snapshot': snapshot, 'source': self.source_digest(text), 'start': row['start'], 'end': row['end'],
+            'left': without_markers(text[:row['start']])[-120:], 'right': without_markers(text[row['end']:])[:120]}
+        return snapshot
+
+    def map_blocks(self, file, before, after, operations):
+        """Transform block boundaries through our verified source replacements."""
+        for block_id, block in self.state.get('blocks', {}).items():
+            if block['file'] != file:
+                continue
+            try:
+                row = self.block_row(before, file, block_id)
+            except Conflict:
+                continue
+            def mapped(position, end=False):
+                return position + sum(len(value) - (b-a) for a,b,value,*_ in operations
+                                      if b <= position and (end or b < position or a < b))
+            updated = {**row, 'start': mapped(row['start']), 'end': mapped(row['end'], True),
+                       'marker_start': mapped(row['marker_start']), 'marker_end': mapped(row['marker_end'], True)}
+            self._mapped_blocks[(file, block_id)] = (after, updated)
+            self.remember_block(after, file, updated)
+
     def _locate_edit(self, text, edit, item=None):
         item = item if item is not None else self.payload(edit)
         if self.sidecar:
@@ -825,9 +902,14 @@ class Review:
                 raise Conflict(anchor['conflict'])
             old_block = self.contents(anchor['block_snapshot'], 'block.tex')
             current = text[row['start']:row['end']]
+            start, end = anchor['start'], anchor['end']
             if current != old_block:
-                raise Conflict('正文已修改；请核对重叠内容并人工调整：' + block_id)
-            a, b = row['start'] + anchor['start'], row['start'] + anchor['end']
+                from review_blocks import map_span
+                try:
+                    start, end = map_span(old_block, current, start, end)
+                except ValueError as error:
+                    raise Conflict(str(error) + '：' + block_id) from error
+            a, b = row['start'] + start, row['start'] + end
             if text[a:b] != self.live_excerpt(edit, item):
                 raise Conflict('审核块中的候选范围与原文不一致：' + block_id)
             return a, b
@@ -857,7 +939,7 @@ class Review:
             row = self.block_row(text, edit['file'], edit['block_id'])
             if not row['start'] <= a <= b <= row['end']:
                 raise Conflict('候选范围超出固定审核块。')
-            snapshot = self.snapshot({'block.tex': text[row['start']:row['end']].encode('utf-8')}, 'verified review block')
+            snapshot = self.remember_block(text, edit['file'], row)
             edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'block_snapshot': snapshot,
                               'start': a-row['start'], 'end': b-row['start']}
             return
@@ -941,7 +1023,9 @@ class Review:
         protect_excerpt_slots(text, row['start'], row['end'], replacement)
         if text[row['start']:row['end']] == replacement:
             return {}, {'id': id_, 'block_id': block_id, 'changed': False}
-        return {edit['file']: text[:row['start']] + replacement + text[row['end']:]}, {
+        updated = text[:row['start']] + replacement + text[row['end']:]
+        self.map_blocks(edit['file'], text, updated, [(row['start'], row['end'], replacement)])
+        return {edit['file']: updated}, {
             'id': id_, 'block_id': block_id, 'changed': True, 'accepted': False}
 
     def reassociate_block(self, spec):
@@ -2269,6 +2353,8 @@ class Review:
             for a, b, replacement, _ in reversed(sorted(ops, key=lambda op: (op[0], op[1]))):
                 text = text[:a] + replacement + text[b:]
             updated[rel] = text
+            if self.sidecar:
+                self.map_blocks(rel, sources[rel], text, ops)
             shift = 0
             for a, b, replacement, id_ in sorted(ops, key=lambda op: (op[0], op[1])):
                 if id_ in accept:

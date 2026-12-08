@@ -158,7 +158,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             const directory = path.join(path.dirname(file), '.latex-build', 'review-diff');
             fs.mkdirSync(directory, {recursive:true});
             const navigation = path.join(directory, 'review.json'), pdf = path.join(directory, 'review.pdf');
-            fs.writeFileSync(navigation, JSON.stringify({document: file}), 'utf8'); fs.writeFileSync(pdf, 'viewer fixture', 'utf8');
+            fs.writeFileSync(navigation, JSON.stringify({document: file,...fixtureResult?.navigationMetadata}), 'utf8'); fs.writeFileSync(pdf, 'viewer fixture', 'utf8');
             return JSON.stringify({pdf, navigation, shown_ids: ['1'], ...fixtureResult});
         }
         throw new Error('Unexpected backend operation: ' + args.join(' '));
@@ -1828,7 +1828,9 @@ test('a late reconciliation cannot clear an unknown result after its project clo
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     const row=f.rows()[0].children[0].reviewTarget;await f.ui.open(row);await f.receive({type:'ready',instance:'page'});
     let calls=0;f.batchHook=async()=>{calls++;throw new Error('reply lost');};
-    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});t.mock.timers.tick(0);await waitUntil(()=>f.notices.some(n=>n.includes('结果未知')));
+    let reported;const unknown=new Promise(resolve=>reported=resolve),showWarning=f.vscode.window.showWarningMessage;
+    f.vscode.window.showWarningMessage=message=>{const result=showWarning(message);if(message.includes('结果未知'))reported();return result;};
+    await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});t.mock.timers.tick(0);await unknown;
     let release,started;const entered=new Promise(resolve=>started=resolve);f.statusHook=async()=>{started();await new Promise(resolve=>release=resolve);};
     const check=f.receive({type:'checkLastBatch',instance:'page',repo:f.root,owner:'.codex-review/state.json'});await entered;
     f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});release();await check;f.statusHook=undefined;
@@ -1963,6 +1965,40 @@ test('later queued intent follows a verified earlier own commit without acceptin
     await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'B'});t.mock.timers.tick(0);release();await saved;assert.equal(calls,2);
     assert.equal(f.allCards['2'].edit.status,'accepted');
     for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('continuous acceptance rebases a queued independent item in the same block',async t=>{
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const second=structuredClone(f.data);second.original='Second sentence.';second.options=second.options.map(o=>({...o,after:o.label+' second.'}));
+    second.candidate=second.options[0].after;second.source.start=Array.from(f.original.slice(0,f.original.indexOf(second.original))).length;second.source.end=second.source.start+second.original.length;f.allCards['2']=second;
+    for(const card of Object.values(f.allCards)) {
+        card.block={id:'same-block',kind:'paragraph',start:0,end:Array.from(f.value).length,marker_start:0,marker_end:Array.from(f.value).length,text:f.value,source_revision:'before'};
+        card.edit.block_id='same-block';card.edit.anchor={start:card.source.start,end:card.source.end,block_snapshot:'before'};
+    }
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget);let release,started,finished,calls=0;
+    const entered=new Promise(r=>started=r),done=new Promise(r=>finished=r);
+    f.batchHook=async(_,input)=>{
+        if(++calls===1)await new Promise(r=>{release=r;started();});
+        const chosen=input.items[0],card=f.allCards[chosen.id],after=card.options.find(o=>o.label===chosen.option).after;
+        f.value=f.value.replace(card.original,after);card.edit.status='accepted';fs.writeFileSync(f.file,f.value,'utf8');
+        for(const peer of Object.values(f.allCards)) {
+            peer.source.text=f.value;peer.block={...peer.block,text:f.value,end:Array.from(f.value).length,marker_end:Array.from(f.value).length};
+            if(peer.edit.status==='pending') {
+                peer.source.start=Array.from(f.value.slice(0,f.value.indexOf(peer.original))).length;peer.source.end=peer.source.start+peer.original.length;
+                peer.edit.anchor={start:peer.source.start,end:peer.source.end,block_snapshot:'after'};
+            }
+        }
+        const owner=path.join(f.root,'.codex-review/state.json');fs.writeFileSync(owner,'saved '+calls,'utf8');
+        const packet={session:'batch',sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex'),sources:{'paper.tex':f.value},
+            edits:Object.fromEntries(Object.entries(f.allCards).map(([id,c])=>[id,c.edit])),cards:Object.fromEntries(Object.entries(f.allCards).filter(([,c])=>c.edit.status==='pending'))};
+        if(calls===2)finished();return {accepted:[chosen.id],cards_packet:structuredClone(packet)};
+    };
+    await f.handlers.get('localLatex.inlineAccept')({...rows[0].reviewTarget,option:'B'});t.mock.timers.tick(0);await entered;
+    await f.handlers.get('localLatex.inlineAccept')({...rows[1].reviewTarget,option:'A'});t.mock.timers.tick(0);release();await done;
+    assert.equal(calls,2);assert.match(f.value,/Clearer sentence\. A second\./);assert(!f.notices.some(n=>n.includes('未接收')));
+    f.context.subscriptions.forEach(item=>item.dispose());
 });
 
 test('an own commit cannot advance a queued item whose block content changed',async t=>{
@@ -2486,7 +2522,7 @@ test('a delayed save event still reconciles a source rendered during earlier wor
     const first = f.saved();await first;t.mock.timers.tick(0);await ready;
     f.value = f.original + ' Second.'; fs.writeFileSync(f.file, f.value, 'utf8');
     release(); await first; assert.equal(inputs.length, 1);
-    await f.saved();t.mock.timers.tick(0);await waitUntil(()=>inputs.length===2);assert.notEqual(inputs[0], inputs[1]);
+    await f.saved();t.mock.timers.tick(0);await completed;assert.notEqual(inputs[0], inputs[1]);
 });
 
 test('manual rebase previews exact current selection and applies only after confirmation', async () => {
@@ -2960,6 +2996,52 @@ test('removed items and a new session are not selected by an old queued reveal',
         else assert.notEqual(f.rows()[0].children[0],row);
         assert(!f.notices.some(message=>message.includes('Cannot resolve tree item')));
     }
+});
+
+test('switching review items reuses the current PDF and follows only the latest selection', async t => {
+    const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    f.cardsTransform=packet=>({...packet,sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'.codex-review/state.json'))).digest('hex')});
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    f.vscode.extensions={getExtension:()=>({})};
+    const configuration=f.vscode.workspace.getConfiguration;
+    f.vscode.workspace.getConfiguration=()=>({get:(key,fallback)=>key==='latexdiffPath'?'latexdiff':key==='latexmkPath'?'latexmk':configuration().get(key,fallback)});
+    let release,started,builds=0;const entered=new Promise(r=>started=r),gate=new Promise(r=>release=r),located=[];
+    t.mock.method(require('./pdf_navigation'),'locate',async(_v,_ctx,_meta,c,_anchors,valid)=>{if(valid())located.push(c.id);});
+    const digest=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+    f.pdfHook=async()=>{
+        builds++;if(builds===1){started();await gate;}
+        const directory=path.join(f.root,'.latex-build','review-diff'),pdf=path.join(directory,'review.pdf'),navigation=path.join(directory,'review.json'),comparison=path.join(directory,'comparison.json');
+        fs.mkdirSync(directory,{recursive:true});fs.writeFileSync(pdf.replace(/\.pdf$/,'.synctex.gz'),'sync','utf8');
+        const inputs={source_only:false,renderer:digest(fs.readFileSync(require.resolve('./review_pdf.py'))),
+            commands:['latexdiff','latexmk'],style:require('./review_style').defaults,files:{'paper.tex':digest(fs.readFileSync(f.file))},
+            items:Object.fromEntries(Object.entries(f.allCards).map(([id,card])=>[id,{version:card.version,option:'A',span:[card.source.start,card.source.end],payload:{after:card.options[0].after},deferred:card.edit.deferred,questions:card.edit.questions}]))};
+        fs.writeFileSync(comparison,JSON.stringify({navigation,inputs,dependencies:{},included_files:['paper.tex']}),'utf8');
+        return {shown_ids:['1','2'],inputs,navigationMetadata:{pdf,comparison,session:'batch',compare_id:null,pdf_digest:digest('viewer fixture'),synctex_digest:digest('sync'),
+            versions:{'1':'v1','2':'v1'},targets:{'1':{line:1},'2':{line:2}}}};
+    };
+    await f.ui.open(f.ui.records.get('1').c);await entered;
+    await f.ui.workbench.show(f.ui.records.get('2').c);release();await f.ui.whenPDFIdle();
+    assert.equal(builds,1);assert.deepEqual(located,['2']);
+    await f.ui.workbench.show(f.ui.records.get('1').c);await f.ui.whenPDFIdle();
+    assert.equal(builds,1,'unchanged source and choices must not restart the compiler');assert.deepEqual(located,['2','1']);
+    fs.appendFileSync(f.file,'\n% saved author change','utf8');f.value=fs.readFileSync(f.file,'utf8');for(const card of Object.values(f.allCards))card.source.text=f.value;
+    await f.ui.workbench.show(f.ui.records.get('2').c);await f.ui.whenPDFIdle();
+    assert.equal(builds,2,'changed source must invalidate the cached PDF');assert.equal(located.at(-1),'2');
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('switching to a pending item shares an already running accepted PDF build',async()=>{
+    const f=hostFixture({questionStore:true});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c=f.ui.records.get('1').c;await f.ui.preview(c);
+    let release,started,builds=0,request;const entered=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+    f.pdfHook=async args=>{builds++;request=args[args.indexOf('--request-file')+1];started();await gate;};
+    await f.ui.accept({...c,option:'A'});await f.ui.whenPDFPrepared();await entered;
+    const before=fs.readFileSync(request,'utf8');f.vscode.extensions={getExtension:()=>({})};
+    await f.ui.workbench.show(f.ui.records.get('2').c);
+    release();await f.ui.whenPDFIdle();
+    assert.equal(builds,1);assert.equal(fs.readFileSync(request,'utf8'),before);
+    f.context.subscriptions.forEach(item=>item.dispose());
 });
 
 test('rapid item switches select the latest live row after an in-flight reveal', async () => {

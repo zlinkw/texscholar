@@ -291,6 +291,8 @@ function createInlineReview(vscode, context, execute = run) {
     const uncertainBatches = new Map();
     const uncertaintyKey = c => JSON.stringify([c.repo,c.owner,c.session]);
     const previewChoices = new Map(), workbenchPDFStatus = new Map(), pdfIntents = new Map();
+    const previewRuns = new Map();
+    let followedPDF;
     let latestReviewState, latestReviewScope, questionLocations = new Map();
     const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
     const pdfKey = (c, session, id = c.id) => JSON.stringify([c.repo, c.owner, session, id]);
@@ -552,7 +554,10 @@ function createInlineReview(vscode, context, execute = run) {
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
     }
     function selectReviewItem(c, activeChange = true) {
-        if (activeChange) listActiveSession = batch;
+        if (activeChange) {
+            listActiveSession = batch;
+            followReviewPDF(c);
+        }
         pendingListSelection = {c, session:batch};
         const revealLatest = async () => {
             const selected = pendingListSelection; pendingListSelection = undefined;
@@ -984,6 +989,7 @@ function createInlineReview(vscode, context, execute = run) {
         renderedOwnerHash = state.sha256;
         const synchronizedIds = new Set([...synchronizedVersions].filter(([id, version]) => records.get(id)?.c.version === version).map(([id]) => id));
         workbench.sync(new Map(records), c, synchronizedIds);
+        if (presentationChanged && workbench.active && records.has(workbench.active.id)) followReviewPDF(workbench.active);
         for (const id of synchronizedIds) synchronizedVersions.delete(id);
         for (const [id, version] of synchronizedVersions) if (state.edits[id]?.versions.at(-1) !== version) synchronizedVersions.delete(id);
         if (!automatic) translateTitles(c, state);
@@ -1497,6 +1503,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (seen.has(key)) return; seen.add(key);
             const edit=state.edits[key]; if (!edit) {related[key]=null;return;}
             const {source_match,response_readiness,...stored}=edit;
+            if (key === id && ignoreSource && card.block) delete stored.anchor;
             const source=key!==id && edit.status==='accepted' && state.acceptance_dependencies?.[key]===true ? undefined :
                 key===id ? state.sources?.[edit.file] : state.acceptance_sources ? state.acceptance_sources[edit.file] : state.sources?.[edit.file];
             related[key]={edit:stored,source:key===id && (ignoreSource || card.block) ? undefined : source,
@@ -1508,12 +1515,13 @@ function createInlineReview(vscode, context, execute = run) {
         const resolvedExcerpts=excerptViews && (card.excerpt_files || []).every(file=>excerptViews.some(view=>view.file===file));
         const excerpts=resolvedExcerpts ? excerptViews : Object.fromEntries((card.excerpt_files || []).map(file=>[file,state.excerpt_sources?.[file]]));
         const options=card.options?.map(({changes,scope,fact_changes,...option})=>option);
-        const source=card.source && {side:card.source.side,
+        const source=card.source && !(ignoreSource && card.block) && {side:card.source.side,
             start:card.block ? card.source.start-card.block.start : card.source.start,
             end:card.block ? card.source.end-card.block.start : card.source.end};
         let block=card.block;
         if(block) {
             const {start,end,marker_start,marker_end,source_revision,...stable}=block;
+            if (ignoreSource) delete stable.text;
             block=stable;
         }
         return JSON.stringify({related,excerpts,version:card.version,original:card.original,
@@ -1554,6 +1562,18 @@ function createInlineReview(vscode, context, execute = run) {
         file:record.data.edit.file,source:record.data.source.text,snapshot:acceptanceSnapshot({...latestReviewState,
             edits:{...latestReviewState.edits,[item.id]:record.data.edit},sources:{...latestReviewState.sources,[record.data.edit.file]:record.data.source.text}},item.id,record.data)});
     const intentKey = (c,session) => JSON.stringify([c.repo,c.owner,session,c.id]);
+    function advanceOwnAcceptance(row, before, after) {
+        const id = row.item.id, edit = after?.edits?.[id], card = after?.cards?.[id];
+        if (!before?.sources || !after?.sources || before.session !== after.session || !edit || !OPEN.has(edit.status) ||
+            edit.versions.at(-1) !== row.item.version || row.snapshot !== acceptanceSnapshot(before,id,before.cards?.[id]) ||
+            acceptanceSnapshot(before,id,before.cards[id],true) !== acceptanceSnapshot(after,id,card,true)) return;
+        if (card.block) for (const state of [before,after]) {
+            const current = state.cards[id], source = Array.from(state.sources[edit.file]);
+            if (source.slice(current.block.start,current.block.end).join('') !== current.block.text ||
+                source.slice(current.source.start,current.source.end).join('') !== current[current.source.side]) return;
+        }
+        row.sha256 = after.sha256; row.source = after.sources[edit.file]; row.snapshot = acceptanceSnapshot(after,id,card);
+    }
     function acceptPending(c, id) {
         const target={...c,id},record=records.get(id),version=record?.c.version || c.version;
         const pending=acceptanceIntents.get(intentKey(target,batch));
@@ -1580,6 +1600,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const checkCancelled=()=>{if(run.cancelled) {const error=new Error(run.cancelled);error.cancelled=true;throw error;}};
                 // A cancelled read-only wait can yield its turn, but never bypass the prior write.
                 const previous=await priorWrite;run.releaseWaiting=()=>finishWrite();checkCancelled();await waitForIdle();checkCancelled();
+                if (previous?.after) for (const row of run.entries) advanceOwnAcceptance(row,previous.before,previous.after);
                 verify();if (uncertainBatches.has(uncertaintyKey(run))) throw new Error('上一批结果尚未确认；请在审核页点击“核对刚才这批”。本批未执行。');
                 let items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
                 let fresh=previous?.after;
@@ -1609,17 +1630,11 @@ function createInlineReview(vscode, context, execute = run) {
                 return await exclusive(async release=>{
                     const completed=(saved,state)=>{
                     const after=saved.cards_packet;
-                    if (after && after.sources && after.edits && state.sources && after.session===run.session) for(const pending of acceptanceIntents.values()) {
-                        const edit=after.edits[pending.item.id], file=pending.file;
-                        if (pending.session===run.session && sameFile(pending.item.repo,run.repo) && pending.item.owner===run.owner &&
-                            (state.cards?.[pending.item.id]?.block || pending.source===state.sources[file]) && typeof after.sources[file]==='string' &&
-                            edit && OPEN.has(edit.status) && edit.versions.at(-1)===pending.item.version &&
-                            pending.snapshot===acceptanceSnapshot(state,pending.item.id,state.cards?.[pending.item.id]) &&
-                            acceptanceSnapshot(state,pending.item.id,state.cards?.[pending.item.id],true)===acceptanceSnapshot(after,pending.item.id,after.cards?.[pending.item.id],true)) {
-                            pending.sha256=after.sha256;pending.source=after.sources[file];pending.snapshot=acceptanceSnapshot(after,pending.item.id,after.cards[pending.item.id]);
-                        }
+                    if (after?.session===run.session) for(const pending of acceptanceIntents.values()) {
+                        if (pending.session===run.session && sameFile(pending.item.repo,run.repo) && pending.item.owner===run.owner)
+                            advanceOwnAcceptance(pending,state,after);
                     }
-                        release();finishWrite({before:state.sha256,sources:state.sources,after:saved.cards_packet});
+                        release();finishWrite({before:state,after:saved.cards_packet});
                     };
                     try {return await acceptBatch(items,run.session,verify,false,completed,guard);}
                     catch(error) {
@@ -1642,7 +1657,10 @@ function createInlineReview(vscode, context, execute = run) {
                 if(run.cancelled && !run.started) {const cancelled=new Error(run.cancelled);cancelled.cancelled=true;throw cancelled;}
                 throw error;
             }
-            finally {writingAcceptances.delete(run);for(const row of run.entries) clearIntent(row);queueChanged();}
+            finally {
+                writingAcceptances.delete(run);for(const row of run.entries) clearIntent(row);queueChanged();
+                if (workbench.active && records.has(workbench.active.id) && !pdfNavigation(workbench.active,batch)) followReviewPDF(workbench.active);
+            }
         })();
     }
     function enqueueAcceptance(arg) {
@@ -1772,7 +1790,7 @@ function createInlineReview(vscode, context, execute = run) {
     const workbench = require('./review_workbench').createWorkbench(vscode, context, {
         toolbar: () => vscode.workspace.getConfiguration('localLatex').inspect('reviewToolbar')?.globalValue,
         saveToolbar: value => vscode.workspace.getConfiguration('localLatex').update('reviewToolbar', value, vscode.ConfigurationTarget.Global),
-        style, read: c => readCurrent(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption, activeChanged: selectReviewItem,
+        style, read: c => currentFromRecords(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption, activeChanged: selectReviewItem,
         modeChanged: () => {
             updateList();
         },
@@ -2035,8 +2053,92 @@ function createInlineReview(vscode, context, execute = run) {
         workbenchPDFStatus.set(choiceKey(c), {version: c.version, option, text});
         workbench.status(c, text);
     }
+    function followReviewPDF(c) {
+        if (!vscode.extensions?.getExtension('james-yu.latex-workshop')) return;
+        followedPDF = {c, session:pdfSession(c)};
+        if (!config().get('reviewPDF.followPreview', true) || !records.get(c.id)?.data.source_match) return;
+        // The saved decision will schedule the next PDF after refreshing its cards.
+        // Switching cards must neither wait for that write nor build its old source.
+        const queued = queueState(c);
+        if (queued.pending || queued.writing) return;
+        const task = requestWorkbenchPDF(c, selectedOption(c), false, false);
+        acceptedPDFPreparations.add(task);
+        task.finally(() => acceptedPDFPreparations.delete(task));
+    }
+    async function locateFollowedPDF(navigation) {
+        const target = followedPDF;
+        if (!target || !config().get('reviewPDF.followPreview', true)) return;
+        const {c,session} = target;
+        const valid = () => followedPDF === target && pdfSession(c) === session &&
+            workbench.active?.repo === c.repo && workbench.active?.owner === c.owner &&
+            workbench.active?.id === c.id && workbench.active?.version === c.version && !acceptPending(c,c.id);
+        if (!valid()) return;
+        const meta = JSON.parse(await fs.readFile(navigation, 'utf8'));
+        if (meta.versions?.[c.id] !== c.version || !meta.targets?.[c.id]) return;
+        try {await require('./pdf_navigation').locate(vscode, context, navigation, {...c,option:selectedOption(c)}, [meta.pdf], valid);}
+        catch (error) {if (valid()) throw error;}
+    }
+    async function currentPreview(c, compare) {
+        const navigation = pdfNavigation(c, pdfSession(c));
+        if (!navigation) return;
+        try {
+            const meta = JSON.parse(await fs.readFile(navigation, 'utf8'));
+            if (meta.session !== pdfSession(c) || !meta.comparison || meta.compare_id !== (compare ? c.id : null)) return;
+            const relative = path.relative(c.repo, meta.comparison);
+            if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..'+path.sep)) throw new Error('PDF 缓存路径越出论文目录。');
+            const result = JSON.parse(await fs.readFile(meta.comparison, 'utf8')), inputs = result.inputs;
+            if (!inputs || inputs.source_only || !sameFile(result.navigation,navigation)) return;
+            const cfg = config(), appearance = style();
+            if (reviewStyle.pdfKeys.some(key => inputs.style[key] !== appearance[key]) ||
+                inputs.commands[0] !== cfg.get('latexdiffPath') || inputs.commands.at(-1) !== cfg.get('latexmkPath')) return;
+            const digest = raw => crypto.createHash('sha256').update(raw).digest('hex');
+            if (inputs.renderer !== digest(await fs.readFile(path.join(__dirname,'review_pdf.py')))) return;
+            if (digest(await fs.readFile(path.join(c.repo,c.owner))) !== latestReviewState?.sha256) return;
+            const pending = orderedRecords().filter(row => row.c.repo === c.repo && row.c.owner === c.owner &&
+                (result.included_files.includes(row.data.edit.file) || inputs.items[row.c.id]));
+            if (pending.length !== Object.keys(inputs.items).length || pending.some(row => {
+                const saved = inputs.items[row.c.id];
+                const source = row.data.source;
+                let start = source.start, end = source.end;
+                if (c.owner !== '.codex-review/state.json') {
+                    const view = positions.view(source.text);
+                    if (!view) return true;
+                    if (view.end !== undefined) {
+                        const boundary = Array.from(source.text.slice(0,view.end)).length;
+                        const removed = Array.from(source.text.slice(view.start,view.end)).length;
+                        if (start >= boundary) start -= removed;
+                        if (end >= boundary) end -= removed;
+                    }
+                }
+                return !saved || saved.version !== row.c.version || saved.option !== selectedOption(row.c) ||
+                    saved.span[0] !== start || saved.span[1] !== end ||
+                    saved.payload.after !== row.data.options.find(option=>option.label===saved.option)?.after ||
+                    saved.deferred !== row.data.edit.deferred || JSON.stringify(saved.questions) !== JSON.stringify(row.data.edit.questions || []);
+            })) return;
+            for (const [file, expected] of Object.entries(inputs.files)) {
+                cleanBuffers(c,file);
+                const name = path.join(c.repo,file);
+                const rel = path.relative(c.repo,name);
+                if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..'+path.sep)) throw new Error('PDF 源码路径越出论文目录。');
+                let raw = await fs.readFile(name);
+                if (/\.tex$/i.test(file)) {
+                    const text = raw.toString('utf8').replace(/^\uFEFF/, '');
+                    raw = c.owner === '.codex-review/state.json' ? text : positions.view(text)?.body;
+                    if (raw === undefined) return;
+                }
+                if (digest(raw) !== expected) return;
+            }
+            for (const [file, stamp] of Object.entries(result.dependencies)) {
+                const stat = await fs.stat(file, {bigint:true});
+                if (Number(stat.mtimeNs) !== stamp[0] || Number(stat.size) !== stamp[1]) return;
+            }
+            if (digest(await fs.readFile(meta.pdf)) !== meta.pdf_digest || digest(await fs.readFile(meta.pdf.replace(/\.pdf$/i,'.synctex.gz'))) !== meta.synctex_digest) return;
+            if (!inputs.items[c.id] || meta.versions[c.id] !== c.version) return;
+            return navigation;
+        } catch (error) {if (error.code !== 'ENOENT') throw error;}
+    }
     async function resolvePDFDocument(c, sourceOnly = false) {
-        const data = sourceOnly ? await backend(c, ['inspect', '--id', c.id, '--source']) : await current(c);
+        const data = sourceOnly ? await backend(c, ['inspect', '--id', c.id, '--source']) : await currentFromRecords(c);
         if (sourceOnly) cleanBuffers(c, data.edit.file);
         const registered = await require('./document_roles').confirmedRoot(vscode, c.repo, path.join(c.repo, data.edit.file), execute, context.globalStorageUri?.fsPath);
         if (registered) return registered;
@@ -2178,6 +2280,43 @@ function createInlineReview(vscode, context, execute = run) {
         return allPDFUpdate.get(key);
     }
     async function requestWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
+        previewChoices.set(choiceKey(c), {version:c.version,option});
+        if (!force && !config().get('reviewPDF.followPreview',true)) {
+            pdfStatus(c,sourceOnly ? '正式 PDF 待更新' : 'PDF 待更新：'+c.id+' · '+option);
+            return;
+        }
+        const intentKey = (sourceOnly ? 'source|' : '') + c.repo;
+        try {
+            const before = pdfIntents.get(intentKey), session = pdfSession(c);
+            const cached = !force && !sourceOnly && await currentPreview(c,compare);
+            if (pdfSession(c) !== session || pdfIntents.get(intentKey) !== before) return;
+            if (cached) {
+                pdfStatus(c,'PDF 最新');
+                await locateFollowedPDF(cached);
+                return;
+            }
+            if (!force && !sourceOnly && !compare) {
+                const navigation = pdfNavigation(c,session);
+                const document = navigation && JSON.parse(await fs.readFile(navigation,'utf8')).document;
+                const choices = Object.fromEntries(orderedRecords().filter(row=>row.c.repo===c.repo && row.c.owner===c.owner)
+                    .map(row=>[row.c.id,{version:row.c.version,option:selectedOption(row.c)}]));
+                const automatic = [...automaticPDFIntents.values()].find(run=>run.task && run.session===session && run.sha256===latestReviewState?.sha256 &&
+                    document && sameFile(run.document,document) && JSON.stringify(run.choices)===JSON.stringify(choices));
+                if (automatic) return automatic.task;
+            }
+            const signature = JSON.stringify([c.owner,session,latestReviewState?.sha256,sourceOnly,compare ? c.id : null,
+                records.get(c.id)?.data.edit.file,orderedRecords().map(row=>[row.c.id,row.c.version,selectedOption(row.c)]),style()]);
+            const running = previewRuns.get(intentKey);
+            if (!force && running?.signature === signature && running.intent === pdfIntents.get(intentKey)) return running.task;
+            const task = buildWorkbenchPDF(c,option,compare,force,sourceOnly);
+            const entry = {signature,task,intent:pdfIntents.get(intentKey)};
+            previewRuns.set(intentKey,entry);
+            try {await task;} finally {if (previewRuns.get(intentKey) === entry) previewRuns.delete(intentKey);}
+        } catch(error) {
+            if (!followedPDF || followedPDF.c.id === c.id) pdfStatus(c,'PDF 更新或定位失败：'+error.message);
+        }
+    }
+    async function buildWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
         const session = pdfSession(c);
         const intentKey = (sourceOnly ? 'source|' : '') + c.repo;
         let intent;
@@ -2282,8 +2421,9 @@ function createInlineReview(vscode, context, execute = run) {
             const choices=Object.fromEntries(orderedRecords().filter(r=>r.c.repo===c.repo && r.c.owner===c.owner).map(r=>[r.c.id,{version:r.c.version,option:selectedOption(r.c)}]));
             try {const info=await fs.lstat(file); if (!info.isFile() || info.isSymbolicLink()) throw new Error('PDF 请求目标不是普通文件。');} catch (error) {if (error.code !== 'ENOENT') throw error;}
             await fs.writeFile(file,JSON.stringify({token,choices,compare_id:null}),'utf8');
-            automaticPDFIntents.set(file,{repo:c.repo,document,file,token});
-            return {file,token};
+            const intent={repo:c.repo,document,file,token,session:pdfSession(c),sha256:latestReviewState?.sha256,choices};
+            automaticPDFIntents.set(file,intent);
+            return intent;
         });
     }
     function scheduleAcceptedPDF(c, navigation, session) {
@@ -2304,7 +2444,7 @@ function createInlineReview(vscode, context, execute = run) {
             for (const record of records.values()) if (pdfNavigation(record.c, session) === navigation)
                 pdfStatus(record.c, text);
         };
-        schedulePDF(saved.document, async isCurrent => {
+        const task = schedulePDF(saved.document, async isCurrent => {
             if (!config().get('reviewPDF.autoUpdateAfterAccept', true) || pdfSession(c) !== session) return;
             status('接收已保存；PDF 正在后台更新');
             const valid=()=>isCurrent() && pdfSession(c)===session && config().get('reviewPDF.autoUpdateAfterAccept',true);
@@ -2319,6 +2459,8 @@ function createInlineReview(vscode, context, execute = run) {
                 throw error;
             }
         }, c.repo).catch(() => {}); // The active build above reports failure once, including coalesced waiters.
+        intent.task = task;
+        task.finally(() => {if (intent.task === task) intent.task = undefined;});
     }
     async function preview(arg) {
         const c = contextFor(arg), intent = pdfIntents.get(c.repo);
@@ -2369,6 +2511,10 @@ function createInlineReview(vscode, context, execute = run) {
                 if (context.workspaceState) await context.workspaceState.update('reviewPDFs', [...new Set([...context.workspaceState.get('reviewPDFs', []), result.pdf])]);
             } else if (!automatic) vscode.window.showInformationMessage(sourceOnly ? '正式源码 PDF 已更新；不含未接收候选。' : result.reused_pdf ? '审核内容未变化，已复用核验后的 PDF，没有重新编译。'
                 : '已更新同一份审核 PDF；现有预览窗口会重新加载。窗口已关闭时，可用“重新打开审核 PDF 窗口”。');
+            if (result.navigation && !sourceOnly && isCurrent()) {
+                try {await locateFollowedPDF(result.navigation);}
+                catch (error) {if (isCurrent()) vscode.window.showErrorMessage('PDF 已更新，但定位失败：'+error.message);}
+            }
         });
     }
     async function reopenPreview(target) {

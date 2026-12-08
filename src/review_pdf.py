@@ -814,7 +814,11 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
                   u['end'] - len(u['text']) + len(u['text'].rstrip()))
                  for u in _unit_spans(before, containers=containers) if u['text'].strip()]
     windows = []
-    for edit in sorted(edits, key=lambda e: e['start']):
+    ordered = sorted(edits, key=lambda e: (e['start'], e['end']))
+    for left, right in zip(ordered, ordered[1:]):
+        if right['start'] < left['end']:
+            raise ValueError('审核项实际修改范围重叠：' + left['id'] + '、' + right['id'])
+    for edit in ordered:
         start, end = edit['start'] - offset, edit['end'] - offset
         touched = [(a, b) for a, b in originals
                    if max(a, start) < min(b, end) or start == end and a < start < b]
@@ -823,10 +827,6 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
         a, b = min(a, start), max(b, end)
         if windows and (a < windows[-1]['end'] or a == b == windows[-1]['start'] == windows[-1]['end']):
             previous = windows[-1]
-            ids = list(dict.fromkeys([e['id'] for e in previous['edits']] + [edit['id']]))
-            if len(ids) > 1:
-                raise ValueError('同一原文审核单元涉及多个待审编号：' + '、'.join(ids)
-                                 + '。请在论文会话中统一为一次修改，再分别关联审稿意见；未合并候选或修改决定。')
             previous['end'] = max(previous['end'], b)
             previous['edits'].append(edit)
         else:
@@ -838,17 +838,23 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
             text = before[cursor:a]
             yield {'kind': 'equal', 'before': text, 'after': text, 'ids': []}
         old, new = before[a:b], before[a:b]
-        for edit in sorted(window['edits'], key=lambda e: e['start'], reverse=True):
+        for edit in reversed(sorted(window['edits'], key=lambda e: (e['start'], e['end']))):
             start, end = edit['start'] - offset - a, edit['end'] - offset - a
             new = new[:start] + edit['item']['after'] + new[end:]
         # Decision scope is independent of PDF scope. Unchanged sentences are
         # emitted once; only adjacent changed prose shares a comparison pair.
         units = []
-        edit = window['edits'][0]
+        edit = next((e for e in window['edits'] if e['item'].get('comparison_options')), window['edits'][0])
         variants = edit['item'].get('comparison_options')
         if variants:
-            start, end = edit['start'] - offset - a, edit['end'] - offset - a
-            variants = [{**o, 'after': old[:start] + o['after'] + old[end:]} for o in variants]
+            rendered = []
+            for option in variants:
+                text = old
+                for peer in reversed(window['edits']):
+                    start, end = peer['start'] - offset - a, peer['end'] - offset - a
+                    text = text[:start] + (option['after'] if peer is edit else peer['item']['after']) + text[end:]
+                rendered.append({**option, 'after': text})
+            variants = rendered
         if edit.get('whole_response'):
             changes = [{'kind':'replace', 'before':old, 'after':new, **({'variants':variants} if variants else {})}]
         else:
@@ -863,7 +869,9 @@ def review_units(before, edits, offset=0, *, containers=PROSE_CONTAINERS):
             units.append(unit)
         position = a
         for unit in units:
-            unit['ids'] = [] if unit['kind'] == 'equal' else [window['edits'][0]['id']]
+            unit['ids'] = [] if unit['kind'] == 'equal' else list(dict.fromkeys(e['id'] for e in window['edits']))
+            if variants:
+                unit['variant_id'] = edit['id']
             unit['addition_only'] = not unit['before'].strip() and bool(unit['after'].strip())
             unit['deletion_only'] = bool(unit['before'].strip()) and not unit['after'].strip()
             unit['change_type'], unit['paragraph_start'] = presentation_type(before, position, position + len(unit['before']), unit['before'], unit['after'], containers=containers)
@@ -1180,6 +1188,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 re.search(r'\n[ \t\r]*\n|\\par\b|\\begin\{(?:itemize|enumerate|description)\}', visible_tex(value))
                 for value in [item['before'], item['after'], *[o['after'] for o in item.get('comparison_options', [])]])
             grouped.setdefault(rel, []).append({'id': id__, 'start': start, 'end': end, 'item': item,
+                                               'block_id': edit.get('block_id'),
                                                'deferred': edit.get('deferred', False), 'whole_response': whole_response})
     header, reused_fragments = None, 0
     for rel, edits in grouped.items():
@@ -1245,7 +1254,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 elif span['edit']['start'] >= b:
                     span['start'] = max(span['start'], b)
         slots = [span['start'] for span in spans if span['slot']]
-        if len(slots) != len(set(slots)):
+        slot_blocks = {}
+        for span in spans:
+            if span['slot']:
+                slot_blocks.setdefault(span['start'],set()).add(span['edit']['block_id'])
+        if any(len(identities) > 1 for identities in slot_blocks.values()):
             raise ValueError('空插入槽与另一审核项的实际修改范围重叠；已保留原 PDF，请核对范围。')
         stack, container_ranges, cursor = [], [], 0
         split_context = bool(slots) or any(span['edit'].get('whole_response') for span in spans)
@@ -1302,7 +1315,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                         span['end'] = closing
         for span in sorted(spans, key=lambda s: (s['start'], not s['slot'])):
             a, b, slot, edit = span['start'], span['end'], span['slot'], span['edit']
-            if blocks and a <= blocks[-1]['end'] and not (slot or blocks[-1]['slot']):
+            same_slot = blocks and slot and blocks[-1]['slot'] and a == b == blocks[-1]['start'] == blocks[-1]['end']
+            if blocks and (same_slot or a <= blocks[-1]['end'] and not (slot or blocks[-1]['slot'])):
                 blocks[-1]['end'] = max(blocks[-1]['end'], b); blocks[-1]['edits'].append(edit)
             else:
                 blocks.append({'start': a, 'end': b, 'edits': [edit], 'slot': slot})
@@ -1318,7 +1332,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     continue
                 label = ','.join(unit['ids'])
                 if unit.get('variants'):
-                    selected_label = inputs['items'][unit['ids'][0]]['option']
+                    selected_label = inputs['items'][unit['variant_id']]['option']
                     new_sentence = next(o['after'] for o in unit['variants'] if o['label'] == selected_label)
                 name = 'item-' + label + '-' + str(n)
                 tasks = [differences.submit(delta_fragment, old, new, preamble, source_dir / relative.parent, out, name + '-' + side, latexdiff, previous_diff, assert_request if request_file else None)
@@ -1358,10 +1372,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     '_': r'\_', '%': r'\%', '^': r'\textasciicircum{}', '~': r'\textasciitilde{}'}[m[0]], text)
                 association = ', '.join(map(escaped, question_ids)) if question_ids else 'No linked question'
                 type_label = (r'\P{} ' if unit['paragraph_start'] else '') + unit['change_type']
-                selected_label = inputs['items'][unit['ids'][0]]['option']
-                option_label = ' / ' + ','.join(o['label'] for o in variants) + ' (original vs ' + selected_label + ')' if variants else ' / ' + selected_label
-                entry = review.state['edits'][unit['ids'][0]]
-                option_label += ' / v' + str(entry.get('generation', len(entry['versions'])))
+                selected_label = inputs['items'][unit.get('variant_id', unit['ids'][0])]['option']
+                multiple = len(unit['ids']) > 1
+                option_label = ' / ' + ','.join(o['label'] for o in variants) + ' (original vs ' + selected_label + ')' if variants else ' / ' + ', '.join(
+                    (id__ + ':' if multiple else '') + inputs['items'][id__]['option'] for id__ in unit['ids'])
+                option_label += ' / ' + ', '.join((id__ + ':' if multiple else '') + 'v' + str(review.state['edits'][id__].get('generation', len(review.state['edits'][id__]['versions']))) for id__ in unit['ids'])
                 chunks.append('\n\n% TEXSCHOLAR-SYNC-BEGIN ' + label + '\n\\par\\smallskip\\noindent\\textbf{[' + label + ']}\\enspace{\\footnotesize ' + option_label + ' | ' + type_label + ' | ' + association
                               + '}\\par\\nobreak\n\\begin{codexreviewold}\n' + old_marked
                               + '\n\\end{codexreviewold}\n\\par\\nobreak\\smallskip\\noindent{\\color[rgb]{0.65,0.65,0.65}\\rule{\\linewidth}{0.3pt}}\\par\\nobreak\\smallskip\n'
@@ -1461,8 +1476,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         review_lines, active_id, active_option = {}, None, None
         for line, row in enumerate(content.splitlines(), 1):
             if row.startswith('% TEXSCHOLAR-SYNC-BEGIN '):
-                active_id = row.split()[-1]
+                active_ids = row.split()[-1].split(',')
+                active_id = compare_id if compare_id in active_ids else active_ids[0]
                 active_option = inputs['items'][active_id]['option']
+                for item_id in active_ids:
+                    targets.setdefault(item_id, {'file': str(tex), 'line': line + 1})
             if row.startswith('% TEXSCHOLAR-OPTION ') and active_id:
                 active_option = row.split()[-1]
                 option_targets.setdefault(active_id, {}).setdefault(active_option, {'file': str(tex), 'line': line + 1})
@@ -1485,6 +1503,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         stream.write(sync_raw)
         temporary_sync = Path(stream.name)
     nav = {'pdf': str(pdf), 'document': str(document), 'state': review.state_rel, 'pdf_digest': digest(pdf_raw), 'synctex_digest': digest(sync_raw),
+           'session': review.state.get('session'), 'comparison': str(out / 'comparison.json'),
            'reverse': reverse, 'compiled_pdf': str(pdf_dir / 'review.pdf'), 'targets': targets,
            'versions': {id__: review.state['edits'][id__]['versions'][-1] for id__ in shown},
            'options': {id__: inputs['items'][id__]['option'] for id__ in shown}, 'compare_id': compare_id, 'option_targets': option_targets}

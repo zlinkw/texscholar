@@ -111,7 +111,7 @@ class ReviewUnits(unittest.TestCase):
             self.assertEqual(edits, original)
             extra = {'id': 'd', 'start': text.index('weak'), 'end': text.index('weak') + 4,
                      'item': {'after': 'uncertain'}}
-            with self.assertRaisesRegex(ValueError, '同一原文.*b.*d'):
+            with self.assertRaisesRegex(ValueError, '实际修改范围重叠.*b.*d'):
                 list(review_units(text, edits + [extra], containers=containers))
 
     def test_only_literal_argument_free_formatting_wrappers_are_text_containers(self):
@@ -196,9 +196,24 @@ class ReviewUnits(unittest.TestCase):
         self.assertEqual([u['kind'] for u in _unit_spans(text)], ['heading', 'prose', 'environment', 'prose'])
         self.assertEqual(edits, original)
         self.assertEqual(''.join(u['before'] for u in units), text)
-        with self.assertRaisesRegex(ValueError, '同一原文.*8.*10'):
+        with self.assertRaisesRegex(ValueError, '实际修改范围重叠.*8.*10'):
             extra = {'id': '10', 'start': text.index('sentence'), 'end': text.index('sentence') + len('sentence'), 'item': {'after': 'clause'}}
             list(review_units(text, [edits[1], extra]))
+
+    def test_independent_items_share_a_sentence_and_compare_the_selected_item(self):
+        text = 'The model is strong and fast. Tail stays.'
+        edits = [{'id': str(i+1), 'start': text.index(old), 'end': text.index(old)+len(old), 'item': {'after': new}}
+                 for i,(old,new) in enumerate([('strong','reliable'),('fast','efficient')])]
+        edits[1]['item']['comparison_options'] = [{'label': label, 'after': word}
+                                                 for label,word in zip('ABC',['efficient','quick','compact'])]
+        units = list(review_units(text, edits))
+        changed = [unit for unit in units if unit['kind'] != 'equal']
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(changed[0]['ids'], ['1','2'])
+        self.assertEqual(changed[0]['variant_id'], '2')
+        self.assertEqual(''.join(unit['before'] for unit in units), text)
+        self.assertEqual([option['after'].strip() for option in changed[0]['variants']],
+                         ['The model is reliable and efficient.', 'The model is reliable and quick.', 'The model is reliable and compact.'])
 
     def test_parallel_options_keep_equal_sentences_and_math_once(self):
         from review_pdf import parallel_changes
@@ -351,9 +366,9 @@ class ReviewUnits(unittest.TestCase):
         self.assertTrue(changes[3]['addition_only'])
         self.assertEqual(''.join(u['after'] for u in units).count('Tail stays.'), 1)
 
-    def test_two_ids_in_one_original_sentence_are_reported_not_silently_aggregated(self):
-        with self.assertRaisesRegex(ValueError, '同一原文.*1.*2'):
-            self.changes('The model is strong and fast.', [('1', 'strong', 'reliable'), ('2', 'fast', 'compact')])
+    def test_two_independent_ids_share_display_without_merging_decisions(self):
+        units = self.changes('The model is strong and fast.', [('1', 'strong', 'reliable'), ('2', 'fast', 'compact')])
+        self.assertEqual([(u['ids'],u['after']) for u in units], [(['1','2'],'The model is reliable and compact.')])
 
     def test_legend_follows_title_once_and_ignores_commented_title(self):
         for newline in ['\n', '\r\n']:
@@ -366,6 +381,53 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_same_slot_insertions_share_a_pdf_in_source_acceptance_order(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review(); text=r.read('main.tex'); point=text.index('Unchanged context after.')
+        changed,block=r.prepare_block({'file':'main.tex','kind':'slot','start':point,'end':point,'source_revision':r.source_digest(text)}); r.persist(changed,digest(r.raw))
+        ids=[]
+        for after in ['First addition.\n','Second addition.\n']:
+            r=review(); changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'','after':after}); r.persist(changed,digest(r.raw)); ids.append(item['id'])
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',self.root/'main.tex',ids[0],review().inspect(ids[0])['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        content=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
+        self.assertLess(content.index('First addition.'),content.index('Second addition.'))
+        self.assertEqual(set(result['shown_ids']),set(ids))
+
+    def test_same_sentence_candidates_compile_navigate_and_accept_independently(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        from review_blocks import without_markers
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)}); r.persist(changed,digest(r.raw))
+        ids=[]
+        for before,words in [('strong',['reliable','robust','compact']),('fast',['efficient','quick','rapid'])]:
+            r=review(); changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':before,
+                'options':[{'label':label,'after':word,'reason':label} for label,word in zip('ABC',words)]}); r.persist(changed,digest(r.raw)); ids.append(item['id'])
+        main=self.root/'main.tex'; main.write_bytes(without_markers(review().read('main.tex')).encode('utf-8'))
+        def build(id_, compare=None, accepted=False):
+            with patch('review_pdf.prune_build_cache',return_value=[]):
+                return preview(self.root,'.codex-review/state.json',main,id_,review().inspect(id_)['version'],'missing-git',
+                    str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)),compare_id=compare,refresh_accepted=accepted)
+        result=build(ids[1],ids[1]); nav=json.loads(Path(result['navigation']).read_text(encoding='utf-8'))
+        self.assertEqual(set(result['shown_ids']),set(ids))
+        self.assertTrue(set(ids)<=set(nav['targets']))
+        self.assertEqual(set(nav['option_targets'][ids[1]]),set('ABC'))
+        content=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
+        for word in ['reliable','efficient','quick','rapid']: self.assertIn(word,content)
+        for id_ in ids:
+            r=review(); changed,_=r.decide([id_],[],{id_:r.inspect(id_)['version']},option='A'); r.persist(changed,digest(r.raw))
+            result=build(id_,accepted=True)
+        self.assertEqual(result['shown_ids'],[])
+        content=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
+        self.assertIn('The model is reliable and efficient.',content)
+        self.assertIn('The model is reliable and efficient.',review().read('main.tex'))
+
     def test_prior_macro_group_does_not_capture_response_context(self):
         from unittest.mock import patch
         from source_review import Review, digest, Conflict
