@@ -835,8 +835,30 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r=review(); updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'fast','after':'efficient'}); r.persist(updated,digest(r.raw))
         file=self.root/'main.tex'; file.write_bytes(file.read_bytes().replace(b'strong',b'very reliable'))
         r=review(); card=r.inspect(item['id'],source=True); self.assertTrue(card['source_match'])
+        version = card['version']; generation = r.state['edits'][item['id']]['generation']
+        updated, synced = r.sync_saved({'main.tex':r.source_digest(r.read('main.tex'))})
+        self.assertTrue(synced['changed']); self.assertEqual(synced['conflicts'], [])
+        r.persist(updated,digest(r.raw)); r=review(); card=r.inspect(item['id'],source=True)
+        self.assertEqual(card['version'], version)
+        self.assertEqual(r.state['edits'][item['id']]['generation'], generation)
         updated,_=r.decide([item['id']],[],{item['id']:card['version']}); r.persist(updated,digest(r.raw))
         self.assertIn('very reliable and efficient',review().read('main.tex'))
+
+    def test_single_paragraph_replacement_keeps_source_boundary_line_breaks(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        def apply(method, *args):
+            r=review(); changed,result=getattr(r,method)(*args); r.persist(changed,digest(r.raw)); return result
+        r=review(); text=r.read('main.tex'); start=text.index('The model is strong and fast.')
+        end=text.index('\n',start)+1; original=text[start:end]
+        block=apply('prepare_block',{'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        item=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                              'before':original,'after':'The model is reliable and efficient.\n\n'})
+        r=review(); candidate=r.contents(r.state['edits'][item['id']]['versions'][-1],'candidate.tex')
+        self.assertEqual(candidate.replace('\r\n','\n'),'The model is reliable and efficient.\n')
+        updated,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]})
+        r.persist(updated,digest(r.raw)); result=review().read('main.tex')
+        self.assertNotIn('\n\nThe model is reliable and efficient.\n\n',result)
 
     def test_explicitly_restore_a_missing_block_identity(self):
         from review_blocks import index
@@ -1500,7 +1522,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual([x['id'] for x in result['items']], [ids[1]])
         r.persist(updated, digest(r.raw)); r = review()
         self.assertEqual(len(r.state['edits'][ids[0]]['versions']), 1)
-        self.assertEqual(len(r.state['edits'][ids[1]]['versions']), 2)
+        self.assertEqual(r.state['edits'][ids[1]]['versions'], [version])
         self.assertFalse(r.state['edits'][ids[1]]['requests'][0].get('source_stale', False))
         self.assertNotEqual(before, r.raw)
         updated, result = r.sync_saved({'main.tex':revision})

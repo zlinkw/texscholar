@@ -1116,6 +1116,13 @@ class Review:
         if result is None:
             return {}, {'id': id_, 'version': version, 'changed': False}
         start, end, before, options = result
+        previous_options = item.get('options', [{'label': 'A', 'after': item['after'], 'reason': '已有单方案'}])
+        if before == item['before'] and options == previous_options:
+            # An author edit outside this candidate only moves its anchor.
+            # Keep the reviewed version, notes and queued acceptance valid.
+            self.bind(edit, text, row['start'] + start, row['start'] + end)
+            return {}, {'id': id_, 'version': version, 'previous_version': version, 'changed': True,
+                        'before': before, 'options': options, 'source_revision': source_revision}
         try:
             carried = self.carried_option_migration(edit, version, options)
         except Conflict as error:
@@ -1884,6 +1891,19 @@ class Review:
         block_kind = self.state.get('blocks', {}).get(block_identity, {}).get('kind')
         group_scope = (requested_scope == 'group' or rework and edit.get('scope_policy') == 'group' or block_kind == 'group'
                        or complete_review_list(original))
+        if original and (edit['kind'] if rework else spec['kind']) == 'manuscript' and not group_scope and block_kind != 'slot':
+            leading = re.match(r'^(?:\r\n|\r|\n)*', original)[0]
+            trailing = re.search(r'(?:\r\n|\r|\n)*$', original)[0]
+            boundary = len(leading) + len(trailing)
+            if boundary <= len(original):
+                def keep_source_breaks(value):
+                    return leading + re.sub(r'^(?:\r\n|\r|\n)+|(?:\r\n|\r|\n)+$', '', value) + trailing
+                if options:
+                    for option in options:
+                        option['after'] = keep_source_breaks(option['after'])
+                    after = options[0]['after']
+                else:
+                    after = keep_source_breaks(after)
         if not group_scope and (edit['kind'] if rework else spec['kind']) == 'manuscript' and any(
                 complete_review_list(value) for value in ([o['after'] for o in options] if options else [after])):
             validate_review_unit(original)

@@ -1498,6 +1498,13 @@ function createInlineReview(vscode, context, execute = run) {
     const clearIntent = row => {if (acceptanceIntents.get(row.key) === row) acceptanceIntents.delete(row.key);};
     function acceptanceSnapshot(state,id,card,ignoreSource=false) {
         const selected=state?.edits?.[id]; if (!selected || !card) return;
+        // Only exact, backend-verified fixed-block locations can move without
+        // changing the author's queued choice. Candidate/dependency data stays exact.
+        const location=card.source, fixed=card.block, text=state.sources?.[selected.file];
+        if (fixed && card.source_match && fixed.id===selected.block_id && typeof text==='string' &&
+            0<=fixed.start && fixed.start<=location.start && location.start<=location.end && location.end<=fixed.end &&
+            text.slice(utf16(text,fixed.start),utf16(text,fixed.end))===fixed.text &&
+            text.slice(utf16(text,location.start),utf16(text,location.end))===card[location.side]) ignoreSource=true;
         const seen=new Set(), related={};
         function visit(key) {
             if (seen.has(key)) return; seen.add(key);
@@ -1515,7 +1522,7 @@ function createInlineReview(vscode, context, execute = run) {
         const resolvedExcerpts=excerptViews && (card.excerpt_files || []).every(file=>excerptViews.some(view=>view.file===file));
         const excerpts=resolvedExcerpts ? excerptViews : Object.fromEntries((card.excerpt_files || []).map(file=>[file,state.excerpt_sources?.[file]]));
         const options=card.options?.map(({changes,scope,fact_changes,...option})=>option);
-        const source=card.source && !(ignoreSource && card.block) && {side:card.source.side,
+        const source=ignoreSource && card.block ? false : card.source && {side:card.source.side,
             start:card.block ? card.source.start-card.block.start : card.source.start,
             end:card.block ? card.source.end-card.block.start : card.source.end};
         let block=card.block;
@@ -2092,8 +2099,6 @@ function createInlineReview(vscode, context, execute = run) {
             if (reviewStyle.pdfKeys.some(key => inputs.style[key] !== appearance[key]) ||
                 inputs.commands[0] !== cfg.get('latexdiffPath') || inputs.commands.at(-1) !== cfg.get('latexmkPath')) return;
             const digest = raw => crypto.createHash('sha256').update(raw).digest('hex');
-            if (inputs.renderer !== digest(await fs.readFile(path.join(__dirname,'review_pdf.py')))) return;
-            if (digest(await fs.readFile(path.join(c.repo,c.owner))) !== latestReviewState?.sha256) return;
             const pending = orderedRecords().filter(row => row.c.repo === c.repo && row.c.owner === c.owner &&
                 (result.included_files.includes(row.data.edit.file) || inputs.items[row.c.id]));
             if (pending.length !== Object.keys(inputs.items).length || pending.some(row => {
@@ -2115,24 +2120,32 @@ function createInlineReview(vscode, context, execute = run) {
                     saved.payload.after !== row.data.options.find(option=>option.label===saved.option)?.after ||
                     saved.deferred !== row.data.edit.deferred || JSON.stringify(saved.questions) !== JSON.stringify(row.data.edit.questions || []);
             })) return;
-            for (const [file, expected] of Object.entries(inputs.files)) {
-                cleanBuffers(c,file);
-                const name = path.join(c.repo,file);
-                const rel = path.relative(c.repo,name);
-                if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..'+path.sep)) throw new Error('PDF 源码路径越出论文目录。');
-                let raw = await fs.readFile(name);
-                if (/\.tex$/i.test(file)) {
-                    const text = raw.toString('utf8').replace(/^\uFEFF/, '');
-                    raw = c.owner === '.codex-review/state.json' ? text : positions.view(text)?.body;
-                    if (raw === undefined) return;
-                }
-                if (digest(raw) !== expected) return;
-            }
-            for (const [file, stamp] of Object.entries(result.dependencies)) {
-                const stat = await fs.stat(file, {bigint:true});
-                if (Number(stat.mtimeNs) !== stamp[0] || Number(stat.size) !== stamp[1]) return;
-            }
-            if (digest(await fs.readFile(meta.pdf)) !== meta.pdf_digest || digest(await fs.readFile(meta.pdf.replace(/\.pdf$/i,'.synctex.gz'))) !== meta.synctex_digest) return;
+            const files = Object.entries(inputs.files);
+            const checks = await Promise.all([
+                fs.readFile(path.join(__dirname,'review_pdf.py')).then(raw => digest(raw) === inputs.renderer),
+                fs.readFile(path.join(c.repo,c.owner)).then(raw => digest(raw) === latestReviewState?.sha256),
+                ...files.map(async ([file, expected]) => {
+                    cleanBuffers(c,file);
+                    const name = path.join(c.repo,file);
+                    const rel = path.relative(c.repo,name);
+                    if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..'+path.sep)) throw new Error('PDF 源码路径越出论文目录。');
+                    let raw = await fs.readFile(name);
+                    if (/\.tex$/i.test(file)) {
+                        const text = raw.toString('utf8').replace(/^\uFEFF/, '');
+                        raw = c.owner === '.codex-review/state.json' ? text : positions.view(text)?.body;
+                        if (raw === undefined) return false;
+                    }
+                    return digest(raw) === expected;
+                }),
+                ...Object.entries(result.dependencies).map(async ([file, stamp]) => {
+                    const stat = await fs.stat(file, {bigint:true});
+                    return Number(stat.mtimeNs) === stamp[0] && Number(stat.size) === stamp[1];
+                }),
+                fs.readFile(meta.pdf).then(raw => digest(raw) === meta.pdf_digest),
+                fs.readFile(meta.pdf.replace(/\.pdf$/i,'.synctex.gz')).then(raw => digest(raw) === meta.synctex_digest)
+            ]);
+            if (!checks.every(Boolean)) return;
+            for (const [file] of files) cleanBuffers(c,file);
             if (!inputs.items[c.id] || meta.versions[c.id] !== c.version) return;
             return navigation;
         } catch (error) {if (error.code !== 'ENOENT') throw error;}

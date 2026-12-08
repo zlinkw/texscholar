@@ -1596,6 +1596,34 @@ test('queued items leave the review list immediately, stay hidden on refresh, an
     assert(!f.backendCalls.some(call=>call.args.includes('decide-batch')));f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+for (const change of ['disjoint','overlap','candidate','dependency','buffer']) test(`queued fixed-block acceptance preserves a saved author edit: ${change}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    const start=f.data.source.start;
+    f.data.source.end=start+Array.from(f.data.original).length;
+    f.data.block={id:'block',kind:'paragraph',start,end:Array.from(f.value).length,text:Array.from(f.value).slice(start).join('')};
+    f.edit.block_id='block';f.edit.anchor={version:'v1',block_snapshot:'old',start:0,end:f.data.original.length};
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.status='accepted';f.edit.deps=['2'];
+    f.cardsTransform=packet=>({...packet,acceptance_dependencies:{'2':true}});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    let finished;const completed=new Promise(resolve=>finished=resolve);
+    f.vscode.window.showWarningMessage=async message=>{f.notices.push(message);finished();};
+    f.vscode.window.showErrorMessage=message=>{f.notices.push(message);finished();};
+    f.batchHook=async(_,input)=>{f.edit.status='accepted';finished();return {accepted:input.items.map(item=>item.id)};};
+    await f.handlers.get('localLatex.inlineAccept')({...f.ui.records.get('1').c,option:'A'});
+    f.value=f.value.replace('Second sentence.','Author revised second sentence.');fs.writeFileSync(f.file,f.value,'utf8');
+    f.data.source.text=f.value;f.data.block={...f.data.block,end:Array.from(f.value).length,text:Array.from(f.value).slice(start).join('')};
+    f.edit.anchor={...f.edit.anchor,block_snapshot:'author-saved'};
+    if(change==='overlap')f.data.source_match=false;
+    if(change==='candidate')f.data.options[0].after='Unreviewed replacement.';
+    if(change==='dependency')f.allCards['2'].edit.versions=['v2'];
+    if(change==='buffer')f.document.isDirty=true;
+    t.mock.timers.tick(0);await completed;
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,change==='disjoint'?1:0,JSON.stringify(f.notices));
+    assert(fs.readFileSync(f.file,'utf8').includes('Author revised second sentence.'));
+});
+
 test('a second group waits for the previous write and keeps its own exact items', async t => {
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
@@ -3022,8 +3050,15 @@ test('switching review items reuses the current PDF and follows only the latest 
     await f.ui.open(f.ui.records.get('1').c);await entered;
     await f.ui.workbench.show(f.ui.records.get('2').c);release();await f.ui.whenPDFIdle();
     assert.equal(builds,1);assert.deepEqual(located,['2']);
+    const promises=require('node:fs/promises'),read=promises.readFile;let reading=0,overlapped=false;
+    t.mock.method(promises,'readFile',async(...args)=>{
+        if(![f.file,require.resolve('./review_pdf.py')].includes(args[0]))return read(...args);
+        overlapped ||= ++reading>1;
+        try {await new Promise(resolve=>setImmediate(resolve));return await read(...args);} finally {reading--;}
+    });
     await f.ui.workbench.show(f.ui.records.get('1').c);await f.ui.whenPDFIdle();
     assert.equal(builds,1,'unchanged source and choices must not restart the compiler');assert.deepEqual(located,['2','1']);
+    assert(overlapped,'independent PDF freshness reads should overlap');
     fs.appendFileSync(f.file,'\n% saved author change','utf8');f.value=fs.readFileSync(f.file,'utf8');for(const card of Object.values(f.allCards))card.source.text=f.value;
     await f.ui.workbench.show(f.ui.records.get('2').c);await f.ui.whenPDFIdle();
     assert.equal(builds,2,'changed source must invalidate the cached PDF');assert.equal(located.at(-1),'2');
