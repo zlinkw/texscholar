@@ -132,6 +132,7 @@ def compact_automatic(r):
     edits = r.state['edits']
     eligible = set()
     already = []
+    verified_sources = set()
     for id_, version in proof.get('accepted', {}).items():
         edit = edits.get(id_)
         if edit and edit['status'] == 'accepted' and not edit['versions'] and edit.get('checkpoint') == commit:
@@ -141,8 +142,10 @@ def compact_automatic(r):
                 and edit.get('freshness') != 'needs-recheck' and not protected_feedback(edit)):
             continue
         source = proof.get('sources', {}).get(edit['file']) or {}
-        if not source.get('blob') or r.git('rev-parse', commit + ':' + edit['file']).decode().strip() != source['blob']:
-            raise Conflict('自动备份正文凭据不一致；不精简审核历史。')
+        if edit['file'] not in verified_sources:
+            if not source.get('blob') or r.git('rev-parse', commit + ':' + edit['file']).decode().strip() != source['blob']:
+                raise Conflict('自动备份正文凭据不一致；不精简审核历史。')
+            verified_sources.add(edit['file'])
         eligible.add(id_)
     needed = set(edits) - eligible
     queue = list(needed)

@@ -43,9 +43,9 @@ function lines(socket, callback) {
 }
 const send = (socket, value) => socket.write(JSON.stringify(value) + '\n');
 
-async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
+async function openConnection(pipe, journal, identity) {
     const projects = new Map(), sockets = new Set(), transactions = new Map();
-    let unregistered = 0, ownedServer, persisted, queue = Promise.resolve();
+    let ownedServer, persisted, queue = Promise.resolve();
     function record(root, value) {
         const next = Object.assign(Object.create(null), persisted);
         if (value) next[root] = value;
@@ -73,21 +73,20 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
         if (entry.uncertain !== uncertain) {entry.uncertain = uncertain; entry.generation++;}
     }
     const server = net.createServer(socket => {
-        sockets.add(socket); unregistered++;
-        for (const entry of projects.values()) entry.generation++;
+        sockets.add(socket);
         let joined = false, orderly = false, operationRoot, operationGeneration, completed;
         const roots = new Set(), published = new Set();
-        let lifetime, knownRejectedReservation = false, publishedOnly = false;
+        let lifetime;
         function state(root) {
             const entry = projects.get(root);
-            return {eligible: !!entry && !entry.uncertain && !entry.pending.size && unregistered === 0 && entry.members.size === 1,
+            return {eligible: !!entry && !entry.uncertain && !entry.pending.size && entry.members.size === 1,
                     uncertain: entry?.uncertain, generation: entry?.generation};
         }
         function broadcast(root) {
             const entry = projects.get(root);
             if (entry) for (const peer of entry.members) send(peer, {type:'state', root, ...state(root)});
         }
-        const framing = lines(socket, message => {queue = queue.then(async () => {
+        lines(socket, message => {queue = queue.then(async () => {
             if (socket.destroyed) return;
             try {
                 if (message.type === 'publish') {
@@ -110,12 +109,16 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                         } else await refresh(root, entry);
                         if (socket.destroyed) return;
                         if (!published.has(root)) {
+                            // Reconnect the same live host after broker exit. An old
+                            // socket must not become a second lease for that host.
+                            if (![...entry.connections.values()].some(lease => lease.pid === lifetime.pid && lease.port === lifetime.port))
+                                entry.leases = entry.leases.filter(lease => lease.pid !== lifetime.pid || lease.port !== lifetime.port);
                             entry.leases.push(lifetime); entry.connections.set(socket, lifetime); entry.pending.add(socket); entry.generation++; published.add(root);
                             record(root, saved(entry));
+                            await refresh(root, entry);
                         }
                     }
                     for (const root of projects.keys()) broadcast(root);
-                    publishedOnly = true;
                     send(socket, {id:message.id, ok:true});
                 } else if (message.type === 'join') {
                     if (operationRoot || !Array.isArray(message.roots)) throw new Error('宿主登记请求无效。');
@@ -139,18 +142,17 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                         entry.pending.delete(socket);
                         if (!roots.has(root)) {entry.members.add(socket); entry.generation++; roots.add(root);}
                     }
-                    if (!joined) {joined = true; unregistered--;}
+                    joined = true;
                     for (const root of projects.keys()) broadcast(root);
                     send(socket, {id:message.id, ok:true});
                 } else if (message.type === 'reserve-review-transaction') {
                     const validReservation = !joined && !lifetime && !published.size && Number.isSafeInteger(message.id) && message.id > 0 && typeof message.root === 'string' && Object.keys(message).every(key => ['id','type','root'].includes(key));
                     if (!validReservation) throw new Error('审核事务请求无效或宿主资格不明。');
                     const root = canonical(message.root), entry = projects.get(root);
-                    if (unregistered !== 1) {knownRejectedReservation = true; throw new Error('审核事务请求无效或宿主资格不明。');}
                     if (entry) await refresh(root, entry);
-                    if (socket.destroyed || unregistered !== 1) {knownRejectedReservation = true; throw new Error('宿主资格已变化；未提交正文。');}
-                    if (!entry || entry.uncertain || entry.pending.size || entry.members.size !== 1) {knownRejectedReservation = true; throw new Error('宿主资格已失效或存在多个宿主；未提交正文。');}
-                    joined = true; operationRoot = root; operationGeneration = entry.generation; unregistered--;
+                    if (socket.destroyed) throw new Error('宿主资格已变化；未提交正文。');
+                    if (!entry || entry.uncertain || entry.pending.size || entry.members.size !== 1) throw new Error('宿主资格已失效或存在多个宿主；未提交正文。');
+                    joined = true; operationRoot = root; operationGeneration = entry.generation;
                     for (const project of projects.keys()) broadcast(project);
                     send(socket, {id:message.id, ok:true, generation:operationGeneration});
                 } else if (message.type === 'apply-review-transaction' || message.type === 'apply-legacy-review' || message.type === 'apply-review-migration' || message.type === 'apply-role-metadata') {
@@ -160,10 +162,10 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                     const root = canonical(message.root), entry = projects.get(root);
                     if (entry && !joined) await refresh(root, entry);
                     if (socket.destroyed) throw new Error('宿主资格已变化；未提交正文。');
-                    if (joined ? operationRoot !== root || operationGeneration !== entry?.generation || unregistered !== 0 : unregistered !== 1)
+                    if (joined && (operationRoot !== root || operationGeneration !== entry?.generation))
                         throw new Error('宿主资格已变化；未提交正文。');
                     if (!entry || entry.uncertain || entry.pending.size || entry.members.size !== 1) throw new Error('宿主资格已失效或存在多个宿主；未提交正文。');
-                    if (!joined) {joined = true; operationRoot = root; operationGeneration = entry.generation; unregistered--;}
+                    if (!joined) {joined = true; operationRoot = root; operationGeneration = entry.generation;}
                     for (const project of projects.keys()) broadcast(project);
                     const host = [...entry.members][0], request = crypto.randomUUID();
                     transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, legacy, migration, role, header:role && message.role_plan.kind === 'header-metadata'});
@@ -213,7 +215,7 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                         }
                     }
                     if (socket.destroyed) throw new Error('宿主资格已变化；未恢复写入。');
-                    if (!joined || !roots.has(root) || !entry?.uncertain || (!entry.legacy && (!entry.unknown || entry.leases.length !== entry.connections.size)) || entry.pending.size || unregistered !== 0 || entry.members.size !== 1)
+                    if (!joined || !roots.has(root) || !entry?.uncertain || (!entry.legacy && (!entry.unknown || entry.leases.length !== entry.connections.size)) || entry.pending.size || entry.members.size !== 1)
                         throw new Error('宿主状态不满足人工核对条件；未恢复写入。');
                     entry.legacy = false; entry.unknown = false; entry.leases = [lifetime]; record(root, saved(entry));
                     entry.uncertain = false; entry.generation++; broadcast(root);
@@ -249,21 +251,9 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
                     transactions.delete(request);
                 }
             }
-            if (operationRoot && projects.has(operationRoot)) projects.get(operationRoot).generation++;
             if (operationRoot && socket.headerChanged) {
                 const entry = projects.get(operationRoot);
                 if (entry) for (const peer of entry.members) send(peer, {type:'header-settled',root:operationRoot});
-            }
-            if (!joined) {
-                unregistered--;
-                const knownClosed = !framing.invalid && !framing.pending && framing.messages === 1 && (knownRejectedReservation || (publishedOnly && !!lifetime && published.size > 0));
-                if (!knownClosed) {
-                    for (const [root, entry] of projects) {
-                        if (!entry.legacy && !entry.leases.length && !entry.unknown) continue;
-                        entry.unknown = true; entry.uncertain = true;
-                        try {record(root, saved(entry));} catch (failure) {console.error('宿主状态持久化失败：', failure);}
-                    }
-                }
             }
             for (const root of published) {
                 const entry = projects.get(root); entry.members.delete(socket); entry.pending.delete(socket); entry.connections.delete(socket); entry.generation++;
@@ -297,12 +287,9 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
             }
         } catch (error) {await new Promise(resolve => ownedServer.close(resolve)); throw error;}
     }
-    let identity;
-    try {identity = await openLifetime();}
-    catch (error) {if (ownedServer) await new Promise(resolve => ownedServer.close(resolve)); throw error;}
     const socket = net.createConnection(pipe);
     try {await new Promise((resolve, reject) => {socket.once('connect', resolve); socket.once('error', reject);});}
-    catch (error) {await identity.close(); if (ownedServer) await new Promise(resolve => ownedServer.close(resolve)); throw error;}
+    catch (error) {if (ownedServer) await new Promise(resolve => ownedServer.close(resolve)); throw error;}
     let serial = 0, closed = false;
     const waiting = new Map(), states = new Map(), events = new EventEmitter();
     lines(socket, message => {
@@ -324,6 +311,7 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
         states.clear();
         for (const item of waiting.values()) item.reject(new Error('宿主连接已断开；未提交正文。'));
         waiting.clear();
+        events.emit('disconnect');
     });
     function request(type, data = {}) {
         if (closed) return Promise.reject(new Error('宿主连接已断开；未提交正文。'));
@@ -341,6 +329,7 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
         state: root => states.get(canonical(root)),
         onState: callback => {events.on('state', callback); return () => events.off('state', callback);},
         onHeaderSettled: callback => {events.on('headerSettled', callback); return () => events.off('headerSettled', callback);},
+        onDisconnect: callback => {events.on('disconnect', callback); return () => events.off('disconnect', callback);},
         onTransaction: callback => {
             if (events.listenerCount('transaction')) throw new Error('宿主事务处理器已登记。');
             const listener = message => Promise.resolve().then(() => callback(message)).then(
@@ -351,18 +340,61 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
         async disconnect() {
             if (!closed) await new Promise(resolve => {socket.once('close', resolve); socket.destroy();});
             if (ownedServer) await new Promise(resolve => ownedServer.close(resolve));
-            await identity.close();
         },
         async close() {
             try {if (!closed) await request('leave');}
             finally {
                 if (ownedServer) {
+                    const stopped = new Promise(resolve => ownedServer.close(resolve));
                     for (const peer of sockets) peer.destroy();
-                    await new Promise(resolve => ownedServer.close(resolve));
+                    await stopped;
                 }
-                await identity.close();
             }
         }
+    };
+}
+
+async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
+    const identity = await openLifetime(), events = new EventEmitter();
+    let connection, ready, stopped = false, roots = [], epoch = 0, transaction;
+    function bind(value) {
+        connection = value;
+        const generation = ++epoch;
+        value.onState(state => events.emit('state', {...state, generation:generation * 2 ** 32 + state.generation}));
+        value.onHeaderSettled(root => events.emit('headerSettled', root));
+        value.onTransaction(message => {
+            if (!transaction) throw new Error('宿主事务处理器不可用。');
+            return transaction({...message, generation:generation * 2 ** 32 + message.generation});
+        });
+        value.onDisconnect(() => {
+            if (stopped) return;
+            ready = openConnection(pipe, journal, identity).then(async next => {
+                if (stopped) {await next.close(); return;}
+                bind(next);
+                await next.join(roots);
+            });
+            ready.catch(error => events.emit('state', {eligible:false, uncertain:true, disconnected:true, error:error.message}));
+        });
+    }
+    try {bind(await openConnection(pipe, journal, identity)); ready = Promise.resolve();}
+    catch (error) {await identity.close(); throw error;}
+    return {
+        async join(next) {roots = [...next]; await ready; return connection.join(roots);},
+        async acquire(root) {await ready; const result = await connection.acquire(root); return {...result, generation:epoch * 2 ** 32 + result.generation};},
+        async check(root, generation) {
+            if (stopped || Math.floor(generation / 2 ** 32) !== epoch) throw new Error('宿主资格已失效或连接已断开；未提交正文。');
+            return connection.check(root, generation % 2 ** 32);
+        },
+        async resolveStale(root) {await ready; return connection.resolveStale(root);},
+        state: root => {const state = connection.state(root); return state && {...state, generation:epoch * 2 ** 32 + state.generation};},
+        onState: callback => {events.on('state', callback); return () => events.off('state', callback);},
+        onHeaderSettled: callback => {events.on('headerSettled', callback); return () => events.off('headerSettled', callback);},
+        onTransaction: callback => {
+            if (transaction) throw new Error('宿主事务处理器已登记。');
+            transaction = callback; return () => {transaction = undefined;};
+        },
+        async disconnect() {stopped = true; await ready; try {await connection.disconnect();} finally {await identity.close();}},
+        async close() {stopped = true; try {await ready; await connection.close();} finally {await identity.close();}}
     };
 }
 

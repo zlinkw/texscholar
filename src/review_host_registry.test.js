@@ -150,39 +150,17 @@ test('a damaged lifetime registration fails closed without rewriting it', async 
     assert.equal(fs.readFileSync(f.journal,'utf8'), damaged);
 });
 
-test('an unregistered connection blocks writes and requires explicit review after disconnect', async () => {
-    const f = fixture(), host = await openRegistry(f.pipe, f.journal); await host.join([f.root]);
-    const old = await host.acquire(f.root), unknown = net.createConnection(f.pipe);
-    await new Promise((resolve,reject) => {unknown.once('connect',resolve); unknown.once('error',reject);});
-    await assert.rejects(host.check(f.root, old.generation), /资格已失效/);
-    const uncertain = new Promise(resolve => host.onState(value => {if (value.uncertain) resolve();}));
-    unknown.end(); await uncertain;
-    await assert.rejects(host.acquire(f.root), /资格已失效/);
-    await host.resolveStale(f.root); await host.acquire(f.root); await host.close();
-});
-
-test('a rejected reservation followed by damaged protocol is not treated as known', async () => {
-    const f = fixture(), first = await openRegistry(f.pipe,f.journal); await first.join([f.root]);
-    const second = await openRegistry(f.pipe,f.journal); await second.join([f.root]);
-    const socket = net.createConnection(f.pipe);
-    await new Promise((resolve,reject) => {socket.once('connect',resolve);socket.once('error',reject);});
-    const response = new Promise(resolve => socket.once('data', raw => resolve(JSON.parse(raw.toString()))));
-    socket.write(JSON.stringify({id:1,type:'reserve-review-transaction',root:f.root})+'\n');
-    assert.equal((await response).ok, false);
-    const uncertain = new Promise(resolve => first.onState(value => {if (value.uncertain) resolve();}));
-    socket.end('{'); await uncertain; await second.close();
-    await assert.rejects(first.acquire(f.root), /资格已失效/);
-    await first.resolveStale(f.root); await first.close();
-});
-
-test('a non-object protocol message remains unknown and does not disable the broker', async () => {
-    const f = fixture(), host = await openRegistry(f.pipe,f.journal); await host.join([f.root]);
-    const unknown = net.createConnection(f.pipe);
-    await new Promise((resolve,reject) => {unknown.once('connect',resolve);unknown.once('error',reject);});
-    const uncertain = new Promise(resolve => host.onState(value => {if (value.uncertain) resolve();}));
-    unknown.write('null\n'); await uncertain;
-    await assert.rejects(host.acquire(f.root), /资格已失效/);
-    await host.resolveStale(f.root); await host.acquire(f.root); await host.close();
+test('unidentified and malformed sockets cannot change project membership', async () => {
+    const f=fixture(), host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    const old=await host.acquire(f.root);
+    for(const content of ['', 'null\n', '{']) {
+        const socket=net.createConnection(f.pipe);
+        await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
+        await host.check(f.root,old.generation);
+        const closed=new Promise(resolve=>socket.once('close',resolve));socket.end(content);socket.resume();await closed;
+        await host.check(f.root,old.generation);
+    }
+    await host.close();
 });
 
 test('an orderly single-host close allows a fresh session', async () => {
@@ -221,6 +199,33 @@ test('a project rejoining a live broker is recorded as active again', async () =
     const third = await openRegistry(f.pipe, f.journal); await third.join([secondRoot]);
     assert.equal(JSON.parse(fs.readFileSync(f.journal,'utf8'))[key].leases.length, 1);
     await third.close(); await first.close();
+});
+
+test('another project connection and reservation do not invalidate an active transaction', async () => {
+    const f=fixture(), other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'registry-independent-'));
+    const first=await openRegistry(f.pipe,f.journal);await first.join([f.root]);
+    let release, started;const running=new Promise(resolve=>started=resolve);
+    first.onTransaction(async()=>{started();await new Promise(resolve=>release=resolve);return {files:['paper.tex']};});
+    const request=await operation(f.pipe,f.root);await running;
+    const second=await openRegistry(f.pipe,f.journal);await second.join([other]);
+    second.onTransaction(async()=>({files:['other.tex']}));
+    const another=await operation(f.pipe,other);await another.response;another.socket.end();
+    release();assert.deepEqual((await request.response).result.files,['paper.tex']);request.socket.end();
+    await second.close();await first.close();
+});
+
+test('a surviving project reconnects after the broker owner closes without replaying writes', async () => {
+    const f=fixture(), other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'registry-survivor-'));
+    const first=await openRegistry(f.pipe,f.journal);await first.join([f.root]);
+    const second=await openRegistry(f.pipe,f.journal);await second.join([other]);
+    const old=await second.acquire(other);let disconnected=false;
+    const recovered=new Promise(resolve=>second.onState(state=>{if(state.disconnected)disconnected=true;else if(disconnected && state.eligible)resolve();}));
+    let calls=0;second.onTransaction(async()=>{calls++;return {files:['other.tex']};});
+    await first.close();await recovered;
+    await assert.rejects(second.check(other,old.generation),/资格已失效/);
+    const fresh=await second.acquire(other);await second.check(other,fresh.generation);
+    const request=await operation(f.pipe,other);assert.deepEqual((await request.response).result.files,['other.tex']);request.socket.end();
+    assert.equal(calls,1);await second.close();
 });
 
 test('workspace changes withdraw removed roots and invalidate their old reservations', async () => {
@@ -291,9 +296,9 @@ test('failed header transaction does not signal a completed refresh', async () =
     const response=new Promise(resolve=>{let raw='';socket.on('data',chunk=>{raw+=chunk.toString();const at=raw.indexOf('\n');if(at>=0)resolve(JSON.parse(raw.slice(0,at)));});});
     socket.write(JSON.stringify({id:1,type:'apply-role-metadata',root:f.root,role_plan:{kind:'header-metadata'}})+'\n');
     assert.equal((await response).ok,false);
-    const previous=host.state(f.root).generation;
-    const changed=new Promise(resolve=>host.onState(value=>{if(value.generation>previous)resolve();}));
-    socket.end();await changed;assert.equal(count,0);await host.close();
+    const previous=await host.acquire(f.root);
+    const closed=new Promise(resolve=>socket.once('close',resolve));socket.end();await closed;
+    await host.check(f.root,previous.generation);assert.equal(count,0);await host.close();
 });
 
 test('a second host invalidates a running transaction before its receipt', async () => {

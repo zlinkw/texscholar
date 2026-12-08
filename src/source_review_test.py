@@ -425,7 +425,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.state["edits"]["1"]["requests"][0]["status"], "addressed-pending-review")
         self.assertEqual(r.payload(r.state["edits"]["1"])["before"], "The estimator is robust.")
         self.runop("decide", ["1"], [], {"1":r.state["edits"]["1"]["versions"][-1]})
-        self.assertEqual(self.review().state["edits"]["1"]["requests"][0]["status"], "closed-by-author-acceptance")
+        self.assertFalse(self.review().state["edits"]["1"].get("requests"))
         self.check_index()
 
     def test_stale_diff_decisions_and_invalid_selection_are_blocked(self):

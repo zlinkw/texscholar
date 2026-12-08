@@ -649,7 +649,7 @@ class ReviewPDF(unittest.TestCase):
     apply = NativeReview.apply
     proposal = NativeReview.proposal
 
-    def test_automatic_publication_retries_only_writer_contention_and_rechecks_intent(self):
+    def test_manual_and_automatic_publication_retry_contention_and_recheck_intent(self):
         from contextlib import contextmanager
         from unittest.mock import patch
         import review_pdf
@@ -662,11 +662,11 @@ class ReviewPDF(unittest.TestCase):
             attempts.append(1)
             if len(attempts)==1: raise WriterBusy('fixture contention')
             with real_lock(review): yield
-        def command(argv,cwd,log):
+        def command(argv,cwd,log, **kwargs):
             if argv[0]==args[-1]: compiles.append(argv)
-            return real_command(argv,cwd,log)
+            return real_command(argv,cwd,log,**kwargs)
         with patch.object(Review,'writer_lock',busy_once),patch.object(review_pdf,'command',command),patch.object(review_pdf,'prune_build_cache',return_value=[]):
-            result=preview(*args,wait_publication=True)
+            result=preview(*args)
         self.assertEqual(len(attempts),2);self.assertEqual(len(compiles),1)
         paths=[Path(result['pdf']),Path(result['navigation']),Path(result['pdf']).with_suffix('.synctex.gz')]
         before=[p.read_bytes() for p in paths]; request=paths[0].parent.parent/'intent.json'
@@ -680,6 +680,7 @@ class ReviewPDF(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'已有更新的 PDF 请求'):
                 preview(*args,style={'addedColor':'#008844'},request_file=str(request),request_token='old',wait_publication=True)
         self.assertEqual([p.read_bytes() for p in paths],before)
+
         replace=review_pdf.os.replace
         def failed_pdf(src,dst):
             if Path(dst)==paths[0]: raise PermissionError('fixture locked PDF')
@@ -688,6 +689,40 @@ class ReviewPDF(unittest.TestCase):
             with self.assertRaisesRegex(OSError,'发布失败'):
                 preview(*args,style={'addedColor':'#008844'},wait_publication=True)
         self.assertEqual([p.read_bytes() for p in paths],before)
+
+    def test_notes_and_unreferenced_tex_do_not_cancel_or_recompile_current_pdf(self):
+        from unittest.mock import patch
+        import review_pdf
+        id_=self.proposal();version=self.review().inspect(id_)['version']
+        unrelated=self.root/'unrelated.tex';unrelated.write_text('Unrelated source.\n',encoding='utf-8')
+        args=(self.root,'reply.tex',self.root/'main.tex',id_,version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        real_command=review_pdf.command
+        def command(argv,cwd,log,**kwargs):
+            result=real_command(argv,cwd,log,**kwargs)
+            if argv[0]==args[-1]:
+                self.apply('feedback',{'id':id_,'version':version,'side':'original','start':0,'end':0,'quote':'','text':'A new author note.'})
+                unrelated.write_text('Unrelated source changed.\n',encoding='utf-8')
+            return result
+        with patch.object(review_pdf,'command',command):
+            result=preview(*args)
+        self.assertTrue(Path(result['pdf']).is_file())
+        self.assertNotIn('unrelated.tex',result['inputs']['files'])
+        unrelated.write_text('Another unrelated change.\n',encoding='utf-8')
+        with patch.object(review_pdf,'command',side_effect=AssertionError('unexpected recompilation')):
+            self.assertTrue(preview(*args)['reused_pdf'])
+
+    def test_superseded_compiler_exits_and_keeps_its_actual_output(self):
+        import sys
+        import review_pdf
+        calls=[]
+        def cancel():
+            calls.append(1)
+            if len(calls)>1:
+                raise ValueError('newer PDF request')
+        log=self.root/'cancelled-compiler'
+        with self.assertRaisesRegex(ValueError,'newer PDF request'):
+            review_pdf.command([sys.executable,'-u','-c','import time; print("compiler started"); time.sleep(60)'],self.root,log,cancel=cancel)
+        self.assertIn('compiler started',log.with_suffix('.stdout.log').read_text(encoding='utf-8'))
 
     def test_includeonly_reports_only_compiled_candidates_and_rejects_excluded_target(self):
         from unittest.mock import patch
@@ -1039,7 +1074,7 @@ class ReviewPDF(unittest.TestCase):
         stable[Path(result['pdf']).with_suffix('.synctex.gz')] = Path(result['pdf']).with_suffix('.synctex.gz').read_bytes()
         main.write_bytes(main.read_bytes() + b'\n% Recompile isolated source.\n')
         execute = review_pdf.command
-        def fail(args, cwd, log):
+        def fail(args, cwd, log, **kwargs):
             if args[0] == str(BIN / ('latexmk' + EXE)):
                 raise ValueError('isolated source compiler failure')
             return execute(args, cwd, log)
@@ -1098,7 +1133,7 @@ class ReviewPDF(unittest.TestCase):
         request = Path(initial['output']).parent / 'main-selection.json'
         request.write_text(json.dumps({'token': 'first', 'choices': {}}), encoding='utf-8')
         execute = review_pdf.command
-        def newer(args, cwd, log):
+        def newer(args, cwd, log, **kwargs):
             result = execute(args, cwd, log)
             if args[0] == str(BIN / ('latexmk' + EXE)):
                 request.write_text(json.dumps({'token': 'newer', 'choices': {}}), encoding='utf-8')
@@ -1176,7 +1211,7 @@ class ReviewPDF(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '另一个审核'):
                 build(id_)
         execute = review_pdf.command
-        def fail_compiler(args, cwd, log):
+        def fail_compiler(args, cwd, log, **kwargs):
             if args[0] == str(BIN / ('latexmk' + EXE)):
                 log.with_suffix('.stderr.log').write_text('isolated compiler failure', encoding='utf-8')
                 raise ValueError('isolated compiler failure')
@@ -1311,7 +1346,7 @@ class ReviewPDF(unittest.TestCase):
         request = Path(multiple['pdf']).parent.parent / 'test-selection.json'
         request.write_text(json.dumps({'choices': choices}), encoding='utf-8')
         actual_command = review_pdf.command
-        def change_selection(*cmd):
+        def change_selection(*cmd, **kwargs):
             result = actual_command(*cmd)
             if cmd[0][0] == args['latexmk']:
                 request.write_text(json.dumps({'choices': choices, 'changed': True}), encoding='utf-8')
@@ -1777,7 +1812,7 @@ Unique ending context.
         import review_pdf
         old_pdf = pdf.read_bytes()
         original_command = review_pdf.command
-        def compile_failure(args, cwd, log):
+        def compile_failure(args, cwd, log, **kwargs):
             if Path(args[0]).name.startswith('latexmk'):
                 raise ValueError('isolated compile failure')
             return original_command(args, cwd, log)

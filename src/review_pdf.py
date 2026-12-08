@@ -12,6 +12,7 @@ import tempfile
 import time
 import shutil
 import stat
+import signal
 from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import nullcontext, contextmanager
@@ -95,19 +96,39 @@ def display_style(value=None):
     return style, colors + macros, legend if style['showLegend'] else ''
 
 
-def command(args, cwd, log):
+def command(args, cwd, log, cancel=None):
     env = {k: v for k, v in os.environ.items() if k.upper() not in
            {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'}}
     env.update(LC_ALL='C', LC_CTYPE='C', LANG='C')
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True)
-    log.with_suffix('.stdout.log').write_bytes(result.stdout)
-    log.with_suffix('.stderr.log').write_bytes(result.stderr)
-    if result.returncode:
-        output = (result.stdout + result.stderr).decode('utf-8', errors='replace')
+    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=os.name != 'nt') as process:
+        try:
+            while True:
+                if cancel:
+                    cancel()
+                try:
+                    stdout, stderr = process.communicate(timeout=0.25 if cancel else None)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            # Only this build's process tree is stopped when its request expires.
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+            stdout, stderr = process.communicate()
+            log.with_suffix('.stdout.log').write_bytes(stdout)
+            log.with_suffix('.stderr.log').write_bytes(stderr)
+            raise
+    log.with_suffix('.stdout.log').write_bytes(stdout)
+    log.with_suffix('.stderr.log').write_bytes(stderr)
+    if process.returncode:
+        output = (stdout + stderr).decode('utf-8', errors='replace')
         first_error = next((line.strip() for line in output.splitlines() if line.startswith('! ') or ': LaTeX Error:' in line), '')
         detail = f' {first_error}' if first_error else ''
-        raise ValueError(f'审核 PDF 工具失败，退出码 {result.returncode}。{detail}\n完整日志：{log.with_suffix(".stdout.log")}；{log.with_suffix(".stderr.log")}')
-    return result.stdout
+        raise ValueError(f'审核 PDF 工具失败，退出码 {process.returncode}。{detail}\n完整日志：{log.with_suffix(".stdout.log")}；{log.with_suffix(".stderr.log")}')
+    return stdout
 
 
 def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
@@ -202,7 +223,9 @@ def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
     return a, b
 
 
-def delta_fragment(before, after, preamble, source_dir, out, name, latexdiff, previous=None):
+def delta_fragment(before, after, preamble, source_dir, out, name, latexdiff, previous=None, cancel=None):
+    if cancel:
+        cancel()
     old, new = source_dir / (name + '-old.tex'), source_dir / (name + '-new.tex')
     for target, text in [(old, before), (new, after)]:
         target.write_text(preamble + '\\begin{document}\n' + text + '\n\\end{document}\n', encoding='utf-8', newline='')
@@ -217,7 +240,7 @@ def delta_fragment(before, after, preamble, source_dir, out, name, latexdiff, pr
     if not reused:
         # Figures already appear in their original/proposed units; only prose needs word markup.
         delta = command([latexdiff, *DIFF_OPTIONS, str(old), str(new)],
-                        source_dir, out / name).decode('utf-8')
+                        source_dir, out / name, **({'cancel':cancel} if cancel else {})).decode('utf-8')
     header, marker, rest = delta.partition(r'\begin{document}')
     content, closing, _ = rest.rpartition(r'\end{document}')
     if not marker or not closing:
@@ -919,7 +942,7 @@ def formal_source(raw):
                    for line in text.splitlines(keepends=True)).encode('utf-8')
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
@@ -1028,29 +1051,38 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         for ref in resolve_excerpts(text, lambda name: files[Path(name)].decode('utf-8-sig')):
             excerpt_files.add(Path(ref['file']))
     scope = render_scope | excerpt_files
+    # Include the document graph and the assets used by the previous compilation.
+    # The first build discovers actual binary/style inputs from TeX's recorder.
+    bibliography = {rel for rel in files if rel.suffix.lower() in {'.bib', '.bst'}}
+    tracked_files = scope | bibliography | {Path(name) for name in (previous_result or {}).get('tracked_files', [])}
     inputs = {'renderer': digest(Path(__file__).read_bytes()), 'document': relative.as_posix(), 'source_only': source_only,
               'commands': [latexdiff, *DIFF_OPTIONS, latexmk], 'style': appearance,
-              'files': {rel.as_posix(): digest(raw) for rel, raw in normalized_files.items()}, 'items': {}, 'compare_id': compare_id}
-    located = {}
-    for item_id, edit in ([] if source_only else review.state['edits'].items()):
-        if (edit['status'] in PENDING and Path(edit['file']) in scope and
-                (Path(edit['file']) in render_scope or item_id == id_)):
-            context.update(stage='状态协调', file=edit['file'], id=item_id)
-            review.question_links(edit.get('questions', []))
-            item = review.payload(edit)
-            choice = choices.get(item_id, {'version': edit['versions'][-1], 'option': 'A'})
-            if choice.get('version') != edit['versions'][-1]:
-                raise ValueError('PDF 预览方案已陈旧，请刷新选择。')
-            item['after'], visible_options = _project_options(review, edit, item, choice.get('option'))
-            if item_id == compare_id:
-                item['comparison_options'] = visible_options
-            inputs['items'][item_id] = {'file': edit['file'], 'version': edit['versions'][-1],
-                                       'payload': item, 'option': choice['option'], 'deferred': edit.get('deferred', False),
-                                       'questions': edit.get('questions', [])}
-            context.update(stage='候选定位')
-            text = files[Path(edit['file'])].decode('utf-8-sig')
-            located[item_id] = review.locate_edit(text if review.sidecar else body(text), edit)
-            inputs['items'][item_id]['span'] = list(located[item_id])
+              'files': {rel.as_posix(): digest(normalized_files[rel]) for rel in tracked_files if rel in normalized_files}, 'items': {}, 'compare_id': compare_id}
+    def render_items(current):
+        items, positions = {}, {}
+        for item_id, edit in ([] if source_only else current.state['edits'].items()):
+            if (edit['status'] in PENDING and Path(edit['file']) in scope and
+                    (Path(edit['file']) in render_scope or item_id == id_)):
+                current.question_links(edit.get('questions', []))
+                item = current.payload(edit)
+                choice = choices.get(item_id, {'version': edit['versions'][-1], 'option': 'A'})
+                if choice.get('version') != edit['versions'][-1]:
+                    raise ValueError('PDF 预览方案已陈旧，请刷新选择。')
+                item['after'], visible_options = _project_options(current, edit, item, choice.get('option'))
+                if item_id == compare_id:
+                    item['comparison_options'] = visible_options
+                items[item_id] = {'file': edit['file'], 'version': edit['versions'][-1],
+                                 'payload': item, 'option': choice['option'], 'deferred': edit.get('deferred', False),
+                                 'questions': edit.get('questions', [])}
+                text = files[Path(edit['file'])].decode('utf-8-sig')
+                try:
+                    positions[item_id] = current.locate_edit(text if current.sidecar else body(text), edit)
+                except Conflict as error:
+                    context.update(stage='候选定位', file=edit['file'], id=item_id)
+                    raise
+                items[item_id]['span'] = list(positions[item_id])
+        return items, positions
+    inputs['items'], located = render_items(review)
     context.update(stage='预览源码生成', file=relative.as_posix(), id='不涉及' if source_only else id_)
     def assert_request():
         if request_file:
@@ -1063,13 +1095,24 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     def assert_current():
         assert_request()
         if not source_only:
-            changed = (review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()) if isinstance(review, FormalSource) else review.state_path.read_bytes() != review.raw
+            if isinstance(review, FormalSource):
+                changed = review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()
+            elif review.state_path.read_bytes() != review.raw:
+                current = Review(review.repo, review.state_rel, review.git_exe)
+                current.assert_ready()
+                changed = current.state['session'] != review.state['session'] or render_items(current)[0] != inputs['items']
+            else:
+                changed = False
             if changed:
-                raise ValueError('编译期间候选或批注发生变化；此旧任务未替换 PDF，请重新预览。')
-        for rel, raw in files.items():
+                raise ValueError('编译期间候选发生变化；此旧任务未替换 PDF，请重新预览。')
+        for rel in tracked_files:
+            if rel not in files:
+                continue
+            raw = files[rel]
             current = (review.repo / rel).read_bytes()
-            if source_only and rel.suffix.lower() == '.tex':
-                current, raw = formal_source(current), formal_source(raw)
+            if rel.suffix.lower() == '.tex':
+                normalize = formal_source if source_only else (lambda value: (value.decode('utf-8-sig') if review.sidecar else body(value.decode('utf-8-sig'))).encode('utf-8'))
+                current, raw = normalize(current), normalize(raw)
             if current != raw:
                 raise ValueError('编译期间源码发生变化：' + rel.as_posix() + '；此旧任务未替换 PDF。')
     dependency_stamps = previous_result.get('dependencies') if previous_result else None
@@ -1278,7 +1321,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     selected_label = inputs['items'][unit['ids'][0]]['option']
                     new_sentence = next(o['after'] for o in unit['variants'] if o['label'] == selected_label)
                 name = 'item-' + label + '-' + str(n)
-                tasks = [differences.submit(delta_fragment, old, new, preamble, source_dir / relative.parent, out, name + '-' + side, latexdiff, previous_diff)
+                tasks = [differences.submit(delta_fragment, old, new, preamble, source_dir / relative.parent, out, name + '-' + side, latexdiff, previous_diff, assert_request if request_file else None)
                          for old, new, side in [(old_sentence, new_sentence, 'new'), (new_sentence, old_sentence, 'old')]]
                 wait(tasks)
                 errors = [task.exception() for task in tasks if task.exception() is not None]
@@ -1291,7 +1334,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     sections = []
                     for index, option in enumerate(variants):
                         variant_header, fragment, reused = delta_fragment(old_sentence, option['after'], preamble, source_dir / relative.parent, out,
-                            name + '-option-' + option['label'], latexdiff, previous_diff)
+                            name + '-option-' + option['label'], latexdiff, previous_diff, assert_request if request_file else None)
                         header = variant_header
                         reused_fragments += int(reused)
                         if not option['after'].strip():
@@ -1344,18 +1387,21 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     # TeX pass, not forced BibTeX/all rules; latexmk still settles real changes.
     context.update(stage='LaTeX 编译', file=relative.as_posix(), id='不涉及' if source_only else ','.join(located) or id_)
     command([latexmk, '-pdf', '-gt', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-jobname=review',
-             '-outdir=' + str(pdf_dir), str(derived)], derived.parent, out / 'compile')
+             '-outdir=' + str(pdf_dir), str(derived)], derived.parent, out / 'compile', **({'cancel':assert_request} if request_file else {}))
     pdf = pdf_dir / 'review.pdf'
     if not pdf.is_file():
         raise ValueError('编译没有生成完整审核 PDF。')
     # A chosen root must actually include the selected target; a reply is not part of the manuscript PDF.
     recorder = (pdf_dir / 'review.fls').read_text(encoding='utf-8', errors='replace')
     included, dependencies = {relative}, {}
+    tracked_files = scope | bibliography
     for row in recorder.splitlines():
         if row.startswith('INPUT '):
             p = Path(row[6:])
             p = p if p.is_absolute() else derived.parent / p
             p = p.resolve()
+            if p.is_relative_to(source_dir) and p.relative_to(source_dir) in files:
+                tracked_files.add(p.relative_to(source_dir))
             if p.is_relative_to(snapshot) and p.relative_to(snapshot) in excerpt_files:
                 included.add(p.relative_to(snapshot))
             if not p.is_relative_to(out) and p.is_file():
@@ -1375,6 +1421,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     if Path(data['edit']['file']) not in included:
         raise ValueError('所选主文档没有包含该修改所在文件；请选择实际所属的手稿或回复信主文档。')
     shown = [id__ for id__ in dict.fromkeys(shown) if Path(review.state['edits'][id__]['file']) in included]
+    inputs['files'] = {rel.as_posix(): digest(normalized_files[rel]) for rel in tracked_files if rel in normalized_files}
     context.update(stage='结果协调')
     assert_current()
     # Keep the viewer on one stable artifact. Failed builds never replace the
@@ -1449,8 +1496,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     context.update(stage='替换')
     @contextmanager
     def publication_writer():
-        # Windows' blocking file lock uses a ten-second bound; only automatic
-        # publication contention waits, with the existing 250 ms retry cadence.
+        # Manual and automatic builds both wait for a short source transaction.
+        # Keep the existing bound and recheck the request before every attempt.
         deadline = time.monotonic() + 10
         while True:
             assert_request()
@@ -1486,7 +1533,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         raise OSError('审核 PDF 发布失败，已保留上一份 PDF 及已有定位信息：' + str(error)) from error
     result = {'pdf': str(pdf), 'navigation': str(navigation), 'output': str(out), 'id': id_, 'version': version, 'kind': kind, 'shown_ids': shown,
               'reused_fragments': reused_fragments, 'reused_auxiliary': previous is not None, 'diff_command': [latexdiff, *DIFF_OPTIONS],
-              'inputs': inputs, 'dependencies': dependencies, 'included_files': [p.as_posix() for p in included], 'reused_pdf': False}
+              'inputs': inputs, 'dependencies': dependencies, 'tracked_files': [p.as_posix() for p in tracked_files],
+              'included_files': [p.as_posix() for p in included], 'reused_pdf': False}
     (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     if publish_lock is None:
         try:
@@ -1578,7 +1626,7 @@ if __name__ == '__main__':
     parser.add_argument('--compare-id')
     parser.add_argument('--request-file')
     parser.add_argument('--request-token')
-    parser.add_argument('--wait-publication', action='store_true')
+    parser.add_argument('--wait-publication', action='store_true', default=True)
     parser.add_argument('--source-only', action='store_true', help='Compile formal source without applying or locating review candidates')
     parser.add_argument('--batch', action='store_true', help='Read isolated document/purpose jobs and choices from standard input')
     args = vars(parser.parse_args())

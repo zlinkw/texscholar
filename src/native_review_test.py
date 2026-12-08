@@ -30,6 +30,46 @@ class WriterLockErrors(unittest.TestCase):
 
 
 class NativeReview(unittest.TestCase):
+    def test_decision_preparation_and_cards_do_not_hold_the_source_writer(self):
+        import io
+        from unittest.mock import patch
+        import source_review
+        from source_review import WriterBusy
+        id_=self.proposal();r=self.review();version=r.state['edits'][id_]['versions'][-1]
+        original_decide, original_persist, original_cards=Review.decide,Review.persist,Review.cards
+        original_store=source_review.store_file_snapshot
+        stages=[]
+        def decide(review,*args,**kwargs):
+            with review.writer_lock(): stages.append('prepare')
+            before=set(review.object_root.iterdir())
+            result=original_decide(review,*args,**kwargs)
+            self.assertEqual(set(review.object_root.iterdir()),before)
+            self.assertTrue(review._prepared_snapshots)
+            return result
+        def store(root,files):
+            with self.assertRaises(WriterBusy):
+                with r.writer_lock(): pass
+            return original_store(root,files)
+        def persist(review,*args,**kwargs):
+            with self.assertRaises(WriterBusy):
+                with review.writer_lock(): pass
+            stages.append('write')
+            return original_persist(review,*args,**kwargs)
+        def cards(review,*args,**kwargs):
+            with review.writer_lock(): stages.append('cards')
+            return original_cards(review,*args,**kwargs)
+        argv=['source_review.py','--project',str(self.root),'--state','reply.tex','--git','missing-git','--apply','--expect',digest(r.raw),
+              'decide','--accept',id_,'--version',version,'--return-cards']
+        output=io.StringIO()
+        with patch.object(sys,'argv',argv),patch.object(sys,'stdin',io.StringIO('{}')),patch.object(sys,'stdout',output), \
+                patch.object(Review,'decide',decide),patch.object(Review,'persist',persist),patch.object(Review,'cards',cards), \
+                patch.object(source_review,'store_file_snapshot',store):
+            source_review.main()
+        result=json.loads(output.getvalue())
+        self.assertEqual(stages,['prepare','write','cards'])
+        self.assertEqual(result['accepted'],[id_])
+        self.assertEqual(result['saved_sources']['main.tex'],digest((self.root/'main.tex').read_bytes().decode('utf-8-sig').encode('utf-8')))
+
     def test_response_eol_for_new_and_stored_candidates_and_projections(self):
         from unittest.mock import patch
         from review_host_test_support import FakeHostSession
@@ -552,10 +592,10 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         saved = {'saved_done':{'commit':'verified-commit', 'review':proof}}
         class Fixture:
             sidecar = True
-            def __init__(self): self.state = copy.deepcopy(state); self.backup = copy.deepcopy(saved); self.refs = {'HEAD':'verified-commit', 'origin/master':'verified-commit', 'verified-commit:main.tex':'verified-blob'}
+            def __init__(self): self.state = copy.deepcopy(state); self.backup = copy.deepcopy(saved); self.refs = {'HEAD':'verified-commit', 'origin/master':'verified-commit', 'verified-commit:main.tex':'verified-blob'}; self.calls=[]
             def assert_ready(self): pass
             def backup_status(self): return self.backup
-            def git(self, *args): return self.refs[args[-1]].encode()
+            def git(self, *args): self.calls.append(args); return self.refs[args[-1]].encode()
         r=Fixture(); r.backup['saved_done']['review']['session']='other'
         self.assertEqual(compact_automatic(r)[1]['compacted_ids'], [])
         self.assertEqual(r.state['edits'][id_]['versions'], [version])
@@ -565,6 +605,11 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r=Fixture(); r.refs['verified-commit:main.tex']='other-blob'
         with self.assertRaisesRegex(Conflict, '正文凭据不一致'): compact_automatic(r)
         self.assertEqual(r.state['edits'][id_]['versions'], [version])
+        r=Fixture(); r.state['edits'][id_].pop('anchor',None)
+        r.state['edits']['2']=copy.deepcopy(r.state['edits'][id_])
+        r.backup['saved_done']['review']['accepted']['2']=version
+        self.assertEqual(compact_automatic(r)[1]['compacted_ids'],sorted([id_,'2']))
+        self.assertEqual(r.calls.count(('rev-parse','verified-commit:main.tex')),1)
 
     def install_sidecar(self, state):
         owner = self.root / 'reply.tex'

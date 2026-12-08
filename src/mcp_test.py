@@ -275,7 +275,7 @@ class MCP(unittest.TestCase):
     def test_reassociated_block_only_supersedes_the_replaced_range(self):
         from review_blocks import index
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
-        (self.root/'section.tex').write_text('Section.\n',encoding='utf-8',newline='')
+        (self.root/'section.tex').write_text('Section.\r\n',encoding='utf-8',newline='')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
         fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
@@ -790,7 +790,7 @@ class MCP(unittest.TestCase):
         (self.root/'ah-mcp-stdout.log').write_bytes(child.stdout)
         (self.root/'ah-mcp-stderr.log').write_bytes(child.stderr)
         (self.root/'ah-mcp-run.json').write_text(json.dumps({'argv':command, 'cwd':str(self.root),
-            'env':{k:os.environ[k] for k in ('PYTHONPATH','SOURCE_REVIEW_FIXTURES','AH_PROOF')},
+            'env':{k:os.environ[k] for k in ('PYTHONPATH','SOURCE_REVIEW_FIXTURES') if k in os.environ},
             'request':request, 'exit':child.returncode}, ensure_ascii=False), encoding='utf-8')
         self.assertEqual(child.returncode, 0, child.stderr.decode('utf-8', errors='replace'))
         response = json.loads(child.stdout.decode('utf-8').splitlines()[-1])['result']
@@ -1051,7 +1051,7 @@ class MCP(unittest.TestCase):
         context = server.call('read_context', {'project':str(self.root), 'state':'reply.tex', 'modules':['response']})
         for packet in (instructions, context):
             text = packet['protocol']
-            self.assertIn('依赖待审正文的回复在审核记录中保持草稿状态', text)
+            self.assertIn('回复候选在作者接收前不视为正式回复', text)
             self.assertIn('只有实际完成的修改才能表述为已完成', text)
             self.assertIn('页码行号须基于实际编译结果', text)
             self.assertIn('intent.goal 写该段或该回复要回答的问题', text)

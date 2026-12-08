@@ -173,13 +173,17 @@ def decision_entry_lock(review):
         yield
 
 
+def snapshot_bytes(files):
+    return json.dumps({'files': {name: base64.b64encode(data).decode('ascii') for name, data in sorted(files.items())}},
+                      ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+
+
 def store_file_snapshot(object_root, files):
     """Write one immutable local review object shared by source transactions."""
     for component in (object_root, object_root.parent):
         if component.is_symlink() or component.is_junction():
             raise Conflict('Review object storage cannot be a link')
-    raw = json.dumps({'files': {name: base64.b64encode(data).decode('ascii') for name, data in sorted(files.items())}},
-                     ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    raw = snapshot_bytes(files)
     oid = digest(raw)
     object_root.mkdir(parents=True, exist_ok=True)
     target = object_root / (oid + '.json')
@@ -519,6 +523,7 @@ class Review:
         self.question_original = {}
         self.evidence_original = {}
         self._objects = {}
+        self._prepared_snapshots = None
         self._read_cache = None
         self._raw_sources = {}
         self._source_digests = {}
@@ -1134,6 +1139,12 @@ class Review:
         return oid
 
     def snapshot_files(self, files):
+        if self._prepared_snapshots is not None:
+            raw = snapshot_bytes(files)
+            oid = digest(raw)
+            self._prepared_snapshots[oid] = dict(files)
+            self._objects[oid] = json.loads(raw)['files']
+            return oid
         return store_file_snapshot(self.object_root, files)
 
     def contents(self, commit, rel):
@@ -3170,15 +3181,29 @@ def main():
         return
     initialize = args.command == 'begin' and args.state.replace('\\', '/') == '.codex-review/state.json'
     r = Review(args.repo, args.state, args.git, initialize=initialize)
-    lock = decision_entry_lock(r) if args.apply and args.command in ('decide', 'decide-batch') else r.writer_lock() if args.apply else nullcontext()
+    # Prepare decisions and their new objects in memory. The writer protects
+    # object publication against cleanup as well as the exact source transaction.
+    decision = args.command in ('decide', 'decide-batch')
+    lock = r.writer_lock() if args.apply and not decision else nullcontext()
     with lock:
         if args.apply:
             r = Review(args.repo, args.state, args.git, initialize=initialize)
+            if decision and r.storage == 'files':
+                r._prepared_snapshots = {}
         started = time.perf_counter()
         with migration_paper_lock(r, args):
             result = dispatch(r, args)
         if args.command != 'status':
             result['timings'] = {**r.timings, **result.get('timings', {}), 'operation_s': time.perf_counter() - started}
+    # Rendering cards is read-only. Do not keep the source writer while preparing
+    # the UI receipt; the next exact acceptance or PDF publication can proceed.
+    reuse = result.pop('_return_cards', None)
+    if reuse is not None:
+        try:
+            current = Review(r.repo, r.state_rel, r.git_exe)
+            result['cards_packet'] = current.cards(reuse)
+        except (Conflict, OSError, ValueError, KeyError) as error:
+            result['cards_error'] = str(error)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
@@ -3352,17 +3377,20 @@ def dispatch(r, args):
             updated, result = r.decide(args.accept, args.reject, {ids[0]: args.version} if args.version else None, args.option)
         if args.apply and not (args.command in ('save-block-source', 'sync-block', 'sync-saved', 'reassociate-block') and not result['changed']):
             started = time.perf_counter()
-            r.persist(updated, args.expect)
+            with decision_entry_lock(r) if args.command in ('decide', 'decide-batch') else nullcontext():
+                if r._prepared_snapshots is not None:
+                    for files in r._prepared_snapshots.values():
+                        store_file_snapshot(r.object_root, files)
+                    r._prepared_snapshots = None
+                r.persist(updated, args.expect)
             result['timings'] = {'persistence_s': time.perf_counter() - started}
+            if args.command in ('decide', 'decide-batch'):
+                result['saved_sources'] = {rel: digest(text.encode('utf-8')) for rel, text in updated.items()}
             if args.command in ('feedback', 'rework-options', 'edit-option', 'manual-rebase'):
                 result['card'] = r.inspect(result['id'], source=True)
                 result['owner_text'] = (r.state_bytes() if r.sidecar else r.encode(r.embedded())).decode('utf-8-sig')
             if args.command in ('decide', 'decide-batch', 'review-batch') and args.return_cards:
-                try:
-                    current = Review(r.repo, r.state_rel, r.git_exe)
-                    result['cards_packet'] = current.cards(spec.get('reuse', {}))
-                except (Conflict, OSError, ValueError, KeyError) as error:
-                    result['cards_error'] = str(error)
+                result['_return_cards'] = spec.get('reuse', {})
         result.update({"applied": args.apply, "expected_sha256": digest(r.raw)})
     return result
 

@@ -340,6 +340,19 @@ function createInlineReview(vscode, context, execute = run) {
         finally {finishWriter?.();}
         const processMs = performance.now() - started, parseStarted = performance.now();
         const result = JSON.parse(raw);
+        if (result.saved_sources && watchedScope && sameFile(watchedScope.repo,c.repo) && watchedScope.owner===c.owner) try {
+            for (const [relative, revision] of Object.entries(result.saved_sources)) {
+                const file=path.join(c.repo,relative), text=(await fs.readFile(file,'utf8')).replace(/^\uFEFF/,'');
+                if (crypto.createHash('sha256').update(text,'utf8').digest('hex')!==revision) continue;
+                const key=[...seenSources.keys()].find(name=>sameFile(name,file)) || file;
+                seenSources.set(key,revision);
+                for(const name of pendingSync) if(sameFile(name,file))pendingSync.delete(name);
+                for(const name of dueSync.keys()) if(sameFile(name,file))dueSync.delete(name);
+                for(const name of changedFiles) if(sameFile(name,file))changedFiles.delete(name);
+            }
+            if (!pendingSync.size) {clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;}
+            publishSyncStatus();
+        } catch(error) {vscode.window.showWarningMessage('接收已保存；保存事件核对失败，将重新读取：'+error.message);}
         diagnostics?.appendLine(JSON.stringify({stage:'backend',operation:args[0],id:c.id,version:c.version,
             ids:input?.items?.map(i=>({id:i.id,version:i.version,option:i.option})),
             process_ms:processMs,json_parse_ms:performance.now()-parseStarted,timings:result.timings}));
@@ -647,7 +660,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (![...pendingSync].some(path=>sameFile(path,file))) pendingSync.add(file);
         if (syncTimer) {publishSyncStatus();return;}
         const scope=watchedScope, session=batch;
-        syncDeadline=Date.now()+300000;
+        syncDeadline=Date.now();
         syncTimer=setTimeout(async()=>{
             syncTimer=syncDeadline=undefined;
             const files=[...pendingSync];pendingSync.clear();
@@ -666,14 +679,14 @@ function createInlineReview(vscode, context, execute = run) {
                 publishSyncStatus();
                 await flushRefresh(true,session);
             } catch(error) {vscode.window.showErrorMessage('自动同步未完成：'+error.message);}
-        },300000);
+        },0);
         syncTimer.unref?.();
         publishSyncStatus();
     }
     function syncStatus() {
         const parts=[];
         if (dueSync.size) parts.push(dueSync.size+' 个文件'+(syncInFlight?'正在同步':retryTimer?'等待写锁':'等待同步'));
-        if (pendingSync.size) parts.push(pendingSync.size+' 个文件已排队，预计 '+new Date(syncDeadline).toLocaleTimeString()+' 同步');
+        if (pendingSync.size) parts.push(pendingSync.size+' 个文件等待同步');
         return parts.join('；') || '当前没有待自动同步的文件。';
     }
     function publishSyncStatus() {if (watchedScope) workbench.syncStatus(watchedScope,syncStatus());}
@@ -1155,8 +1168,8 @@ function createInlineReview(vscode, context, execute = run) {
         const c = decisionContext(items[0]);
         workbench.assertAcceptable(items);
         if (items.some(i => i.repo !== c.repo || i.owner !== c.owner)) throw new Error('批量接收不能跨论文项目。');
-        let state = latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner && latestReviewState?.session === session ? latestReviewState : undefined;
-        if (state) {
+        let state = initialGuard?.state || (latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner && latestReviewState?.session === session ? latestReviewState : undefined);
+        if (state && !initialGuard?.state) {
             const owner = await fs.readFile(path.join(c.repo, c.owner));
             if (crypto.createHash('sha256').update(owner).digest('hex') !== state.sha256 || items.some(item => {
                 const record = records.get(item.id), edit = state.edits[item.id];
@@ -1566,10 +1579,12 @@ function createInlineReview(vscode, context, execute = run) {
             try {
                 const checkCancelled=()=>{if(run.cancelled) {const error=new Error(run.cancelled);error.cancelled=true;throw error;}};
                 // A cancelled read-only wait can yield its turn, but never bypass the prior write.
-                await priorWrite;run.releaseWaiting=()=>finishWrite();checkCancelled();await waitForIdle();checkCancelled();
+                const previous=await priorWrite;run.releaseWaiting=()=>finishWrite();checkCancelled();await waitForIdle();checkCancelled();
                 verify();if (uncertainBatches.has(uncertaintyKey(run))) throw new Error('上一批结果尚未确认；请在审核页点击“核对刚才这批”。本批未执行。');
                 let items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
-                const fresh=await backend(items[0],['cards','--reuse-diffs'],reusableVersions(items[0]));checkCancelled();verify();
+                let fresh=previous?.after;
+                if (fresh && (fresh.session!==run.session || crypto.createHash('sha256').update(await fs.readFile(path.join(run.repo,run.owner))).digest('hex')!==fresh.sha256)) fresh=undefined;
+                if (!fresh) fresh=await backend(items[0],['cards','--reuse-diffs'],reusableVersions(items[0]));checkCancelled();verify();
                 const invalid=[];
                 for (const row of run.entries) {
                     const current=fresh.edits[row.item.id], file=row.file;
@@ -1589,7 +1604,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const guardSources={};
                 for(const item of items) for(const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id]))
                     guardSources[file]=fresh.acceptance_sources ? fresh.acceptance_sources[file] : fresh.sources[file] ?? fresh.excerpt_sources?.[file];
-                const guard={sha256:fresh.sha256,sources:guardSources,snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
+                const guard={state:fresh,sha256:fresh.sha256,sources:guardSources,snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
                 return await exclusive(async release=>{
                     const completed=(saved,state)=>{
@@ -1648,7 +1663,7 @@ function createInlineReview(vscode, context, execute = run) {
             cancelPendingAcceptances('项目或审核批次已切换');
         let run=acceptanceWindow;
         if (!run) {
-            run=acceptanceWindow={repo:c.repo,owner:c.owner,session,deadline:Date.now()+60000,entries:[]};
+            run=acceptanceWindow={repo:c.repo,owner:c.owner,session,entries:[]};
             waitingAcceptances.add(run);
             const settle=error=>{for(const row of run.entries) clearIntent(row);if(error) vscode.window.showWarningMessage(error.decisionUnknown ? `${run.entries.map(row=>row.item.id).join('、')} 接收结果未知，请在审核页点击“核对刚才这批”；不要重复接收。${error.message}` : `${run.entries.map(row=>row.item.id).join('、')} 未接收：${error.message}`);};
             run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;run.releaseWaiting?.();if(acceptanceWindow===run)acceptanceWindow=undefined;
@@ -1658,9 +1673,11 @@ function createInlineReview(vscode, context, execute = run) {
                 queueChanged();
                 void submitAcceptance(run).catch(error=>{if(!run.cancelled)settle(error);}).finally(()=>{waitingAcceptances.delete(run);run.progressDone?.();});
             };
-            run.timer=setTimeout(()=>{queueChanged();commit();},Math.max(0,run.deadline-Date.now()));
+            // Coalesce only this event-loop turn. A free writer starts immediately.
+            run.timer=setTimeout(commit,0);
         }
         const row=captureAcceptance(item,session,{...record,data:displayed});run.entries.push(row);acceptanceIntents.set(key,row);
+        void invalidateAutomaticPDF(c.repo).catch(error=>vscode.window.showWarningMessage('旧 PDF 请求取消失败：'+error.message));
         queueChanged();
         return Promise.resolve({queued:true});
     }
