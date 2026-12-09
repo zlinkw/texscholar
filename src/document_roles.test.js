@@ -13,25 +13,53 @@ async function fixture(tex = true, withProfile = false) {
     const text = tex ? '% !TeX program = pdflatex\n\\documentclass{article}\n\\begin{document}\nOriginal sentence.\n\\end{document}\n' : '= Typst stays unchanged\n';
     await fs.writeFile(file, text, 'utf8');
     const notices = [], calls = [], handlers = new Map();
-    let changed, action = '确认并保存', modalHook;
+    let changed, action = '确认并保存', modalHook, selectionHook, page;
     const uri = p => ({scheme: 'file', fsPath: p});
     const document = {isDirty: false, uri: uri(file)};
     const folder = {uri: uri(root)};
-    const vscode = {RelativePattern: class {}, workspace: {isTrusted: true, workspaceFolders: [folder], textDocuments: [document],
+    const vscode = {ViewColumn:{One:1}, RelativePattern: class {}, workspace: {isTrusted: true, workspaceFolders: [folder], textDocuments: [document],
         getConfiguration: () => ({get: key => key === 'pythonPath' ? process.env.LOCAL_LATEX_PYTHON || 'python' : undefined}),
         getWorkspaceFolder: () => folder, findFiles: async () => tex ? [uri(file)] : [],
         createFileSystemWatcher: () => ({dispose() {}, onDidChange: f => {changed = f; return dispose();}, onDidCreate: dispose, onDidDelete: dispose}),
         onDidChangeWorkspaceFolders: dispose},
         window: {async showInformationMessage(message, ...buttons) {notices.push({message, buttons});
             if (buttons[0]?.modal) {if (modalHook) await modalHook(); return action;}
-        }, showErrorMessage: message => notices.push({error: message}), showQuickPick: async () => undefined},
+        }, showErrorMessage: message => notices.push({error: message}), showQuickPick: async () => undefined,
+        createWebviewPanel() {
+            let receive, disposed;
+            const panel = {onDidDispose:fn=>{disposed=fn;return dispose();},dispose:()=>disposed(),webview:{onDidReceiveMessage:fn=>{receive=fn;return dispose();},set html(value){
+                page=value;
+                const model=JSON.parse(value.match(/<script id="role-model" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+                void Promise.resolve().then(async()=>{if(modalHook)await modalHook();receive(action ? {type:'save',selections:selectionHook?selectionHook(model):model.selections}:{type:'cancel'});});
+            }}};
+            return panel;
+        }},
         commands: {registerCommand: (id, handler) => {handlers.set(id, handler); return dispose();}}};
     const execute = (...args) => {calls.push(args); return run(...args);};
     const ui = activate({subscriptions: [], ...(withProfile ? {globalStorageUri:{fsPath:path.join(root,'profile')}} : {})}, vscode, execute);
     await ui.ready;
     return {root, file, text, notices, calls, handlers, document, vscode, ui, execute,
-        change: () => changed(uri(file)), set action(value) {action = value;}, set modalHook(value) {modalHook = value;}};
+        change: () => changed(uri(file)), set action(value) {action = value;}, set modalHook(value) {modalHook = value;}, set selectionHook(value){selectionHook=value;}, get page(){return page;}};
 }
+
+test('three fixed roles save together with same-file defaults and preserve custom roots on reopen', async () => {
+    const f = await fixture(true,true);
+    await fs.writeFile(path.join(f.root,'reply.tex'), 'Reviewer comments.\n','utf8');
+    await fs.writeFile(path.join(f.root,'empty.tex'), '', 'utf8');
+    f.selectionHook = model => {
+        assert.deepEqual(Object.keys(model.selections),['manuscript','response','review']);
+        assert.equal(model.selections.manuscript[0].root,'arbitrary.tex');
+        return {manuscript:[{file:'empty.tex',root:'empty.tex'}],response:[{file:'reply.tex',root:'arbitrary.tex'}],review:[{file:'reply.tex',root:'arbitrary.tex'}]};
+    };
+    await f.ui.confirm(f.root);
+    f.selectionHook = model => {assert.equal(model.selections.response[0].root,'arbitrary.tex');assert.equal(model.selections.manuscript[0].root,'empty.tex');return model.selections;};
+    const saved = await f.ui.confirm(f.root);
+    assert.deepEqual(saved.files.find(item=>item.file==='reply.tex').roles,['response','review']);
+    assert.equal(await fs.readFile(f.file,'utf8'), f.text);
+    assert.equal(await fs.readFile(path.join(f.root,'empty.tex'),'utf8'), '');
+    f.selectionHook = model => ({...model.selections,response:[{file:'../escape.tex',root:null}]});
+    await assert.rejects(f.ui.confirm(f.root), /项目内/);
+});
 
 test('confirmation stores roles in profile without injecting source comments', async () => {
     const f = await fixture(true, true);

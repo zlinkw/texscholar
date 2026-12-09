@@ -10,6 +10,20 @@ from chktex_filter import ledger_lines
 
 
 class FileRoles(unittest.TestCase):
+    def test_empty_manuscript_and_review_can_default_to_their_own_compile_file(self):
+        from document_roles import validate_entries
+        self.write('empty.tex', '')
+        spec = self.spec()
+        for item in spec['files']:
+            if item['file'] in ('empty.tex','opinions.tex'):
+                item['roles'] = ['manuscript'] if item['file'] == 'empty.tex' else ['review']
+                item['root'] = item['file']
+        facts = {item['file']:item for item in spec['structure']}
+        validate_entries(spec['files'],facts)
+        next(item for item in spec['files'] if item['file']=='empty.tex')['root']='opinions.tex'
+        with self.assertRaisesRegex(RoleError, '不可独立编译'):
+            validate_entries(spec['files'],facts)
+
     def test_commented_verbatim_opening_does_not_hide_real_include(self):
         from document_roles import literal_includes
         text = '% Example: \\begin{verbatim}\n\\input{real}\n% \\end{verbatim}\n'

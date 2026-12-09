@@ -38,6 +38,7 @@ async function taskRequest(goal, roots, setup, connection, readRequest, taskKind
         '按需读取 read_feedback、read_personal_prompts 和 read_paper_background；查询当前论文要求可按 kinds=["constraints"] 筛选，历史资料按来源查询。作者约定按其来源及适用范围执行，待确认的候选意图不是已批准规则；写资料前读取完整内容。', rules].join('\n');
 }
 const TASKS = [
+    {id:'new-paper', label:'从模板开始写论文', goal:'从作者提供的模板或空稿开始撰写论文。先读取已确认的正文文件、模板结构、论文背景和已有证据，与作者确认研究问题、贡献、章节安排及首批撰写范围；已有明确计划则沿用。缺少材料时只询问必要信息，模板示例不作为研究事实，缺少证据的结论标为 unsupported 或 needs experiment，不编造实验结果与引用。保留模板导言区、文档类、宏、版式和现有人工内容；仅供参考的 template 文件不改写，写入作者选为正文的目标文件。通过插件 prepare_block 预览并建立外置插入槽 kind=slot、start=end，再用 before="" 的 propose_options/submit_options 逐段追加待审候选；替换模板示例或占位文字时使用精确原文的替换候选，不把示例混入新正文。不直接写正文、不手写定位注释或审核状态，不自动接收。新正文一句一行，段内不插空行。每次接收或人工保存后重新读取当前内容与位置，继续下一批；保留已接收和人工修改，避免重复追加。'},
     {id:'polish', label:'润色已有文字', goal:'润色指定文字，保留原意、事实、术语与引用；按现有 A/B/C 审核流程提供候选，不自动接受。'},
     {id:'rewrite', label:'重写或补写内容', goal:'按指定位置和目标重写或补写；先查相关章节计划，事实或证据不足时说明缺口，不编造。'},
     {id:'response', label:'回复审稿意见', goal:'每次按精确问题调用 read_review_question 查关联，再用 read_context 按实际正文来源和范围读取最新现稿；区分已写入现稿与待审方案，不把设想称为已完成。关联不足如实说明，不猜测。正文和回复可联合或独立准备，由作者显式接收；已接收回复需更新时基于保存内容另建新编号，保留旧决定。'},
@@ -66,16 +67,21 @@ async function chooseTask(context, vscode, readRoles) {
         throw new Error('所选项目没有 LaTeX 文件，请选择实际论文项目。');
     const roleCall = () => readRoles ? readRoles(folder.uri.fsPath) : require('./document_roles').call(vscode, folder.uri.fsPath, 'scan', undefined, run, context.globalStorageUri.fsPath);
     let roles = await roleCall();
-    while (!['discuss', 'selection'].includes(task.id)) {
-        const detail = roles.files.map(f => `${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') || '尚未确认文件角色。';
-        const action = await vscode.window.showInformationMessage('核对本论文文件角色', {modal:true, detail:detail + (roles.authority === 'legacy' ? '\n旧源码登记待迁移。' : '')},
-            ...(roles.status === 'confirmed' ? ['使用现有角色'] : []), '调整角色');
-        if (!action) return;
-        if (action === '使用现有角色') break;
+    if (!['discuss', 'selection'].includes(task.id) && (roles.status !== 'confirmed' ||
+            task.id === 'new-paper' && !roles.files.some(file => file.roles.includes('manuscript')))) {
         await vscode.commands.executeCommand('localLatex.confirmFileRoles', folder.uri.fsPath);
-        const updated = await roleCall();
-        if (JSON.stringify(updated) === JSON.stringify(roles)) return;
-        roles = updated;
+        roles = await roleCall();
+        if (roles.status !== 'confirmed') return;
+    }
+    let template;
+    if (task.id === 'new-paper') {
+        const manuscripts = roles.files.filter(file => file.roles.includes('manuscript'));
+        if (!manuscripts.length) return;
+        template = await vscode.window.showQuickPick(manuscripts.map(item => ({label:item.file, file:item.file})),
+            {title:'选择用于起稿的正文文件', placeHolder:'选择已提供的模板或空稿；保留结构，在其中追加待审内容'});
+        if (!template) return;
+        if (vscode.workspace.textDocuments?.some(doc => doc.isDirty && require('./tools').samePath(doc.uri.fsPath, path.join(folder.uri.fsPath, template.file))))
+            throw new Error('所选正文文件有未保存的编辑，请先保存。');
     }
     const response = task.id === 'response' ? await vscode.commands.executeCommand('localLatex.prepareResponseFromAssistant', folder.uri.fsPath, true) : undefined;
     if (task.id === 'response' && !response) return;
@@ -94,9 +100,9 @@ async function chooseTask(context, vscode, readRoles) {
         {label:'稍后向 Agent 说明范围', id:'later'}
     ];
     if (task.id === 'selection' && !hasSelection && !materialEntries.length) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
-    const scope = response ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
-    if (!scope && !response) return;
-    let readRequest = response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine, chosenReferences;
+    const scope = response || template ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
+    if (!scope && !response && !template) return;
+    let readRequest = template ? {project:folder.uri.fsPath, ids:[], files:[template.file]} : response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine, chosenReferences;
     const selectMaterials = async () => {
         const picked = await vscode.window.showQuickPick(materialEntries.map((item,index)=>({label:`${index+1}. ${item.value.file}`,description:item.value.quote,item,picked:true})),
             {canPickMany:true,title:'选择本次使用的材料',placeHolder:'未选择的材料保留在清单中'});
@@ -180,7 +186,8 @@ async function chooseTask(context, vscode, readRoles) {
     const range = response ? '精确问题与阶段：\n' + response.preview : chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
         : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后向 Agent 说明';
-    const preview = ['任务：' + task.label, ...(task.goal ? ['任务说明：' + task.goal] : []),
+    const description = task.id === 'new-paper' ? '保留模板结构，先确定论文安排与证据，再逐段生成待审内容；由你决定接收。' : task.goal;
+    const preview = ['任务：' + task.label, ...(description ? ['任务说明：' + description] : []),
         '目标：' + destination.label, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),
         '论文资料和批注由 MCP 按需读取；确认后可能登记连接。仅加入输入区或复制，不自动发送，也不接收修改。'].join('\n\n');

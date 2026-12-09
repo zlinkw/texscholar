@@ -3,6 +3,73 @@ const path = require('node:path'), fs = require('node:fs/promises'), crypto = re
 const {run} = require('./backup');
 const EXCLUDE = '**/{.git,.codex-review,.latex-build,node_modules,clean_dir}/**';
 const LABELS = {manuscript: '论文主文档', chapter: '章节／正文子文件', response: '回复信', review: '原始审稿意见', template: '参考模板', other: '其他 TeX 文件'};
+const PRIMARY = {manuscript: '正文', response: '回复信', review: '原始审稿意见'};
+function rolePage(data) {
+    const files = data.structure.map(item => item.file);
+    const selections = Object.fromEntries(Object.keys(PRIMARY).map(role => {
+        const matches = (data.files.length ? data.files : data.suggested).filter(item => files.includes(item.file) && item.roles.includes(role));
+        return [role, (!data.files.length && matches.length > 1 ? [] : matches)
+            .map(item => ({file:item.file, root:data.files.length && (item.root === null || item.root === item.file || data.roots.includes(item.root)) ? item.root : item.file}))];
+    }));
+    const model = JSON.stringify({files, roots:data.roots, selections}).replace(/</g, '\\u003c');
+    const nonce = crypto.randomBytes(16).toString('hex');
+    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
+<style>body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:20px;max-width:850px}h1{font-size:1.4em}section{margin:22px 0}h2{font-size:1.1em;margin-bottom:8px}.row{display:flex;gap:12px;align-items:end;margin-bottom:8px}label{flex:1;min-width:0}select{display:block;box-sizing:border-box;width:100%;margin-top:5px;padding:7px;color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-background);border:1px solid var(--vscode-dropdown-border)}button{font:inherit;cursor:pointer;padding:6px 12px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);border:0;border-radius:3px}.secondary{color:var(--vscode-button-secondaryForeground);background:var(--vscode-button-secondaryBackground)}.add{background:none;color:var(--vscode-textLink-foreground);padding-left:0}p{line-height:1.6}.hint{color:var(--vscode-descriptionForeground)}@media(max-width:520px){.row{flex-wrap:wrap}label{flex-basis:100%}}</style></head><body>
+<h1>论文文件角色</h1><p class="hint">选择三个角色对应的文件；暂时没有的可留空。编译文件默认使用同一文件，也可修改。</p>
+${Object.entries(PRIMARY).map(([role,label])=>`<section data-role="${role}"><h2>${label}</h2><div class="rows"></div><button class="add" data-add="${role}">＋ 添加同类文件</button></section>`).join('')}
+<p class="hint">审稿意见和回复信可以选择同一文件。章节和其他辅助文件由插件维护。</p>
+<button id="save">保存</button> <button id="cancel" class="secondary">取消</button>
+<script id="role-model" type="application/json">${model}</script>
+<script nonce="${nonce}">
+const vscode=acquireVsCodeApi(), model=JSON.parse(document.getElementById('role-model').textContent), selections=model.selections;
+function select(options,value,label){const el=document.createElement('select');el.setAttribute('aria-label',label);for(const [key,text]of options){const option=document.createElement('option');option.value=key;option.textContent=text;el.append(option);}el.value=value;return el;}
+function render(){for(const [role,items]of Object.entries(selections)){
+ const section=document.querySelector('[data-role="'+role+'"]'), rows=section.querySelector('.rows');rows.replaceChildren();
+ if(!items.length)items.push({file:'',root:null});
+ items.forEach((item,index)=>{
+  const row=document.createElement('div');row.className='row';
+  const label=section.querySelector('h2').textContent, fileLabel=document.createElement('label'), rootLabel=document.createElement('label');fileLabel.textContent='对应文件';rootLabel.textContent='编译文件';
+  const file=select([['','未设置'],...model.files.map(name=>[name,name])],item.file,label+'对应文件');
+  const roots=[...new Set([item.file,...model.roots].filter(Boolean))];
+  const root=select([['','不编译'],...roots.map(name=>[name,name+(name===item.file?'（同文件）':'')])],item.root||'',label+'编译文件');root.disabled=!item.file;
+  file.onchange=()=>{item.file=file.value;const existing=Object.values(selections).flat().find(other=>other!==item&&other.file===item.file);item.root=existing?existing.root:item.file||null;render();};
+  root.onchange=()=>{for(const other of Object.values(selections).flat())if(other.file===item.file)other.root=root.value||null;render();};
+  fileLabel.append(file);rootLabel.append(root);row.append(fileLabel,rootLabel);
+  if(items.length>1){const remove=document.createElement('button');remove.className='secondary';remove.textContent='移除';remove.setAttribute('aria-label','移除'+label+'文件');remove.onclick=()=>{items.splice(index,1);render();};row.append(remove);}
+  rows.append(row);
+ });
+}}
+document.querySelectorAll('[data-add]').forEach(button=>button.onclick=()=>{selections[button.dataset.add].push({file:'',root:null});render();});
+document.getElementById('save').onclick=()=>vscode.postMessage({type:'save',selections:Object.fromEntries(Object.entries(selections).map(([role,items])=>[role,items.filter(item=>item.file)]))});
+document.getElementById('cancel').onclick=()=>vscode.postMessage({type:'cancel'});render();
+</script></body></html>`;
+}
+function selectedEntries(data, selections) {
+    if (!selections || Object.keys(selections).length !== 3 || Object.keys(PRIMARY).some(role => !Array.isArray(selections[role])))
+        throw new Error('文件角色选择无效，请重新打开设置。');
+    const selected = new Map(), files = new Set(data.structure.map(item => item.file));
+    for (const role of Object.keys(PRIMARY)) {
+        const seen = new Set();
+        for (const item of selections[role]) {
+            if (!item || !files.has(item.file) || seen.has(item.file) ||
+                item.root !== null && item.root !== item.file && !data.roots.includes(item.root))
+                throw new Error('请选择项目内的文件和有效编译入口；同一角色不能重复选择同一文件。');
+            seen.add(item.file);
+            const entry = selected.get(item.file);
+            if (entry && entry.root !== item.root) throw new Error('同一文件的编译入口必须一致。');
+            if (entry) entry.roles.push(role);
+            else selected.set(item.file, {file:item.file, roles:[role], root:item.root});
+        }
+    }
+    return data.suggested.map(suggested => {
+        if (selected.has(suggested.file)) return selected.get(suggested.file);
+        const prior = data.files.find(item => item.file === suggested.file);
+        const roles = (prior?.roles || suggested.roles).filter(role => !(role in PRIMARY));
+        const root = prior?.root === null ? null : prior?.root && (prior.root === suggested.file || data.roots.includes(prior.root)) ? prior.root : suggested.root;
+        return {file:suggested.file, roles:roles.length ? roles : ['other'], root};
+    });
+}
 async function call(vscode, repo, operation, input, execute = run, storage) {
     const cfg = vscode.workspace.getConfiguration('localLatex');
     const python = cfg.get('pythonPath') || require('./tools').discover(k => cfg.get(k)).found.pythonPath;
@@ -45,43 +112,25 @@ function activate(context, vscode = require('vscode'), execute = run) {
             clean(repo);
             const data = await scan(repo);
             if (!data.structure.length) return;
-            const entries = data.suggested.map(suggested => {
-                const prior = data.files.find(f => f.file === suggested.file);
-                return {file: suggested.file, roles: [...(prior?.roles || suggested.roles)],
-                    root: prior?.root === null ? null : prior?.root && data.roots.includes(prior.root) ? prior.root : suggested.root};
+            const panel = vscode.window.createWebviewPanel('texscholarFileRoles', '论文文件角色', vscode.ViewColumn.One, {enableScripts:true});
+            const selection = new Promise(resolve => {
+                panel.onDidDispose(() => resolve());
+                panel.webview.onDidReceiveMessage(message => {
+                    if (message?.type === 'save') {resolve(message.selections);panel.dispose();}
+                    if (message?.type === 'cancel') panel.dispose();
+                });
             });
-            let ownerChoice = {file: data.owner || entries.find(e => e.roles.includes('manuscript'))?.file || entries[0].file};
-            while (true) {
-                const detail = '角色登记拥有文件：' + ownerChoice.file + '；保存到插件论文资料\n\n' + entries.map(e => e.file + '\n  ' + e.roles.map(r => LABELS[r]).join('、') + ' ｜ 编译：' + (e.root || '未指定／不编译')).join('\n\n')
-                    + '\n\n自动识别只是建议。原始意见与回复可以同文件；动态宏／共享子文件的入口请核对。不会修改正文或审核决定。';
-                const action = await vscode.window.showInformationMessage('确认论文文件角色与编译入口', {modal: true, detail}, '确认并保存', '逐项调整');
-                if (action === '确认并保存') break;
-                if (action !== '逐项调整') return;
-                const selected = await vscode.window.showQuickPick([...entries.map(e => ({label: e.file, file: e.file})),
-                    {label: '调整角色登记拥有文件', owner: true}], {title: '选择要调整的文件'});
-                if (!selected) continue;
-                if (selected.owner) {
-                    if (data.owner) {vscode.window.showInformationMessage('已有登记继续使用 ' + data.owner + '，不会自动搬移或创建重复登记。'); continue;}
-                    const picked = await vscode.window.showQuickPick(entries.map(e => ({label: e.file, file: e.file})), {title: '选择唯一登记拥有文件'});
-                    if (picked) ownerChoice = picked;
-                    continue;
-                }
-                const entry = entries.find(e => e.file === selected.file);
-                const chosen = await vscode.window.showQuickPick(Object.entries(LABELS).map(([role, label]) => ({label, role, picked: entry.roles.includes(role)})),
-                    {canPickMany: true, title: entry.file + ' 的角色（可多选）', placeHolder: data.suggested.find(e => e.file === entry.file).reason});
-                if (!chosen) continue;
-                if (!chosen.length) throw new Error('每个文件至少选择一个角色；尚未保存。');
-                entry.roles = chosen.map(c => c.role);
-                const compile = await vscode.window.showQuickPick([{label: '不参与编译／暂未指定', file: null}, ...data.roots.map(file => ({label: file, file}))],
-                    {title: entry.file + ' 的编译入口', placeHolder: '当前：' + (entry.root || '未指定')});
-                if (compile) entry.root = compile.file;
-            }
+            panel.webview.html = rolePage(data);
+            const selections = await selection;
+            if (!selections) return;
+            const entries = selectedEntries(data, selections);
+            const ownerChoice = {file:data.owner || entries.find(e => e.roles.includes('manuscript'))?.file || entries[0].file};
             clean(repo);
             const owner = path.join(repo, ownerChoice.file), raw = await fs.readFile(owner);
             const result = await call(vscode, repo, 'save', {owner: ownerChoice.file, previous_owner: data.owner,
                 previous_files: data.files, owner_sha256: crypto.createHash('sha256').update(raw).digest('hex'), structure: data.structure, files: entries, revision:data.revision}, execute, context.globalStorageUri?.fsPath);
             notifications.delete(repo);
-            vscode.window.showInformationMessage('文件角色已确认并保存至论文资料，登记拥有文件：' + result.owner + '。未接收候选、初始化审核批次或操作 Git。');
+            vscode.window.showInformationMessage('论文文件角色已保存。');
             return result;
         } finally {prompting = false;}
     }

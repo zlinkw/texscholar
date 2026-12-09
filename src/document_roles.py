@@ -242,7 +242,7 @@ def validate_entries(entries, facts, allow_missing=False):
         seen.add(name)
         if allow_missing:
             continue
-        if name not in facts or entry is not None and (entry not in facts or not facts[entry]['documentclass']):
+        if name not in facts or entry is not None and (entry not in facts or entry != name and not facts[entry]['documentclass']):
             raise RoleError('登记文件或所选编译入口不存在／不可独立编译：' + name)
     if not allow_missing and seen != set(facts):
         raise RoleError('请逐项确认当前项目的全部 TeX 文件。')
