@@ -20,6 +20,29 @@ function codePointOffset(text, offset) {
     for (let at = 0; at < offset; count++) at += text.codePointAt(at) > 0xffff ? 2 : 1;
     return count;
 }
+function mapRange(start, end, changes) {
+    let before = 0, inside = 0, whole;
+    for (const change of changes) {
+        const a = change.rangeOffset, b = a + change.rangeLength, delta = change.text.length - change.rangeLength;
+        if (b <= start && !(a === b && a === start)) {before += delta; continue;}
+        if (a >= end && !(start === end && a === start)) continue;
+        if (start === end && a === b && a === start) {inside += change.text.length; continue;}
+        if (a === start && b === end && start !== end) {whole = change; continue;}
+        if (a < start || b > end) return;
+        inside += delta;
+    }
+    const mappedStart = start + before;
+    return {start: mappedStart, end: mappedStart + (whole ? whole.text.length : end - start + inside)};
+}
+// Keep only the current editor text and transformed ranges, never an edit log.
+function trackChanges(tracker, text, changes) {
+    let replay = tracker.text;
+    for (const change of [...changes].sort((a,b)=>b.rangeOffset-a.rangeOffset))
+        replay = replay.slice(0,change.rangeOffset) + change.text + replay.slice(change.rangeOffset+change.rangeLength);
+    if (replay !== text) return;
+    return {...tracker, text, blocks:Object.fromEntries(Object.entries(tracker.blocks).map(([id,span])=>
+        [id, span ? mapRange(span.start,span.end,changes) || null : null]))};
+}
 function locateDisplay(data, current, previous = view(data.source.text)) {
     if (!current || !previous) return;
     const a = nativeOffset(previous.text, data.source.start), b = nativeOffset(previous.text, data.source.end);
@@ -45,4 +68,4 @@ function locateDisplay(data, current, previous = view(data.source.text)) {
     if (current.start !== undefined && (result.start === result.end ? result.start >= current.start && result.start < current.end : result.start < current.end && result.end > current.start)) return;
     return result;
 }
-module.exports = {view, locateDisplay, nativeOffset, codePointOffset};
+module.exports = {view, locateDisplay, nativeOffset, codePointOffset, mapRange, trackChanges};

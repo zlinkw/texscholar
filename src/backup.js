@@ -672,26 +672,34 @@ function activate(context, vscode = require('vscode')) {
                 return vscode.window.showWarningMessage('论文中有未保存的编辑，请先核对并保存后再导出。');
             const versions = new Map(vscode.workspace.textDocuments.filter(doc => doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()).map(doc => [doc.uri.toString(),doc.version]));
             const root = folder.uri.fsPath;
-            const destination = await vscode.window.showSaveDialog({title:'选择尚不存在的投稿源码目录',saveLabel:'创建导出目录',
-                defaultUri:vscode.Uri.file(path.join(path.dirname(root), path.basename(root) + '-submission'))});
+            const destination = await vscode.window.showSaveDialog({title:'导出投稿源码及最终 PDF',saveLabel:'导出 ZIP',filters:{'ZIP':['zip']},
+                defaultUri:vscode.Uri.file(path.join(path.dirname(root), path.basename(root) + '-submission.zip'))});
             if (!destination) return;
             const python = vscode.workspace.getConfiguration('localLatex').get('pythonPath','python');
             const list = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'list-export','--repo',root], root));
             const roles=await require('./document_roles').call(vscode,root,'scan',undefined,run,context.globalStorageUri?.fsPath);
             let choices=list.map(item=>({label:item.file,picked:item.suggested,description:item.suggested ? '常见论文文件' : '其他文件，仅明确选择时导出'}));
             const roots=roles.status==='confirmed' ? [...new Set(roles.files.map(item=>item.root).filter(Boolean))] : [];
+            let documents;
             if (roots.length) {
-                const documents=await vscode.window.showQuickPick(roots.map(root=>({label:root,picked:true})),{canPickMany:true,title:'选择要投稿的已确认编译文档',placeHolder:'随后逐项核对文件和共享资源'});
+                documents=await vscode.window.showQuickPick(roots.map(root=>({label:root,picked:true})),{canPickMany:true,title:'选择要投稿的已确认编译文档',placeHolder:'随后逐项核对文件和共享资源'});
                 if (!documents?.length) return;
                 choices=groupedExportChoices(list,roles,documents.map(item=>item.label),vscode.QuickPickItemKind.Separator);
+            } else {
+                documents=await vscode.window.showQuickPick(list.filter(item=>item.file.endsWith('.tex')).map(item=>({label:item.file})),
+                    {canPickMany:true,title:'选择本次投稿 PDF 的编译入口',placeHolder:'请选择完整文档的入口文件'});
+                if (!documents?.length) return;
             }
             const selected = await vscode.window.showQuickPick(choices,
                 {canPickMany:true,title:'选择投稿副本包含的文件',placeHolder:'取消不导出；请排除私有文件并选择自定义依赖'});
             if (!selected) return;
-            const result = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'export','--repo',root,'--destination',destination.fsPath,'--selection-stdin'], root, JSON.stringify(selected.map(item=>item.label))));
+            const latexmk=vscode.workspace.getConfiguration('localLatex').get('latexmkPath','latexmk');
+            const result = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'编译投稿 PDF 并导出干净源码'},async()=>
+                JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'export','--repo',root,'--destination',destination.fsPath,
+                    '--latexmk',latexmk,...documents.flatMap(item=>['--document',item.label]),'--selection-stdin'], root, JSON.stringify(selected.map(item=>item.label)))));
             if (result.source_changed_during_export.length || vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString() && (doc.isDirty || versions.has(doc.uri.toString()) && versions.get(doc.uri.toString()) !== doc.version)))
                 return vscode.window.showWarningMessage(`导出期间论文发生变化；副本已生成在 ${result.exported}，请核对后重新导出到新目录。`);
-            if (await vscode.window.showInformationMessage(`已导出 ${result.files.length} 个论文源码和资源文件。请核对其他自定义依赖；工作稿和审核决定未改变。`,'打开导出目录')==='打开导出目录')
+            if (await vscode.window.showInformationMessage(`已导出源码、资源及 ${result.pdfs.length} 份最终 PDF；ZIP 不含审核锚点或插件维护文件。`,'打开压缩包位置')==='打开压缩包位置')
                 await vscode.commands.executeCommand('revealFileInOS',vscode.Uri.file(result.exported));
         } catch (error) {vscode.window.showErrorMessage('投稿源码导出失败：' + error.message);}
     }));

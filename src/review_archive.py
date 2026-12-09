@@ -22,7 +22,8 @@ from review_checkpoint import referenced_objects
 PAPER_EXTENSIONS = {'.tex', '.bib', '.cls', '.clo', '.sty', '.bst', '.bbx', '.cbx', '.cfg', '.def', '.fd',
                     '.map', '.enc', '.tfm', '.otf', '.ttf', '.pdf', '.png', '.jpg', '.jpeg', '.eps', '.svg', '.ps',
                     '.drawio', '.csv', '.dat'}
-EXCLUDED = {'.git', '.codex-review', '.latex-build', 'clean_dir', 'node_modules'}
+EXCLUDED = {'.git', '.codex-review', '.latex-build', 'clean_dir', 'node_modules', '.vscode', '.semantic-researcher-overleaf'}
+PLUGIN_FILES = {'texscholar-excerpt.sty', 'codex-rules.md', 'codex-review-state.md', 'agents.md'}
 
 
 def safe_name(name):
@@ -210,6 +211,8 @@ def list_sources(repo):
         for name in leaves:
             file = Path(folder) / name
             rel = file.relative_to(root).as_posix()
+            if name.casefold() in PLUGIN_FILES:
+                continue
             safe_name(rel)
             if file.is_symlink() or file.is_junction() or not file.is_file():
                 continue
@@ -217,11 +220,11 @@ def list_sources(repo):
     return sorted(result, key=lambda item:item['file'].casefold())
 
 
-def export_sources(repo, destination, extras=(), selected=None):
+def export_sources(repo, destination, extras=(), selected=None, captured=None):
     """Create a clean source copy; never change the working paper or review state."""
     from review_blocks import index, MARKER
     from review_checkpoint import source_text
-    from review_excerpts import resolve
+    from review_excerpts import standalone
     root, dest = Path(repo).resolve(strict=True), Path(destination).resolve()
     if dest.exists() or dest.is_relative_to(root):
         raise Conflict('Clean export requires an absent destination outside the project')
@@ -235,6 +238,7 @@ def export_sources(repo, destination, extras=(), selected=None):
                 file = Path(folder) / name
                 if file.suffix.lower() in PAPER_EXTENSIONS:
                     names.add(file.relative_to(root).as_posix())
+    names = {name for name in names if PurePosixPath(name).name.casefold() not in PLUGIN_FILES}
     if not any(Path(name).suffix.lower() == '.tex' for name in names):
         raise Conflict('Clean export requires at least one TeX source')
     originals = {name: plain_file(root, name).read_bytes() for name in sorted(names)}
@@ -245,7 +249,12 @@ def export_sources(repo, destination, extras=(), selected=None):
             originals[name] = plain_file(root, name).read_bytes()
         return originals[name].decode('utf-8-sig')
     files = {}
-    has_excerpts = False
+    anchor_review = None
+    def locate_excerpt(name, text, identity):
+        nonlocal anchor_review
+        if anchor_review is None and (root / '.codex-review/state.json').is_file():
+            anchor_review = Review(root, '.codex-review/state.json')
+        return anchor_review.locate_excerpt_block(name, text, identity) if anchor_review else None
     for name in sorted(names):
         raw = originals[name]
         if Path(name).suffix.lower() == '.tex':
@@ -254,38 +263,14 @@ def export_sources(repo, destination, extras=(), selected=None):
                 raise Conflict('Clean export requires legacy embedded review state to be migrated first: ' + name)
             try:
                 index(text)
-                excerpts = resolve(text, excerpt_source)
+                text = standalone(text, excerpt_source, locate_excerpt)
             except ValueError as error:
                 raise Conflict('Clean export blocked by invalid block markers in ' + name + ': ' + str(error)) from error
-            if excerpts:
-                has_excerpts = True
-                for ref in reversed(excerpts):
-                    expanded = '\\TSExcerptBegin\n' + ref['content'] + '\\TSExcerptEnd{}'
-                    text = text[:ref['start']] + expanded + text[ref['end']:]
             text = MARKER.sub('', source_text(text, sidecar=True))
             raw = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
         files[name] = raw
-    if has_excerpts:
-        support = [name for name in files if PurePosixPath(name).name == 'texscholar-excerpt.sty']
-        if not support:
-            raise Conflict('Clean export requires the paper-local texscholar-excerpt.sty support file.')
-        expanded_support = r'''
-\makeatletter
-\newcommand\TSExcerptBegin{%
-  \begingroup
-  \def\TSrestore{}\def\TSpage{page}%
-  \def\@elt##1{\def\TSname{##1}\ifx\TSname\TSpage\else
-    \edef\TSrestore{\unexpanded\expandafter{\TSrestore}\noexpand\setcounter{##1}{\number\csname c@##1\endcsname}}\fi}%
-  \cl@@ckpt
-  \let\label\@gobble
-  \def\addcontentsline##1##2##3{}%
-  \def\hyper@anchorstart##1{}\def\hyper@anchorend{}%
-}
-\newcommand\TSExcerptEnd{\TSrestore\endgroup}
-\makeatother
-'''.encode('utf-8')
-        for name in support:
-            files[name] += expanded_support
+    if anchor_review and anchor_review.state_path.read_bytes() != anchor_review.raw:
+        raise Conflict('Excerpt positions changed during export; retry with current sources')
     for name, raw in originals.items():
         if plain_file(root, name).read_bytes() != raw:
             raise Conflict('Source changed during clean export: ' + name)
@@ -303,9 +288,56 @@ def export_sources(repo, destination, extras=(), selected=None):
                    if (current := plain_file(root, name, missing=True)) is None or current.read_bytes() != raw]
     except (Conflict, OSError) as error:
         raise Conflict('Copy created at ' + str(dest) + '; source recheck failed: ' + str(error)) from error
+    if captured is not None:
+        captured.update(originals)
+        if anchor_review:
+            captured[anchor_review.state_rel] = anchor_review.raw
     return {'exported': str(dest), 'files': sorted(files), 'source_modified': False, 'uploaded': False,
             'source_changed_during_export': changed,
             'note': 'Paper assets and explicitly selected extras only; review objects and state are excluded.'}
+
+
+def export_submission(repo, archive, documents, latexmk, selected=None):
+    """Compile the clean snapshot and package only sources/assets and final PDFs."""
+    root, archive = Path(repo).resolve(strict=True), Path(archive).resolve()
+    if archive.suffix.lower() != '.zip' or archive.exists() or archive.is_relative_to(root):
+        raise Conflict('请选择项目外尚不存在的 ZIP 文件。')
+    if not documents or len(set(documents)) != len(documents):
+        raise Conflict('请选择明确且不重复的编译入口。')
+    for name in documents:
+        safe_name(name)
+        if Path(name).suffix.lower() != '.tex' or selected is not None and name not in selected:
+            raise Conflict('编译入口不在导出源码中：' + name)
+    captured = {}
+    dest = archive.with_suffix('')
+    result = export_sources(root, dest, selected=selected, captured=captured)
+    if result['source_changed_during_export']:
+        raise Conflict('导出期间源码变化；已保留副本，未生成 ZIP。')
+    files = set(result['files'])
+    pdfs = []
+    for i, name in enumerate(documents):
+        source = dest / name
+        out = dest / '.latex-build' / str(i)
+        out.mkdir(parents=True)
+        argv = [latexmk, '-pdf', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
+                '-outdir=' + str(out), str(source)]
+        proc = subprocess.run(argv, cwd=source.parent, capture_output=True)
+        (out / 'compile.stdout.log').write_bytes(proc.stdout)
+        (out / 'compile.stderr.log').write_bytes(proc.stderr)
+        pdf = out / source.with_suffix('.pdf').name
+        if proc.returncode or not pdf.is_file():
+            raise Conflict('投稿 PDF 编译失败，未生成 ZIP；源码及编译日志保留在 ' + str(dest))
+        pdf_name = Path(name).with_suffix('.pdf').as_posix()
+        (dest / pdf_name).write_bytes(pdf.read_bytes())
+        files.add(pdf_name)
+        pdfs.append(pdf_name)
+    if any((path := plain_file(root, name, missing=True)) is None or path.read_bytes() != raw
+           for name, raw in captured.items()):
+        raise Conflict('编译期间源码或摘录位置变化；已保留副本，未生成 ZIP，请重新导出。')
+    with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(files):
+            z.write(plain_file(dest, name), name)
+    return {**result, 'exported':str(archive), 'sources':str(dest), 'files':sorted(files), 'pdfs':pdfs}
 
 
 def restore(archive, destination, git="git"):
@@ -420,6 +452,8 @@ def main():
     e.add_argument('--destination', required=True)
     e.add_argument('--extra', nargs='*', default=[])
     e.add_argument('--selection-stdin', action='store_true')
+    e.add_argument('--document', action='append', default=[])
+    e.add_argument('--latexmk', default='latexmk')
     l = sub.add_parser('list-export')
     l.add_argument('--repo', required=True)
     a = p.parse_args()
@@ -439,6 +473,7 @@ def main():
         result = (backup(a.repo, a.state, a.output, a.git, a.extra) if a.action == 'backup' else
               restore(a.archive, a.destination, a.git) if a.action == 'restore' else
               list_sources(a.repo) if a.action == 'list-export' else
+              export_submission(a.repo, a.destination, a.document, a.latexmk, selected) if a.document else
               export_sources(a.repo, a.destination, a.extra, selected))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

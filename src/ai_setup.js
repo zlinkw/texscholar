@@ -9,7 +9,7 @@ const EXCLUDE = '**/{.git,.codex-review,.latex-build,node_modules,clean_dir}/**'
 async function buildPrompt() {
     const guide = await fs.readFile(path.join(__dirname, 'writing-guide.md'), 'utf8');
     const questions = await fs.readFile(path.join(__dirname, 'question-linking-guide.md'), 'utf8');
-    const settings = [...preset.settings, ...bindings({})];
+    const settings = [...preset.settings, ...bindings({}, '<TeXScholar extension>/src')];
     const pluginSettings = Object.fromEntries(Object.entries(metadata.contributes.configuration.properties)
         .filter(([key]) => key === 'localLatex.configurationProfile' || key.startsWith('localLatex.review') || key.startsWith('localLatex.translation'))
         .map(([key, value]) => [key, value.default]));
@@ -28,7 +28,7 @@ async function buildPrompt() {
         '3. 检测 latexmk、pdfLaTeX、BibTeX；由 latexmk 安排必要轮次和文献处理。确有 biblatex/Biber 或其他引擎项目时按真实源码配置，不强改成 BibTeX。',
         '4. 识别实际主文档、子文件和多个独立文档，不硬编码 main.tex；必要时设置真实的 TeX root 声明。',
         '5. Ctrl+S（Mac Cmd+S）保存并编译；Workshop 自身自动编译关闭，避免重复触发。普通 AI 改稿、保存批注不是编译授权或作者接收。',
-        '6. 通用配方使用 latexmk -pdf -synctex=1 -interaction=nonstopmode -file-line-error，并传入实际主文件与输出目录。',
+        '6. 通用配方先由插件 review_excerpts.py 刷新单份外置摘录维护副本，再执行 latexmk -pdf -synctex=1 -interaction=nonstopmode -file-line-error，并传入实际主文件与输出目录。下方 <TeXScholar extension> 替换为当前安装目录，不沿用旧电脑位置。',
         '7. 每个主文件独立输出至 %DIR%/.latex-build/%DOCFILE%。',
         '8. 保留增量缓存，关闭自动清理和自动清理后重试；不能为排错擅自删除缓存。',
         '9. 正式 PDF 使用 Workshop 右侧预览，按页宽、纵向连续、单页显示。',

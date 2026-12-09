@@ -619,9 +619,10 @@ class Review:
         if path.is_symlink() or path.is_junction():
             raise Conflict('摘录支持文件不能是链接。')
         if path.exists():
-            if not path.is_file() or path.read_bytes() != expected:
+            from review_excerpts import shipped_support
+            if not path.is_file() or not shipped_support(path.read_bytes()):
                 raise Conflict('摘录支持文件已存在但内容不同；请先人工核对。')
-            self.resource_original[relative] = expected
+            self.resource_original[relative] = path.read_bytes()
         else:
             self.new_resources[relative] = expected
 
@@ -699,7 +700,7 @@ class Review:
                 raise Conflict('摘录不能引用包含自身的正文块。')
             ref = r'\TSExcerpt{' + file + '}{' + identity + '}'
             try:
-                content = resolve(ref, lambda _: text)[0]['content']
+                content = resolve(ref, lambda _: text, self.locate_excerpt_block)[0]['content']
             except ValueError as error:
                 raise Conflict(str(error)) from error
             refs.append(ref)
@@ -785,6 +786,11 @@ class Review:
         mapped = self._mapped_blocks.get((file, block_id))
         if mapped and mapped[0] == text:
             return mapped[1]
+        if self.state.get('blocks', {}).get(block_id, {}).get('external'):
+            try:
+                return self.external_block(text, file, block_id)
+            except ValueError as error:
+                raise Conflict(str(error)) from error
         def indexed(name, source):
             cached = self._block_indexes.get(name)
             if cached is None or cached[0] != source:
@@ -814,7 +820,66 @@ class Review:
         except Conflict:
             raise
         except (ValueError, KeyError) as error:
-            raise Conflict('审核块标记缺失、重复或错配：' + str(block_id)) from error
+            raise Conflict(str(error) or '审核块标记缺失、重复或错配：' + str(block_id)) from error
+
+    def external_block(self, text, file, block_id):
+        """Resolve a sidecar-owned block from its current quote and context."""
+        block = self.state['blocks'][block_id]
+        selector = block.get('locator')
+        if block['file'] != file or not selector or selector.get('quote') is None:
+            raise ValueError('外置审核块缺少当前定位状态')
+        if selector.get('conflict') and selector.get('source') != self.source_digest(text):
+            raise ValueError(selector['conflict'])
+        quote = selector['quote']
+        if selector.get('source') == self.source_digest(text):
+            start, end = selector['start'], selector['end']
+            if text[start:end] != quote:
+                raise Conflict('外置审核块位置与当前源码不一致')
+        else:
+            mirror = self.state.get('source_mirrors', {}).get(file)
+            if mirror is not None and selector.get('source') == self.source_digest(mirror):
+                from review_blocks import map_block
+                start, end = map_block(mirror, text, selector['start'], selector['end'])
+                return {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
+                        'marker_start': start, 'marker_end': end, 'parent': None}
+            left, right = selector.get('left', ''), selector.get('right', '')
+            hits, position = [], 0
+            while position <= len(text):
+                start = text.find(quote, position) if quote else position
+                if start < 0:
+                    break
+                end = start + len(quote)
+                left_match = bool(left) and text[:start].endswith(left)
+                right_match = bool(right) and text[end:].startswith(right)
+                if (left_match or right_match) if quote else ((not left or left_match) and (not right or right_match)):
+                    hits.append((int(left_match) + int(right_match), start, end))
+                position = start + 1
+            if hits:
+                best = max(hit[0] for hit in hits)
+                hits = [hit for hit in hits if hit[0] == best]
+            if len(hits) != 1 and quote:
+                exact, position = [], 0
+                while (position := text.find(quote, position)) >= 0:
+                    exact.append((0, position, position + len(quote)))
+                    position += max(1, len(quote))
+                if len(exact) == 1:
+                    hits = exact
+            if len(hits) != 1:
+                raise ValueError('外置审核块原文缺失或无法唯一定位')
+            _, start, end = hits[0]
+        return {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
+                'marker_start': start, 'marker_end': end, 'parent': None}
+
+    def locate_excerpt_block(self, file, text, block_id):
+        """Resolve excerpt sources through the same sidecar locator as review items."""
+        registration = self.state.get('blocks', {}).get(block_id)
+        if not registration or not registration.get('external'):
+            return None
+        try:
+            row = self.block_row(text, file, block_id)
+        except Conflict:
+            return False
+        return {**row, 'content': text[row['start']:row['end']]}
 
     def quoted_block(self, text, file, block_id):
         """Recover exact block content using its saved quote and surrounding text."""
@@ -863,10 +928,16 @@ class Review:
 
     def remember_block(self, text, file, row):
         from review_blocks import without_markers
-        snapshot = self.snapshot({'block.tex': text[row['start']:row['end']].encode('utf-8')}, 'verified review block')
-        self.state['blocks'][row['id']]['locator'] = {
-            'snapshot': snapshot, 'source': self.source_digest(text), 'start': row['start'], 'end': row['end'],
-            'left': without_markers(text[:row['start']])[-120:], 'right': without_markers(text[row['end']:])[:120]}
+        block = self.state['blocks'][row['id']]
+        quote = text[row['start']:row['end']]
+        if block.get('external'):
+            block['locator'] = {'quote': quote, 'source': self.source_digest(text),
+                                'start': row['start'], 'end': row['end'],
+                                'left': text[:row['start']][-120:], 'right': text[row['end']:][:120]}
+            return quote
+        snapshot = self.snapshot({'block.tex': quote.encode('utf-8')}, 'verified review block')
+        block['locator'] = {'snapshot': snapshot, 'source': self.source_digest(text), 'start': row['start'], 'end': row['end'],
+                            'left': without_markers(text[:row['start']])[-120:], 'right': without_markers(text[row['end']:])[:120]}
         return snapshot
 
     def map_blocks(self, file, before, after, operations):
@@ -879,12 +950,19 @@ class Review:
             except Conflict:
                 continue
             def mapped(position, end=False):
-                return position + sum(len(value) - (b-a) for a,b,value,*_ in operations
-                                      if b <= position and (end or b < position or a < b))
+                shift = 0
+                for a,b,value,*identity in operations:
+                    owns = (self.state['edits'][identity[0]].get('block_id') == block_id if identity
+                            else a == row['start'] and b == row['end'])
+                    if b < position or b == position and (a < b or (owns if end else not owns)):
+                        shift += len(value) - (b-a)
+                return position + shift
             updated = {**row, 'start': mapped(row['start']), 'end': mapped(row['end'], True),
                        'marker_start': mapped(row['marker_start']), 'marker_end': mapped(row['marker_end'], True)}
             self._mapped_blocks[(file, block_id)] = (after, updated)
             self.remember_block(after, file, updated)
+        if file in self.state.get('source_mirrors', {}):
+            self.state['source_mirrors'][file] = after
 
     def _locate_edit(self, text, edit, item=None):
         item = item if item is not None else self.payload(edit)
@@ -900,7 +978,9 @@ class Review:
             anchor = edit.get('anchor', {})
             if anchor.get('conflict'):
                 raise Conflict(anchor['conflict'])
-            old_block = self.contents(anchor['block_snapshot'], 'block.tex')
+            old_block = anchor.get('block_text')
+            if old_block is None:
+                old_block = self.contents(anchor['block_snapshot'], 'block.tex')
             current = text[row['start']:row['end']]
             start, end = anchor['start'], anchor['end']
             if current != old_block:
@@ -940,8 +1020,13 @@ class Review:
             if not row['start'] <= a <= b <= row['end']:
                 raise Conflict('候选范围超出固定审核块。')
             snapshot = self.remember_block(text, edit['file'], row)
-            edit['anchor'] = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'], 'block_snapshot': snapshot,
-                              'start': a-row['start'], 'end': b-row['start']}
+            anchor = {'version': edit['versions'][-1] if edit['versions'] else edit['accepted_fact']['version'],
+                      'start': a-row['start'], 'end': b-row['start']}
+            if self.state['blocks'][edit['block_id']].get('external'):
+                anchor['block_text'] = snapshot
+            else:
+                anchor['block_snapshot'] = snapshot
+            edit['anchor'] = anchor
             return
         context = self.snapshot({'left.txt': text[max(0, a-left_size):a].encode('utf-8'),
                                  'right.txt': text[b:b+right_size].encode('utf-8')}, 'verified location context')
@@ -952,7 +1037,7 @@ class Review:
         self.assert_ready()
         if not self.sidecar:
             raise Conflict('固定块需先显式迁移到外置状态。')
-        from review_blocks import prepare, index
+        from review_blocks import safe_boundaries
         rel = spec['file']
         if rel not in self.state['rounds'][-1]['files']:
             raise Conflict('文件不在当前审核范围。')
@@ -973,28 +1058,55 @@ class Review:
                     raise
                 validate_response_content(text[spec['start']:spec['end']])
         try:
-            updated, row = prepare(text, spec['start'], spec['end'], spec['kind'], spec.get('block_id'))
+            if spec.get('block_id'):
+                block_id = spec['block_id']
+            else:
+                import uuid
+                block_id = str(uuid.uuid4())
+            if spec['kind'] not in {'paragraph', 'group', 'display', 'slot', 'question'}:
+                raise ValueError('审核块类型无效。')
+            if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', block_id):
+                raise ValueError('审核块 ID 格式无效。')
+            boundaries = safe_boundaries(text)
+            if not 0 <= spec['start'] <= spec['end'] <= len(text) or spec['start'] not in boundaries or spec['end'] not in boundaries:
+                raise ValueError('审核块范围必须位于安全的完整行边界。')
+            if spec['kind'] != 'slot' and spec['start'] == spec['end']:
+                raise ValueError('只有插入槽可以为空。')
+            if block_id in self.state.get('blocks', {}):
+                raise ValueError('审核块 ID 已存在。')
+            row = {'id': block_id, 'kind': spec['kind'], 'start': spec['start'], 'end': spec['end']}
         except ValueError as error:
             raise Conflict(str(error)) from error
         for file in self.state['rounds'][-1]['files']:
-            if file != rel and row['id'] in index(self.read(file)):
+            if block_id in self.read(file):
                 raise Conflict('审核块 ID 已在其他文件使用。')
-        registration = {'file': rel, 'kind': spec['kind']}
+        self.advance_external_mirrors({rel: spec['source_revision']})
+        self.check_block_overlap(rel, text, row)
+        registration = {'file': rel, 'kind': spec['kind'], 'external': True}
         if 'questions' in spec:
             registration['questions'] = self.question_links(spec['questions'])
         self.state.setdefault('blocks', {})[row['id']] = registration
-        # Mark the accepted projection only when it is exactly the same source;
-        # otherwise a later acceptance reports a projection conflict rather than
-        # importing unrelated author edits or guessing a matching paragraph.
-        projection = self.state.get('auto_backup_projection', self.state['accepted'])
-        if not self.state.get('auto_backup_projection_error') and self.contents(projection, rel) == text:
-            files = {file: (updated if file == rel else self.contents(projection, file)).encode('utf-8')
-                     for file in self.state['rounds'][-1]['files']}
-            self.state['auto_backup_projection'] = self.snapshot(files, 'accepted projection block marker')
-        return {rel: updated}, {'block_id': row['id'], 'file': rel, 'kind': spec['kind'],
+        self.state.setdefault('source_mirrors', {})[rel] = text
+        self.remember_block(text, rel, row)
+        # Registering external anchors leaves the accepted source snapshot intact.
+        return {}, {'block_id': row['id'], 'file': rel, 'kind': spec['kind'],
                                 'start': spec['start'], 'end': spec['end'], 'source_revision': spec['source_revision'],
                                 'before': text[spec['start']:spec['end']],
-                                'marked': updated[row['marker_start']:row['marker_end']]}
+                                'marked': ''}
+
+    def check_block_overlap(self, file, text, row):
+        for identity, registered in self.state.get('blocks', {}).items():
+            if identity == row['id'] or registered['file'] != file:
+                continue
+            try:
+                other = self.block_row(text, file, identity)
+            except Conflict:
+                continue
+            a, b, x, y = row['start'], row['end'], other['start'], other['end']
+            overlap = max(a,x) < min(b,y) or a == b and x < a < y or x == y and a < x < b or a == b == x == y
+            contained = row['kind'] == 'question' and a <= x <= y <= b or registered['kind'] == 'question' and x <= a <= b <= y
+            if overlap and not contained:
+                raise Conflict('审核块范围重叠；请复用现有块。')
 
     def save_block_source(self, id_, version, spec):
         self.assert_ready()
@@ -1029,7 +1141,7 @@ class Review:
             'id': id_, 'block_id': block_id, 'changed': True, 'accepted': False}
 
     def reassociate_block(self, spec):
-        """Explicitly repair a missing pair or rebind a uniquely moved block."""
+        """Rebind a uniquely located external block or repair a legacy marker pair."""
         self.assert_ready()
         if not self.sidecar:
             raise Conflict('重新关联需要外置审核状态。')
@@ -1041,6 +1153,61 @@ class Review:
         texts = {name:self.read(name) for name in self.state['rounds'][-1]['files']}
         if spec.get('source_revision') != self.source_digest(texts[rel]):
             raise Conflict('目标文件已变化；请重新预览。')
+        if block.get('external'):
+            from review_blocks import safe_boundaries
+            text = texts[rel]
+            start, end = spec.get('start'), spec.get('end')
+            if type(start) is int and type(end) is int:
+                if not 0 <= start <= end <= len(text) or start not in safe_boundaries(text) or end not in safe_boundaries(text):
+                    raise Conflict('外置审核块范围必须位于安全的完整行边界。')
+                if block['kind'] != 'slot' and start == end:
+                    raise Conflict('只有插入槽可以为空。')
+                if block['kind'] not in ('slot', 'question'):
+                    related = [edit for edit in self.state['edits'].values()
+                               if edit.get('block_id') == block_id and edit['status'] in PENDING]
+                    response = related and all(edit['kind'] == 'response' and edit.get('questions') for edit in related)
+                    (validate_response_content if response else validate_review_group
+                     if block['kind'] == 'group' else validate_review_unit)(text[start:end])
+                row = {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
+                       'marker_start': start, 'marker_end': end, 'parent': None}
+            else:
+                quote = spec.get('quote')
+                if not isinstance(quote, str) or not quote:
+                    raise Conflict('外置审核块重新关联需要明确范围或精确原文。')
+                hits, at = [], 0
+                while (at := text.find(quote, at)) >= 0:
+                    hits.append((at, at + len(quote))); at += len(quote)
+                if len(hits) != 1:
+                    raise Conflict('精确原文缺失或重复；请在正文中明确选择范围。')
+                start, end = hits[0]
+                if start not in safe_boundaries(text) or end not in safe_boundaries(text):
+                    raise Conflict('外置审核块原文未占据安全的完整行边界。')
+                row = {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
+                       'marker_start': start, 'marker_end': end, 'parent': None}
+            previous = block['file']
+            affected = [id_ for id_, edit in self.state['edits'].items()
+                        if edit.get('block_id') == block_id and edit['status'] in PENDING]
+            self.advance_external_mirrors({rel: spec['source_revision']})
+            self.check_block_overlap(rel, text, row)
+            block['file'] = rel
+            block['locator'] = {'quote': text[start:end], 'source': self.source_digest(text),
+                                'start': start, 'end': end,
+                                'left': text[:start][-120:], 'right': text[end:][:120]}
+            self.state.setdefault('source_mirrors', {})[rel] = text
+            for id_ in affected:
+                self.state['edits'][id_]['file'] = rel
+            if previous != rel:
+                for edit in self.state['edits'].values():
+                    if edit.get('block_id') != block_id or edit.get('file') != previous or edit['status'] != 'accepted':
+                        continue
+                    candidate = {**edit, 'file': rel}
+                    try:
+                        self.locate_edit(text, candidate)
+                    except Conflict:
+                        continue
+                    edit['file'] = rel
+            return {}, {'block_id': block_id, 'file': rel, 'previous_file': previous, 'ids': affected,
+                        'restored': bool(spec.get('restore')), 'changed': True, 'external': True, 'start': start, 'end': end, 'marked': ''}
         try:
             rows = [(name, index(text).get(block_id)) for name, text in texts.items()]
         except ValueError as error:
@@ -1098,6 +1265,7 @@ class Review:
         text = self.read(edit['file'])
         if self.source_digest(text) != source_revision:
             raise Conflict('正文已变化；请重新预览同步。')
+        self.advance_external_mirrors({edit['file']: source_revision})
         try:
             row = self.block_row(text, edit['file'], edit['block_id'])
         except Conflict as error:
@@ -1105,7 +1273,9 @@ class Review:
         anchor = edit['anchor']
         if anchor.get('conflict'):
             raise SyncConflict(anchor['conflict'])
-        old_block = self.contents(anchor['block_snapshot'], 'block.tex')
+        old_block = anchor.get('block_text')
+        if old_block is None:
+            old_block = self.contents(anchor['block_snapshot'], 'block.tex')
         current = text[row['start']:row['end']]
         item = self.payload(edit)
         options = copy.deepcopy(item.get('options', [{'label': 'A', 'after': item['after'], 'reason': '已有单方案'}]))
@@ -1161,7 +1331,38 @@ class Review:
             if before[a + shift:b + shift] != note['quote']:
                 note['source_stale'] = True
 
-    def sync_saved(self, sources):
+    def advance_external_mirrors(self, sources, positions=None):
+        mirrors = self.state.setdefault('source_mirrors', {})
+        changed = False
+        for rel in sources:
+            current = self.read(rel)
+            previous = mirrors.get(rel)
+            if previous == current:
+                continue
+            mapped = (positions or {}).get(rel)
+            if mapped is not None:
+                if not isinstance(mapped, dict) or previous is None or mapped.get('base_revision') != self.source_digest(previous) or not isinstance(mapped.get('blocks'), dict):
+                    raise Conflict('编辑器定位基准已变化；请重新同步。')
+            for block_id, block in self.state.get('blocks', {}).items():
+                if block.get('file') != rel or not block.get('external'):
+                    continue
+                try:
+                    span = mapped['blocks'].get(block_id) if mapped else None
+                    if span is not None and block['locator'].get('source') == mapped['base_revision']:
+                        if not isinstance(span, dict) or type(span.get('start')) is not int or type(span.get('end')) is not int or not 0 <= span['start'] <= span['end'] <= len(current):
+                            raise Conflict('编辑器定位范围无效。')
+                        row = {'id':block_id, 'kind':block['kind'], 'start':span['start'], 'end':span['end']}
+                    else:
+                        row = self.external_block(current, rel, block_id)
+                except ValueError as error:
+                    block['locator']['conflict'] = str(error)
+                else:
+                    self.remember_block(current, rel, row)
+            mirrors[rel] = current
+            changed = True
+        return changed
+
+    def sync_saved(self, sources, positions=None):
         """Reconcile pending items in saved files, retaining independent conflicts."""
         self.assert_ready()
         if not self.sidecar:
@@ -1169,8 +1370,13 @@ class Review:
         if not isinstance(sources, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in sources.items()):
             raise Conflict('自动同步需要文件及其已保存版本。')
         for rel, revision in sources.items():
+            if rel not in self.state['rounds'][-1]['files']:
+                raise Conflict('文件不在当前审核范围。')
             if self.source_digest(self.read(rel)) != revision:
                 raise Conflict('正文已再次变化；未保存自动同步结果。')
+        if positions is not None and (not isinstance(positions, dict) or not set(positions) <= set(sources)):
+            raise Conflict('编辑器定位文件与保存范围不一致。')
+        mirrors_changed = self.advance_external_mirrors(sources, positions)
         results, conflicts = [], []
         for id_, edit in self.state['edits'].items():
             if edit['status'] not in PENDING or edit.get('file') not in sources:
@@ -1183,7 +1389,7 @@ class Review:
             except SyncConflict as error:
                 self.state['edits'][id_] = original
                 conflicts.append({'id': id_, 'message': str(error)})
-        return {}, {'changed': bool(results), 'items': results, 'conflicts': conflicts}
+        return {}, {'changed': mirrors_changed or bool(results), 'items': results, 'conflicts': conflicts}
 
     def relocate(self, id_, version, spec):
         self.assert_ready()
@@ -1627,6 +1833,9 @@ class Review:
             self.state.pop('option_migration_manifest', None)
             self.state.pop('option_migration_complete', None)
         self.state["rounds"].append({"name": name, "baseline": base, "accepted_start": acc, "ids": [], "files": sorted(current)})
+        if self.sidecar:
+            self.advance_external_mirrors({file:self.source_digest(text) for file,text in current.items()})
+            self.state['source_mirrors'] = {file:text for file,text in current.items()}
         self.state["accepted"] = acc
         return {}, {"round": name, "baseline": base, "accepted": acc}
 
@@ -1951,7 +2160,9 @@ class Review:
                             if other_row['end'] <= target_row['start'] or target_row['end'] <= other_row['start']:
                                 continue
                         except Conflict:
-                            pass
+                            # An unresolvable unrelated item has no trustworthy
+                            # range to overlap the explicitly selected block.
+                            continue
                     raise Conflict('相关审核块存在失配候选或位置不明；请先核对该候选。')
                 # Consider all exact possible spans of the broken item. It cannot
                 # block a disjoint new target merely because it shares the file.
@@ -2303,7 +2514,7 @@ class Review:
                             from review_excerpts import resolve
                             row = self.block_row(text, rel, edit['block_id'])
                             try:
-                                resolve(text[row['start']:row['end']], self.read)
+                                resolve(text[row['start']:row['end']], self.read, self.locate_excerpt_block)
                             except (ValueError, OSError) as error:
                                 raise Conflict('正文摘录无法读取；未接收：' + str(error)) from error
                         if item.get('options') and label is None:
@@ -2562,7 +2773,7 @@ class Review:
                     if file not in sources:
                         sources[file] = self.read(file)
                     return sources[file]
-                for ref in resolve(block_text, excerpt_source):
+                for ref in resolve(block_text, excerpt_source, self.locate_excerpt_block):
                     result['excerpt_views'].append({'file':ref['file'], 'block_id':ref['block_id'], 'text':ref['content'],
                                                     'source_revision':self.source_digest(sources[ref['file']])})
             except (ValueError, OSError) as error:
@@ -3002,6 +3213,8 @@ class Review:
         self._read_cache = {}
         result = copy.deepcopy(self.state)
         result.update(sha256=digest(self.raw), cards={}, sources={}, excerpt_sources={}, acceptance_sources={}, acceptance_dependencies={}, **self.backup_packet())
+        if self.sidecar:
+            result['sources'] = {file:self.read(file) for file in self.state['rounds'][-1]['files']}
         result['question_stages'] = []
         questions = []
         for edit in self.state['edits'].values():
@@ -3383,7 +3596,8 @@ def dispatch(r, args):
         elif args.command == 'sync-block':
             updated, result = r.sync_block(args.id, args.version, json.loads(sys.stdin.read())['source_revision'])
         elif args.command == 'sync-saved':
-            updated, result = r.sync_saved(json.loads(sys.stdin.read())['sources'])
+            saved = json.loads(sys.stdin.read())
+            updated, result = r.sync_saved(saved['sources'], saved.get('positions'))
         elif args.command == 'manual-rebase':
             updated, result = r.manual_rebase(args.id, args.version, json.loads(sys.stdin.read()))
         elif args.command == "migrate":

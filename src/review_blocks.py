@@ -155,6 +155,32 @@ def changes(before, after):
     return result
 
 
+def map_block(before, current, start, end):
+    """Map enclosing boundaries, allowing edits inside but not across the block."""
+    def normalized(text):
+        offsets, chars, at = [0], [], 0
+        while at < len(text):
+            if text[at:at + 2] == '\r\n':
+                chars.append('\n'); at += 2
+            else:
+                chars.append(text[at]); at += 1
+            offsets.append(at)
+        return ''.join(chars), offsets
+    old, old_offsets = normalized(before)
+    new, new_offsets = normalized(current)
+    start, end = old_offsets.index(start), old_offsets.index(end)
+    if start == end and len(new) >= len(old) and new.startswith(old[:start]) and new.endswith(old[end:]):
+        return new_offsets[start], new_offsets[start + len(new) - len(old)]
+    edits = changes(old, new)
+    if any(a < start < b or a < end < b for a, b, _ in edits):
+        raise ValueError('源码变化跨越审核块边界；请重新关联。')
+    left = start + sum(len(value) - (b-a) for a,b,value in edits if b < start or b == start and a < b)
+    right = end + sum(len(value) - (b-a) for a,b,value in edits if b <= end and (a < end or start == end))
+    if not 0 <= left <= right < len(new_offsets):
+        raise ValueError('审核块位置超出当前源码；请重新关联。')
+    return new_offsets[left], new_offsets[right]
+
+
 def map_span(before, current, start, end):
     """Map an unchanged span through disjoint edits; never relocate changed prose."""
     edits = changes(before, current)

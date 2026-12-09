@@ -1,5 +1,6 @@
 """Full-paper, stacked original/proposal PDF without Git."""
 from pathlib import Path
+import io
 import json
 import os
 import re
@@ -396,6 +397,33 @@ class ReviewPDF(unittest.TestCase):
         content=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
         self.assertLess(content.index('First addition.'),content.index('Second addition.'))
         self.assertEqual(set(result['shown_ids']),set(ids))
+
+    def test_external_excerpt_compiles_from_maintenance_copy_after_line_join(self):
+        from unittest.mock import patch
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        main=self.root/'main.tex'; excerpt=self.root/'excerpt.tex'
+        main.write_text('\\documentclass{article}\n\\usepackage{texscholar-excerpt}\n\\begin{document}\n\\TSExcerpt{excerpt.tex}{'+ '11111111-1111-4111-8111-111111111111' +'}\n\\end{document}\n',encoding='utf-8')
+        excerpt.write_text('Template sentence.\nAI addition.\n',encoding='utf-8')
+        r=review(); changed,_=r.begin('external-excerpt',['main.tex','excerpt.tex']);r.persist(changed,digest(r.raw))
+        r=review(); source=r.read('excerpt.tex'); start=source.index('AI addition.'); end=len(source)
+        changed,block=r.prepare_block({'file':'excerpt.tex','kind':'group','start':start,'end':end,'source_revision':r.source_digest(source)});r.persist(changed,digest(r.raw))
+        block_id=block['block_id']; main.write_text(main.read_text(encoding='utf-8').replace('11111111-1111-4111-8111-111111111111',block_id),encoding='utf-8')
+        excerpt.write_text('Template sentence. AI addition.\n',encoding='utf-8')
+        r=review(); changed,_=r.sync_saved({'excerpt.tex':r.source_digest(r.read('excerpt.tex'))});r.persist(changed,digest(r.raw))
+        before=excerpt.read_bytes()
+        with patch('review_pdf.prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',main,None,None,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)),source_only=True)
+        temporary=(Path(result['output'])/'source/excerpt.tex').read_text(encoding='utf-8')
+        self.assertNotIn('% TS-BLOCK-',temporary)
+        maintenance=(Path(result['output'])/'source/.codex-review/excerpts.tex').read_text(encoding='utf-8')
+        self.assertIn('% TS-BLOCK-BEGIN id='+block_id+' kind=paragraph',maintenance)
+        content=' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        self.assertIn('AI addition.',content)
+        self.assertNotIn('Template sentence.',content)
+        self.assertEqual(excerpt.read_bytes(),before)
+        self.assertNotIn('% TS-BLOCK-',excerpt.read_text(encoding='utf-8'))
 
     def test_same_sentence_candidates_compile_navigate_and_accept_independently(self):
         from unittest.mock import patch
@@ -1040,13 +1068,48 @@ class ReviewPDF(unittest.TestCase):
         from auto_backup import saved_sources
         names = ['main.tex', 'reply.tex', 'texscholar-excerpt.sty']
         _, saved = saved_sources(self.root, names, 'missing-git')
-        self.assertIn(b'TS-BLOCK-BEGIN', saved['main.tex'])
-        self.assertIn(b'\\TSExcerpt{main.tex}', saved['reply.tex'])
+        self.assertNotIn(b'TS-BLOCK-BEGIN', saved['main.tex'])
+        self.assertNotIn(b'\\TSExcerpt{main.tex}', saved['reply.tex'])
+        self.assertIn(b'strong and fast', saved['reply.tex'])
         self.assertEqual(saved['texscholar-excerpt.sty'], (self.root / 'texscholar-excerpt.sty').read_bytes())
         with self.assertRaisesRegex(Conflict, '备份不能省略或损坏摘录来源'):
             saved_sources(self.root, ['reply.tex', 'texscholar-excerpt.sty'], 'missing-git')
-        with self.assertRaisesRegex(Conflict, 'texscholar-excerpt.sty'):
-            saved_sources(self.root, ['main.tex', 'reply.tex'], 'missing-git')
+        _, without_style = saved_sources(self.root, ['main.tex', 'reply.tex'], 'missing-git')
+        self.assertEqual(saved['reply.tex'], without_style['reply.tex'])
+        from review_excerpts import prepare_build
+        prepare_build(self.root / 'reply.tex')
+        proc = subprocess.run(argv, cwd=self.root, capture_output=True)
+        (destination.parent / (destination.name + '-ordinary.stdout.log')).write_bytes(proc.stdout)
+        (destination.parent / (destination.name + '-ordinary.stderr.log')).write_bytes(proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stdout.decode('utf-8', errors='replace'))
+        self.assertIn('strong and fast', ' '.join(page.extract_text() for page in PdfReader(self.root / 'reply.pdf').pages))
+        self.assertEqual({f: (self.root / f).read_bytes() for f in before}, before)
+        from review_archive import export_submission
+        package = self.root.parent / (self.root.name + '-final.zip')
+        packaged = export_submission(self.root, package, ['reply.tex'], latex, selected=['reply.tex'])
+        import zipfile
+        with zipfile.ZipFile(package) as z:
+            self.assertEqual(set(z.namelist()), {'reply.tex', 'reply.pdf'})
+            self.assertNotIn(b'TSExcerpt', z.read('reply.tex'))
+            self.assertNotIn(b'TS-BLOCK', z.read('reply.tex'))
+            self.assertIn('strong and fast', ' '.join(page.extract_text() for page in PdfReader(io.BytesIO(z.read('reply.pdf'))).pages))
+        self.assertEqual(packaged['pdfs'], ['reply.pdf'])
+        failed = self.root.parent / (self.root.name + '-compile-failed.zip')
+        with patch('review_archive.subprocess.run', return_value=subprocess.CompletedProcess([], 1, b'', b'compile error')):
+            with self.assertRaisesRegex(Conflict, '编译失败'):
+                export_submission(self.root, failed, ['reply.tex'], latex, selected=['reply.tex'])
+        self.assertFalse(failed.exists())
+        raced = self.root.parent / (self.root.name + '-source-changed.zip')
+        def source_changed(argv, **kwargs):
+            out = Path(next(value.removeprefix('-outdir=') for value in argv if value.startswith('-outdir=')))
+            (out / 'reply.pdf').write_bytes((self.root / 'reply.pdf').read_bytes())
+            (self.root / 'main.tex').write_bytes(before['main.tex'].replace(b'strong', b'changed'))
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+        with patch('review_archive.subprocess.run', side_effect=source_changed):
+            with self.assertRaisesRegex(Conflict, '编译期间源码或摘录位置变化'):
+                export_submission(self.root, raced, ['reply.tex'], latex, selected=['reply.tex'])
+        self.assertFalse(raced.exists())
+        (self.root / 'main.tex').write_bytes(before['main.tex'])
         from review_archive import backup, restore
         archive = self.root.parent / (self.root.name + '-reference.zip')
         restored = self.root.parent / (self.root.name + '-reference-restored')
@@ -1058,7 +1121,7 @@ class ReviewPDF(unittest.TestCase):
         source_path.write_bytes(before['main.tex'].replace(b'strong and fast', b'current and clear'))
         card = review().cards()['cards'][reply_edit['id']]
         self.assertIn('current and clear', card['excerpt_views'][0]['text'])
-        source_path.write_bytes(source_path.read_bytes().replace(b'TS-BLOCK-END', b'TS-BLOCK-BROKEN'))
+        source_path.write_bytes(b'Completely replaced outside the editor.\n')
         card = review().cards()['cards'][reply_edit['id']]
         self.assertFalse(card['source_match'])
         self.assertIn('摘录', card['excerpt_conflict'])
@@ -1068,7 +1131,7 @@ class ReviewPDF(unittest.TestCase):
         r = review()
         self.assertEqual(r.state['edits'], {})
         from review_excerpts import resolve
-        linked = resolve(r.read('reply.tex'), r.read)
+        linked = resolve(r.read('reply.tex'), r.read, r.locate_excerpt_block)
         self.assertEqual(linked[0]['block_id'], ids['main.tex'])
         self.assertIn('strong and fast', linked[0]['content'])
 
@@ -1115,8 +1178,12 @@ class ReviewPDF(unittest.TestCase):
         before = {p: p.read_bytes() for p in [main, self.root / 'reply.tex']}
         args = (self.root, 'reply.tex', main, first, self.review().inspect(first)['version'],
                 'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
-        with self.assertRaisesRegex(ValueError, '候选定位.*main.tex.*' + other + '.*未找到位置.*0 matches'):
-            preview(*args)
+        partial = preview(*args)
+        self.assertEqual(partial['shown_ids'], [first])
+        self.assertIn(other, partial['inputs']['conflicts'])
+        self.assertIn(other, partial['warning'])
+        partial_text = ' '.join(p.extract_text() for p in PdfReader(partial['pdf']).pages)
+        self.assertIn('Author changed the final paragraph.', partial_text)
         result = preview(*args, source_only=True)
         self.assertEqual(result['shown_ids'], [])
         self.assertEqual(result['kind'], 'formal-source')

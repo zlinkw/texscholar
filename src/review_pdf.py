@@ -1053,10 +1053,27 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     normalized_files = {rel: (formal_source(raw) if source_only else (raw.decode('utf-8-sig') if review.sidecar else body(raw.decode('utf-8-sig'))).encode('utf-8')) if rel.suffix.lower() == '.tex' else raw
                         for rel, raw in files.items()}
     render_scope = source_graph(relative, files)
+    anchor_review = review
+    external_excerpt_blocks = {}
     excerpt_files = set()
+    def locate_excerpt(name, source, block_id):
+        nonlocal anchor_review
+        if isinstance(anchor_review, FormalSource) and anchor_review.state_path.is_file():
+            anchor_review = Review(review.repo, review.state_rel, review.git_exe)
+        if not getattr(anchor_review, 'state', {}).get('blocks') or block_id not in anchor_review.state.get('blocks', {}):
+            return None
+        block = anchor_review.state['blocks'][block_id]
+        if not block.get('external'):
+            return None
+        try:
+            row = anchor_review.block_row(source, name, block_id)
+        except Conflict:
+            return False
+        external_excerpt_blocks.setdefault(Path(name), {})[block_id] = row
+        return {**row, 'content': source[row['start']:row['end']]}
     for rel in render_scope:
         text = files[rel].decode('utf-8-sig')
-        for ref in resolve_excerpts(text, lambda name: files[Path(name)].decode('utf-8-sig')):
+        for ref in resolve_excerpts(text, lambda name: files[Path(name)].decode('utf-8-sig'), locate_excerpt):
             excerpt_files.add(Path(ref['file']))
     scope = render_scope | excerpt_files
     # Include the document graph and the assets used by the previous compilation.
@@ -1066,8 +1083,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     inputs = {'renderer': digest(Path(__file__).read_bytes()), 'document': relative.as_posix(), 'source_only': source_only,
               'commands': [latexdiff, *DIFF_OPTIONS, latexmk], 'style': appearance,
               'files': {rel.as_posix(): digest(normalized_files[rel]) for rel in tracked_files if rel in normalized_files}, 'items': {}, 'compare_id': compare_id}
+    inputs['excerpt_blocks'] = {rel.as_posix():{identity:[row['start'],row['end']] for identity,row in blocks.items()}
+                                for rel,blocks in external_excerpt_blocks.items()}
     def render_items(current):
-        items, positions = {}, {}
+        items, positions, conflicts = {}, {}, {}
         for item_id, edit in ([] if source_only else current.state['edits'].items()):
             if (edit['status'] in PENDING and Path(edit['file']) in scope and
                     (Path(edit['file']) in render_scope or item_id == id_)):
@@ -1079,18 +1098,21 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 item['after'], visible_options = _project_options(current, edit, item, choice.get('option'))
                 if item_id == compare_id:
                     item['comparison_options'] = visible_options
-                items[item_id] = {'file': edit['file'], 'version': edit['versions'][-1],
-                                 'payload': item, 'option': choice['option'], 'deferred': edit.get('deferred', False),
-                                 'questions': edit.get('questions', [])}
                 text = files[Path(edit['file'])].decode('utf-8-sig')
                 try:
                     positions[item_id] = current.locate_edit(text if current.sidecar else body(text), edit)
                 except Conflict as error:
-                    context.update(stage='候选定位', file=edit['file'], id=item_id)
-                    raise
+                    if item_id == id_:
+                        context.update(stage='候选定位', file=edit['file'], id=item_id)
+                        raise
+                    conflicts[item_id] = {'file':edit['file'], 'message':str(error)}
+                    continue
+                items[item_id] = {'file': edit['file'], 'version': edit['versions'][-1],
+                                 'payload': item, 'option': choice['option'], 'deferred': edit.get('deferred', False),
+                                 'questions': edit.get('questions', [])}
                 items[item_id]['span'] = list(positions[item_id])
-        return items, positions
-    inputs['items'], located = render_items(review)
+        return items, positions, conflicts
+    inputs['items'], located, inputs['conflicts'] = render_items(review)
     context.update(stage='预览源码生成', file=relative.as_posix(), id='不涉及' if source_only else id_)
     def assert_request():
         if request_file:
@@ -1102,13 +1124,21 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 raise ValueError('已有更新的 PDF 请求（选择已变化）；此旧任务未替换 PDF。')
     def assert_current():
         assert_request()
+        if external_excerpt_blocks and anchor_review.state_path.read_bytes() != anchor_review.raw:
+            current_anchors = Review(anchor_review.repo, anchor_review.state_rel, anchor_review.git_exe)
+            for rel, blocks in external_excerpt_blocks.items():
+                for identity, row in blocks.items():
+                    latest = current_anchors.block_row(files[rel].decode('utf-8-sig'), rel.as_posix(), identity)
+                    if (latest['start'],latest['end']) != (row['start'],row['end']):
+                        raise ValueError('编译期间摘录位置已变化；此旧任务未替换 PDF。')
         if not source_only:
             if isinstance(review, FormalSource):
                 changed = review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()
             elif review.state_path.read_bytes() != review.raw:
                 current = Review(review.repo, review.state_rel, review.git_exe)
                 current.assert_ready()
-                changed = current.state['session'] != review.state['session'] or render_items(current)[0] != inputs['items']
+                current_items, _, current_conflicts = render_items(current)
+                changed = current.state['session'] != review.state['session'] or current_items != inputs['items'] or current_conflicts != inputs['conflicts']
             else:
                 changed = False
             if changed:
@@ -1161,15 +1191,44 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         destination.parent.mkdir(parents=True, exist_ok=True)
         write_review_file(destination, normalized_files[rel],
                           previous / 'source' / working / rel if previous else None)
+    if excerpt_files:
+        support = Path(__file__).with_name('texscholar-excerpt.sty')
+        write_review_file(source_dir / support.name, support.read_bytes(), None)
+    external_excerpts = []
     for rel in excerpt_files:
         destination = snapshot / rel
         destination.parent.mkdir(parents=True, exist_ok=True)
         text = normalized_files[rel].decode('utf-8')
-        edits = [(located[item_id], inputs['items'][item_id]['payload']) for item_id in located
+        edits = [(located[item_id], inputs['items'][item_id]['payload'], review.state['edits'][item_id].get('block_id')) for item_id in located
                  if Path(inputs['items'][item_id]['file']) == rel]
-        for (start, end), item in sorted(edits, key=lambda pair: pair[0][0], reverse=True):
+        for (start, end), item, _ in sorted(edits, key=lambda pair: pair[0][0], reverse=True):
             text = text[:start] + item['after'] + text[end:]
+        shifted = {}
+        for block_id, row in external_excerpt_blocks.get(rel, {}).items():
+            start, end = row['start'], row['end']
+            left_shift = right_shift = 0
+            for (a, b), item, owner in edits:
+                delta = len(item['after']) - (b - a)
+                if a < start < b or a < end < b:
+                    raise ValueError('外置摘录边界与审核修改交叉；已保留原 PDF。')
+                if b < start or b == start and (a < b or owner != block_id):
+                    left_shift += delta
+                if b < end or b == end and (a < b or owner == block_id):
+                    right_shift += delta
+            shifted[block_id] = (start + left_shift, end + right_shift)
+        for block_id, (start, end) in shifted.items():
+            kind = anchor_review.state['blocks'][block_id]['kind']
+            marker_kind = 'paragraph' if kind == 'group' else kind
+            from review_blocks import MARKER
+            content = MARKER.sub('', text[start:end])
+            external_excerpts.append(f'% TS-BLOCK-BEGIN id={block_id} kind={marker_kind}\n' +
+                                     content + ('' if content.endswith('\n') else '\n') +
+                                     f'% TS-BLOCK-END id={block_id}\n')
         destination.write_text(text, encoding='utf-8', newline='')
+    if external_excerpts:
+        maintenance = snapshot / '.codex-review/excerpts.tex'
+        maintenance.parent.mkdir(parents=True, exist_ok=True)
+        maintenance.write_text(''.join(external_excerpts), encoding='utf-8', newline='')
     main_raw = files[relative].decode('utf-8-sig')
     main_text = main_raw if review.sidecar else body(main_raw)
     preamble, marker, _ = main_text.partition(r'\begin{document}')
@@ -1409,6 +1468,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     # A chosen root must actually include the selected target; a reply is not part of the manuscript PDF.
     recorder = (pdf_dir / 'review.fls').read_text(encoding='utf-8', errors='replace')
     included, dependencies = {relative}, {}
+    if external_excerpts:
+        compiled = (pdf_dir / 'review.log').read_text(encoding='utf-8', errors='replace')
+        used = set(re.findall(r'(?m)^TEXSCHOLAR-EXCERPT:([0-9a-f-]+)$', compiled))
+        included.update(rel for rel, blocks in external_excerpt_blocks.items() if used.intersection(blocks))
     tracked_files = scope | bibliography
     for row in recorder.splitlines():
         if row.startswith('INPUT '):
@@ -1507,6 +1570,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
            'reverse': reverse, 'compiled_pdf': str(pdf_dir / 'review.pdf'), 'targets': targets,
            'versions': {id__: review.state['edits'][id__]['versions'][-1] for id__ in shown},
            'options': {id__: inputs['items'][id__]['option'] for id__ in shown}, 'compare_id': compare_id, 'option_targets': option_targets}
+    nav['conflicts'] = inputs['conflicts']
     with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.json.tmp', dir=current, delete=False) as stream:
         stream.write(json.dumps(nav, ensure_ascii=False).encode('utf-8'))
         temporary = Path(stream.name)
@@ -1554,6 +1618,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
               'reused_fragments': reused_fragments, 'reused_auxiliary': previous is not None, 'diff_command': [latexdiff, *DIFF_OPTIONS],
               'inputs': inputs, 'dependencies': dependencies, 'tracked_files': [p.as_posix() for p in tracked_files],
               'included_files': [p.as_posix() for p in included], 'reused_pdf': False}
+    if inputs['conflicts']:
+        result['warning'] = 'PDF 已更新；定位冲突项 ' + '、'.join(inputs['conflicts']) + ' 保留当前正文，未展示其候选。'
     (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     if publish_lock is None:
         try:

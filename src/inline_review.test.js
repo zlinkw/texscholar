@@ -13,6 +13,47 @@ async function waitUntil(predicate) {
 }
 const {view, locateDisplay} = require('./review_positions');
 
+test('mapRange tracks edits before and inside a block and rejects boundary crossings', () => {
+    const {mapRange} = require('./review_positions');
+    assert.deepEqual(mapRange(10, 20, [{rangeOffset:0,rangeLength:0,text:'xx'}, {rangeOffset:12,rangeLength:2,text:'long'}]), {start:12,end:24});
+    assert.equal(mapRange(10, 20, [{rangeOffset:8,rangeLength:4,text:'cross'}]), undefined);
+    assert.deepEqual(mapRange(10, 10, [{rangeOffset:10,rangeLength:0,text:'insert'}]), {start:10,end:16});
+});
+
+test('saved editor changes keep their baseline and send current Unicode block positions', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false}); await f.ui.ready;
+    const base=f.original, start=base.indexOf('First'), end=base.length;
+    const hash=text=>require('node:crypto').createHash('sha256').update(text,'utf8').digest('hex');
+    f.cardsTransform=packet=>({...packet,source_mirrors:{'paper.tex':base},rounds:[{files:['paper.tex']}],blocks:{b:{external:true,file:'paper.tex',kind:'paragraph',locator:{source:hash(base),start:Array.from(base.slice(0,start)).length,end:Array.from(base).length}}}});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const prefix='% 作者😀\n'; f.document.isDirty=true; f.value=prefix+f.value;
+    await f.edited([{rangeOffset:0,rangeLength:0,text:prefix}]);
+    const at=f.value.indexOf('Second');f.value=f.value.slice(0,at)+'Manual'+f.value.slice(at+6);
+    await f.edited([{rangeOffset:at,rangeLength:6,text:'Manual'}]);
+    assert.equal(f.data.source.text,base);
+    let resolve;const synced=new Promise(r=>resolve=r);
+    f.syncHook=async(_,input)=>{resolve(input);return {changed:false,items:[],conflicts:[]};};
+    fs.writeFileSync(f.file,f.value,'utf8'); f.document.isDirty=false;
+    await f.edited([]); await f.saved();t.mock.timers.tick(0);
+    const input=await synced;
+    assert.equal(input.sources['paper.tex'],hash(f.value));
+    assert.deepEqual(input.positions['paper.tex'],{base_revision:hash(base),blocks:{b:{start:Array.from((prefix+base).slice(0,prefix.length+start)).length,end:Array.from(f.value).length}}});
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('editor range tracking retains duplicate identity, undo and boundary conflicts without a log',()=>{
+    const {trackChanges,mapRange}=require('./review_positions');
+    const text='Same.\nSame.\n';let tracker={base:text,text,blocks:{a:{start:0,end:6},b:{start:6,end:12}}};
+    tracker=trackChanges(tracker,'New.\nSame.\n',[{rangeOffset:0,rangeLength:5,text:'New.'}]);
+    assert.deepEqual(tracker.blocks,{a:{start:0,end:5},b:{start:5,end:11}});
+    tracker=trackChanges(tracker,text,[{rangeOffset:0,rangeLength:4,text:'Same.'}]);
+    assert.deepEqual(tracker.blocks,{a:{start:0,end:6},b:{start:6,end:12}});
+    assert.equal(mapRange(4,8,[{rangeOffset:2,rangeLength:10,text:'replacement'}]),undefined);
+    assert.equal(trackChanges(tracker,'missed event',[]),undefined);
+    assert.deepEqual(Object.keys(tracker).sort(),['base','blocks','text']);
+});
+
 test('uncertain batch reconciliation requires exact session, version and chosen option', () => {
     const {reconcileBatch} = require('./inline_review');
     const attempt={repo:'/paper',owner:'state',session:'round',items:['1','2','3','4','5'].map(id=>({id,version:'v1',option:'B'}))};
@@ -63,7 +104,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [], acceptedStatus = {show() {}, hide() {}, dispose() {}}, queueStatus = {show() {}, hide() {}, dispose() {}};
     let statusItems=0;
-    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, finalHook, statusSession = 'batch';
+    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, documentChanged, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, finalHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -97,7 +138,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             getWorkspaceFolder: () => ({uri: uri(root)}),
             findFiles: async () => tex ? [uri(file), ...(state ? [uri(owner)] : [])] : [],
             getConfiguration: () => ({get: (key, fallback) => key === 'translation.autoTranslate' ? false : key === 'reviewPDF.autoUpdateAfterAccept' ? autoPDF : fallback, inspect: () => ({globalValue: undefined})}),
-            openTextDocument: async () => document, onDidChangeTextDocument: disposable, onDidChangeWorkspaceFolders:f=>{workspaceChanged=f;return disposable();}, onDidSaveTextDocument: f => {saveHandler = f; return disposable();},
+            openTextDocument: async () => document, onDidChangeTextDocument: f=>{documentChanged=f;return disposable();}, onDidChangeWorkspaceFolders:f=>{workspaceChanged=f;return disposable();}, onDidSaveTextDocument: f => {saveHandler = f; return disposable();},
             onDidChangeConfiguration: f => {configurationChanged = f; return disposable();},
             createFileSystemWatcher: () => ({dispose() {}, onDidChange: f => {if (!texChanged) texChanged = f; fileChanged = f; return disposable();}, onDidCreate: disposable, onDidDelete: disposable})},
         commands: {registerCommand: (id, handler) => {handlers.set(id, handler); return disposable();}, getCommands: async () => ['chatgpt.addFileToThread', 'workbench.action.moveEditorToNewWindow'],
@@ -175,7 +216,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set finalHook(fn) {finalHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
-        changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
+        edited: changes=>documentChanged({document,contentChanges:changes}), changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
 }
 
 test('review opens its empty page before any review state exists', async () => {
@@ -2422,11 +2463,14 @@ test('saved source retries a competing writer without another event and uses the
     t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture({sidecar:true}); await f.ui.ready;
     await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
+    let waiting;
+    const retryScheduled=new Promise(resolve=>waiting=resolve), syncStatus=f.ui.workbench.syncStatus;
+    f.ui.workbench.syncStatus=(scope,message)=>{syncStatus(scope,message);if(message.includes('等待写锁'))waiting();};
     let calls=0, resolveDone; const done=new Promise(resolve=>{resolveDone=resolve;});
     f.syncHook=async (_,input)=>{calls++; if(calls===1) throw Error('{"error":"另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。"}'); resolveDone(input); return {changed:false,items:[],conflicts:[]};};
     f.value=f.original+' First.';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
     f.value=f.original+' Latest.';fs.writeFileSync(f.file,f.value,'utf8');
-    t.mock.timers.tick(0);await waitUntil(()=>calls===1);await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(250);
+    t.mock.timers.tick(0);await retryScheduled;t.mock.timers.tick(250);
     const input=await done;
     assert.equal(input.sources['paper.tex'],require('node:crypto').createHash('sha256').update(f.value,'utf8').digest('hex'));
     assert.equal(calls,2);assert(!f.notices.some(n=>n.includes('自动同步未完成')));
@@ -2603,8 +2647,7 @@ test('manual PDF commands coalesce with accepted refresh without holding the dec
     const second = preview(c), third = preview(c);
     await new Promise(resolve => setImmediate(resolve));
     try {
-        await f.handlers.get('localLatex.inlineAccept')({...c, option: 'B'});
-        t.mock.timers.tick(0);await waitUntil(()=>f.edit.status==='accepted');await waitUntil(()=>f.ui.records.size===0);await new Promise(r=>setImmediate(r));
+        await f.ui.accept({...c, option: 'B'});
         assert.equal(f.edit.status, 'accepted', 'acceptance completes while the compiler is still waiting');
         assert.equal(builds, 1, 'pending manual and automatic requests cannot run alongside the active build');
         await f.ui.whenPDFPrepared();

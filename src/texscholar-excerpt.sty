@@ -19,6 +19,7 @@
   { \msg_error:nnnn { texscholar } { excerpt } {#1} {#2} }
 \cs_new_protected:Npn \__ts_excerpt_read:nn #1#2
   {
+    \iow_log:n { TEXSCHOLAR-EXCERPT:#2 }
     \regex_match:nnF { \A [^\x{00}-\x{1f}\x{23}\x{25}\x{5c}\x{5e}\x{7b}\x{7d}\x{7e}]+ \.tex \Z } {#1}
       { \__ts_excerpt_error:nn {#2} { Invalid~source~path~#1 } }
     \regex_match:nnT { (\A|/)\.\.?(/|\Z) | \A/ | // } {#1}
@@ -29,6 +30,17 @@
     \exp_args:Nne \regex_match:nnF { \A (?: \.\./ )* \Z } { \TSExcerptBase }
       { \__ts_excerpt_error:nn {#2} { Invalid~project~root } }
     \tl_set:Nx \l__ts_excerpt_file_tl { \TSExcerptBase #1 }
+    \tl_set:Nx \l_tmpa_tl { \TSExcerptBase .codex-review/excerpts.tex }
+    \exp_args:NV \file_if_exist:nT \l_tmpa_tl
+      {
+        \exp_args:NNV \ior_open:Nn \l__ts_excerpt_input_ior \l_tmpa_tl
+        \ior_str_map_inline:Nn \l__ts_excerpt_input_ior
+          {
+            \regex_match:nnT { \A \x{25}\x{20}TS-BLOCK-BEGIN\x{20}id=#2\x{20} } {##1}
+              { \tl_set_eq:NN \l__ts_excerpt_file_tl \l_tmpa_tl \ior_map_break: }
+          }
+        \ior_close:N \l__ts_excerpt_input_ior
+      }
     \exp_args:NV \file_if_exist:nF \l__ts_excerpt_file_tl
       { \__ts_excerpt_error:nn {#2} { Missing~source~file~#1 } }
     \tl_clear:N \l__ts_excerpt_body_tl

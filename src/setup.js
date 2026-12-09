@@ -41,15 +41,16 @@ function overlay(current, incoming, uniqueNames = false) {
     }
     return incoming;
 }
-function bindings(found) {
+function bindings(found, extensionSource = __dirname) {
     const pdf = found.latexmkPath || 'latexmk';
     const rows = Object.entries(found).filter(([key]) => !['synctexPath', 'chktexPath', 'texcountPath'].includes(key))
         .map(([key, value]) => ({key: 'localLatex.' + key, value}));
     for (const [tool, key] of [['ripgrepPath', 'todo-tree.ripgrep.ripgrep'], ['synctexPath', 'latex-workshop.synctex.path'],
         ['texcountPath', 'latex-workshop.texcount.path'], ['texcountPath', 'latex-utilities.countWord.path']])
         if (found[tool]) rows.push({key, value: found[tool]});
-    rows.push({key: 'latex-workshop.latex.tools', value: [{name: 'local-paper-pdf', command: pdf,
-        args: ['-pdf', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-outdir=%OUTDIR%', '%DOC%'],
+    rows.push({key: 'latex-workshop.latex.tools', value: [{name: 'local-paper-pdf', command: found.pythonPath || 'python',
+        args: ['-X', 'utf8', path.join(extensionSource, 'review_excerpts.py'), '--latexmk', pdf, '--document', '%DOC%', '--',
+            '-pdf', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-outdir=%OUTDIR%', '%DOC%'],
         env: {LC_ALL: 'C', LC_CTYPE: 'C', LANG: 'C', ...(found.latexmkPath ? {PATH: tools.environment().PATH || tools.environment().Path} : {})}}]},
     {key: 'latex-workshop.latex.recipes', value: [{name: 'Local LaTeX: pdfLaTeX + BibTeX', tools: ['local-paper-pdf']}]});
     return rows;

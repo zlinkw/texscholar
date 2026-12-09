@@ -555,8 +555,8 @@ test('accepted question facts survive a real saved backup and compact', async ()
         'assert [context["items"][i]["accepted_text"] for i in ("1","2")]==["Alpha. B","Beta. C"]',
         'unused={Path(x).stem for x in unused_objects(r)}; assert all(r.state["edits"][i]["accepted_fact"]["version"] in unused for i in ("1","2"))',
         'p=root/"main.tex"; p.write_text(p.read_text(encoding="utf-8").replace("Alpha. B","Changed"),encoding="utf-8")',
-        'r=Review(root,".codex-review/state.json",sys.argv[2]); assert not r.inspect(result["id"])["response_readiness"]["ready"]',
-        'print(json.dumps({"reply":result["id"],"after_change_blocked":True}))',
+        'r=Review(root,".codex-review/state.json",sys.argv[2]); readiness=r.inspect(result["id"])["response_readiness"]; assert readiness["ready"] and "1" in readiness["blockers"] and readiness["reason"]',
+        'print(json.dumps({"reply":result["id"],"after_change_reported":True}))',
     ].join('\n');
     await run(PYTHON,['-B','-X','utf8','-c',check,f.root,GIT],f.root);
 });
@@ -604,7 +604,7 @@ test('accepted manuscript and reply survive backup before a new batch', async ()
         'r=current();assert r.state["session"]!=old and not r.state["edits"]',
         'item=apply("propose",{"file":"main.tex","kind":"manuscript","block_id":bid,"before":"Accepted sentence.","after":"New batch sentence.","questions":[q]})',
         'r=current();assert item["id"]=="1" and "Thank you for the question." in r.read("reply.tex")',
-        'assert r.state["edits"]["1"]["questions"]==[q] and not r.response_readiness([q])["ready"]',
+        'readiness=r.response_readiness([q]); assert r.state["edits"]["1"]["questions"]==[q] and readiness["ready"] and readiness["blockers"]==["1"] and readiness["reason"]',
         'print(json.dumps({"new_id":item["id"],"reply_preserved":True}))',
     ]).join('\n');
     await run(PYTHON,['-B','-X','utf8','-c',stage3,f.root,GIT],f.root);

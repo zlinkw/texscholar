@@ -72,9 +72,12 @@ test('selecting latexmk refreshes owned recipe and environment while preserving 
             await activate(f.context,f.vscode);
             if (edited) f.values.set(':latex-workshop.latex.tools',[{name:'local-paper-pdf',command:'author-tool'}]);
             await handlers.get('localLatex.chooseTool')();
-            const command=f.values.get(':latex-workshop.latex.tools').find(x=>x.name==='local-paper-pdf').command;
-            assert.equal(command,edited?'author-tool':chosen); assert.equal(environments.at(-1).latexmkPath,chosen);
-            if (!edited) assert.match(require('node:child_process').execFileSync(command,['-v'],{cwd:process.env.LOCAL_LATEX_TEST_ROOT,windowsHide:true,encoding:'utf8'}),/Latexmk/i);
+            const recipe=f.values.get(':latex-workshop.latex.tools').find(x=>x.name==='local-paper-pdf');
+            assert.equal(recipe.command,edited?'author-tool':'python'); assert.equal(environments.at(-1).latexmkPath,chosen);
+            if (!edited) {
+                assert.equal(recipe.args[recipe.args.indexOf('--latexmk')+1],chosen);
+                assert.match(require('node:child_process').execFileSync(chosen,['-v'],{cwd:process.env.LOCAL_LATEX_TEST_ROOT,windowsHide:true,encoding:'utf8'}),/Latexmk/i);
+            }
         } finally {Object.assign(tools,old);}
     }
 });

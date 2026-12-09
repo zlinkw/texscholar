@@ -239,7 +239,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         block=apply('prepare_block',{'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source)})
         item=apply('propose',{'file':'reply.tex','kind':'response','block_id':block['block_id'],'before':'Thank you.','after':'Thank you very much.','deps':[dep]})
         packet=review().cards();self.assertEqual(packet['cards'][item['id']]['excerpt_files'],['main.tex'])
-        self.assertNotIn('main.tex',packet['sources']);self.assertIn('main.tex',packet['excerpt_sources'])
+        self.assertEqual(packet['sources']['main.tex'],r.read('main.tex'));self.assertIn('main.tex',packet['excerpt_sources'])
         self.assertEqual(packet['acceptance_sources']['main.tex'],main.read_bytes().decode('utf-8-sig'))
         self.assertEqual(packet['acceptance_sources']['reply.tex'],reply.read_bytes().decode('utf-8-sig'))
         self.assertTrue(packet['acceptance_dependencies'][dep])
@@ -293,8 +293,8 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         dependency=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':depblock,'before':'Neighbor stays.','after':'Neighbor remains.'})['id']
         r=review();text=r.read('main.tex');start=text.index(first);end=start+len(first)
         prepared=apply('prepare_block',{'file':'main.tex','kind':'group','start':start,'end':end,'source_revision':r.source_digest(text)})
-        block=prepared['block_id'];self.assertEqual(prepared['kind'],'group');self.assertIn('kind=paragraph',prepared['marked']);self.assertEqual(review().state['blocks'][block]['kind'],'group')
-        r=review();rebound=apply('reassociate_block',{'file':'main.tex','block_id':block,'source_revision':r.source_digest(r.read('main.tex'))});self.assertEqual(rebound['block_id'],block)
+        block=prepared['block_id'];self.assertEqual(prepared['kind'],'group');self.assertEqual(prepared['marked'],'');self.assertEqual(review().state['blocks'][block]['kind'],'group')
+        r=review();rebound=apply('reassociate_block',{'file':'main.tex','block_id':block,'start':start,'end':end,'source_revision':r.source_digest(r.read('main.tex'))});self.assertEqual(rebound['block_id'],block)
         options=[{'label':label,'after':f'{label} first.\n\n{label} second.','reason':'choice '+label} for label in 'ABC']
         item=apply('propose',{'file':'main.tex','kind':'manuscript','block_id':block,'before':first.rstrip(),'options':options,'deps':[dependency]})
         id_=item['id'];r=review();self.assertEqual(r.state['edits'][id_]['scope_policy'],'group')
@@ -310,6 +310,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual(review().state['edits'][result['id']]['scope_policy'],'group')
         with self.assertRaises(Conflict):
             apply('propose',{'after':'Text.\n\\begin{equation}x=1\\end{equation}'},result['id'])
+
 
     def test_comment_lines_and_complete_amsmath_displays_in_review(self):
         from source_review import validate_review_unit
@@ -625,8 +626,15 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         text = review.read('main.tex')
         start = text.index('The model is strong and fast.')
         end = text.index('\n', start) + 1
-        updated, _ = review.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
-                                           'source_revision':review.source_digest(text)})
+        updated, block = review.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                               'source_revision':review.source_digest(text)})
+        review.persist(updated, digest(review.raw))
+        review = Review(self.root, '.codex-review/state.json', 'missing-git')
+        updated, item = review.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                                       'before':'strong','after':'reliable'})
+        review.persist(updated, digest(review.raw))
+        review = Review(self.root, '.codex-review/state.json', 'missing-git')
+        updated, _ = review.decide([item['id']], [], {item['id']:review.state['edits'][item['id']]['versions'][-1]})
         state_path, source_path = self.root / '.codex-review' / 'state.json', self.root / 'main.tex'
         state_before, source_before = state_path.read_bytes(), source_path.read_bytes()
         with patch('review_host_client.HostSession', side_effect=HostError('unavailable')):
@@ -643,6 +651,8 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         marked, block = prepare(source, start, end, 'paragraph')
         self.assertEqual(marked[block['start']:block['end']], 'Paragraph.\r\n')
         self.assertEqual(marked[:block['marker_start']] + marked[block['start']:block['end']] + marked[block['marker_end']:], source)
+        self.assertIn('TS-BLOCK-BEGIN id='+block['id'],marked)
+        self.assertEqual(marked.count('% TS-BLOCK-'),2)
         self.assertEqual(index(marked)[block['id']], block)
         with self.assertRaisesRegex(ValueError, '重复'):
             index(marked + marked[block['marker_start']:block['marker_end']])
@@ -651,6 +661,42 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         unsafe = '\\begin{document}\n\\textbf{\ninside\n}\n\\end{document}\n'
         with self.assertRaisesRegex(ValueError, '安全'):
             prepare(unsafe, unsafe.index('inside'), unsafe.index('}\n', unsafe.index('inside')), 'paragraph')
+
+    def test_new_review_blocks_are_external_and_replace_locator_state_in_place(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        source = self.root / 'main.tex'
+        original_bytes = source.read_bytes()
+        r = review(); text = r.read('main.tex')
+        start = text.index('The model is strong and fast.')
+        end = text.index('\n', start) + 1
+        updated, block = r.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                          'source_revision':r.source_digest(text)})
+        self.assertEqual(updated, {})
+        r.persist(updated, digest(r.raw))
+        self.assertEqual(source.read_bytes(), original_bytes)
+        r = review()
+        row = r.block_row(r.read('main.tex'), 'main.tex', block['block_id'])
+        self.assertEqual(r.read('main.tex')[row['start']:row['end']], text[start:end])
+        locator = r.state['blocks'][block['block_id']]['locator']
+        self.assertTrue(r.state['blocks'][block['block_id']]['external'])
+        self.assertEqual(locator['quote'], text[start:end])
+        self.assertNotIn('snapshot', locator)
+
+        source.write_bytes(source.read_bytes().replace(b'\\begin{document}', b'Author preface.\n\\begin{document}'))
+        r = review(); changed = r.read('main.tex')
+        row = r.block_row(changed, 'main.tex', block['block_id'])
+        self.assertEqual(changed[row['start']:row['end']], text[start:end])
+        r.remember_block(changed, 'main.tex', row)
+        first_locator = dict(r.state['blocks'][block['block_id']]['locator'])
+        r.remember_block(changed, 'main.tex', row)
+        self.assertEqual(r.state['blocks'][block['block_id']]['locator'], first_locator)
+        self.assertNotIn('snapshot', r.state['blocks'][block['block_id']]['locator'])
+
+        duplicated = changed[:row['end']] + changed[row['start']:row['end']] + changed[row['end']:]
+        r.state['blocks'][block['block_id']]['locator']['source'] = ''
+        with self.assertRaisesRegex(Conflict, '无法唯一定位'):
+            r.block_row(duplicated, 'main.tex', block['block_id'])
 
     def test_target_block_ignores_unrelated_damage_but_rejects_local_ambiguity(self):
         from review_blocks import index_target, prepare
@@ -779,14 +825,16 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertNotIn('auto_backup_projection_error', review().state)
 
     def test_exact_quote_recovers_missing_marker_but_rejects_changed_prose(self):
-        sidecar = self.root / '.codex-review' / 'state.json'
+        from review_blocks import prepare, index
         self.install_sidecar(dict(self.review().state, schema=3))
         def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
         r = review(); text = r.read('main.tex')
         start = text.index('The model is strong and fast.'); end = text.index('\n', start) + 1
-        updated, block = r.prepare_block({'file': 'main.tex', 'kind': 'paragraph', 'start': start, 'end': end,
-                                          'source_revision': r.source_digest(text)})
-        r.persist(updated, digest(r.raw))
+        marked, row = prepare(text, start, end, 'paragraph')
+        block = {'block_id': row['id']}
+        r.state.setdefault('blocks', {})[row['id']] = {'file': 'main.tex', 'kind': 'paragraph'}
+        r.remember_block(marked, 'main.tex', index(marked)[row['id']])
+        r.persist({'main.tex': marked}, digest(r.raw))
         r = review(); updated, result = r.propose({'file': 'main.tex', 'kind': 'manuscript', 'block_id': block['block_id'],
             'before': 'The model is strong and fast.', 'after': 'The model is reliable.'}); r.persist(updated, digest(r.raw))
         file = self.root / 'main.tex'; marked = file.read_bytes()
@@ -800,8 +848,8 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         text = marked.decode('utf-8')
         file.write_bytes(marked + marked)
         self.assertFalse(review().inspect(result['id'])['source_match'], 'copied block identities remain ambiguous')
-        line = next(line for line in text.splitlines(keepends=True) if line.startswith('% TS-BLOCK-END'))
-        file.write_bytes(text.replace(line, '', 1).encode('utf-8'))
+        row = r.block_row(text, 'main.tex', block['block_id'])
+        file.write_bytes((text[:row['marker_start']] + text[row['start']:row['end']] + text[row['marker_end']:]).encode('utf-8'))
         r = review()
         self.assertTrue(r.cards()['cards'][result['id']]['source_match'])
         updated, _ = r.decide([result['id']], [], {result['id']: r.state['edits'][result['id']]['versions'][-1]})
@@ -809,8 +857,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertIn('The model is reliable.', review().read('main.tex'))
         self.assertTrue(review().inspect(result['id'])['source_match'])
 
-    def test_independent_spans_survive_marker_removal_and_sequential_acceptance(self):
-        from review_blocks import without_markers
+    def test_external_independent_spans_survive_sequential_acceptance(self):
         self.install_sidecar(dict(self.review().state, schema=3))
         def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
         r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n', start)+1
@@ -820,8 +867,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         for before,after in [('strong','reliable'),('fast','efficient')]:
             r = review(); updated,item = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':before,'after':after})
             r.persist(updated,digest(r.raw)); ids.append(item['id'])
-        file = self.root/'main.tex'
-        file.write_bytes(without_markers(review().read('main.tex')).encode('utf-8'))
+        self.assertNotIn('% TS-BLOCK-', review().read('main.tex'))
         for id_ in ids:
             r = review(); self.assertTrue(r.inspect(id_)['source_match'])
             updated,_ = r.decide([id_],[],{id_:r.state['edits'][id_]['versions'][-1]}); r.persist(updated,digest(r.raw))
@@ -861,15 +907,18 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertNotIn('\n\nThe model is reliable and efficient.\n\n',result)
 
     def test_explicitly_restore_a_missing_block_identity(self):
-        from review_blocks import index
         self.install_sidecar(dict(self.review().state, schema=3))
         def review(): return Review(self.root,'.codex-review/state.json','missing-git')
-        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n',start)+1
+        r = review(); text = r.read('main.tex'); start = text.index('The model is strong and fast.')
+        end = text.index('\n',start)+1
         updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)}); r.persist(updated,digest(r.raw))
         r = review(); updated, item = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'The model is strong and fast.','after':'The model is reliable.'}); r.persist(updated,digest(r.raw))
-        source = self.root/'main.tex'; text = source.read_bytes().decode('utf-8'); row = index(text)[block['block_id']]
+        from review_blocks import index
+        source = self.root/'main.tex'; text = source.read_bytes().decode('utf-8')
+        row = r.block_row(text, 'main.tex', block['block_id'])
         source.write_bytes((text[:row['marker_start']] + text[row['start']:row['end']] + text[row['marker_end']:]).encode('utf-8'))
-        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n',start)+1
+        r = review(); text = r.read('main.tex'); start = text.index('The model is strong and fast.')
+        end = text.index('\n',start)+1
         spec = {'file':'main.tex','block_id':block['block_id'],'source_revision':r.source_digest(text),'restore':True,'start':start,'end':end}
         before = r.raw; _, preview = r.reassociate_block(spec)
         self.assertEqual(review().raw,before); self.assertTrue(preview['restored'])
@@ -877,19 +926,19 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r = review(); self.assertTrue(r.inspect(item['id'])['source_match'])
         self.assertEqual(r.state['edits'][item['id']]['block_id'],block['block_id'])
 
+
     def test_explicitly_reassociate_a_uniquely_moved_block(self):
-        from review_blocks import index
         self.install_sidecar(dict(self.review().state, schema=3))
         def review(): return Review(self.root,'.codex-review/state.json','missing-git')
         r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n',start)+1
         updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)}); r.persist(updated,digest(r.raw))
         r = review(); updated, item = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'The model is strong and fast.','after':'The model is reliable.'}); r.persist(updated,digest(r.raw))
         main, reply = self.root/'main.tex', self.root/'reply.tex'
-        text = main.read_bytes().decode('utf-8'); row = index(text)[block['block_id']]; snippet = text[row['marker_start']:row['marker_end']]
-        main.write_bytes((text[:row['marker_start']]+text[row['marker_end']:]).encode('utf-8'))
-        reply.write_bytes(reply.read_bytes().replace(b'\\end{document}',snippet.encode('utf-8')+b'\\end{document}'))
-        r = review(); text = r.read('reply.tex')
-        spec = {'file':'reply.tex','block_id':block['block_id'],'source_revision':r.source_digest(text)}
+        text = review().read('main.tex'); row = review().block_row(text,'main.tex',block['block_id']); snippet=text[row['start']:row['end']]
+        main.write_text(text[:row['start']]+text[row['end']:],encoding='utf-8',newline='')
+        reply.write_text(reply.read_text(encoding='utf-8').replace('\\end{document}',snippet+'\\end{document}'),encoding='utf-8',newline='')
+        r = review(); text = r.read('reply.tex'); start=text.index(snippet)
+        spec = {'file':'reply.tex','block_id':block['block_id'],'source_revision':r.source_digest(text),'start':start,'end':start+len(snippet)}
         updated, result = r.reassociate_block(spec); self.assertEqual(result['ids'],[item['id']]); r.persist(updated,digest(r.raw))
         r = review(); self.assertEqual(r.state['edits'][item['id']]['file'],'reply.tex'); self.assertTrue(r.inspect(item['id'])['source_match'])
     def test_sidecar_backup_preserves_source_conflicts_and_backup_journal(self):
@@ -928,7 +977,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r = review(); version = r.state['edits'][item['id']]['versions'][-1]
         updated, _ = r.decide([item['id']], [], {item['id']: version}); r.persist(updated, digest(r.raw))
         r = review()
-        self.assertIn('auto_backup_projection_error', r.state)
+        self.assertNotIn('auto_backup_projection_error', r.state)
         self.assertIn('Author changed outside the block.', r.read('main.tex'))
         self.assertIn('The model is reliable.', r.read('main.tex'))
 
@@ -1071,6 +1120,26 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertIn('First addition.\nSecond addition.\n', review().read('main.tex').replace('\r\n', '\n'))
         self.assertNotIn(b'\n', (self.root / 'main.tex').read_bytes().replace(b'\r\n', b''))
 
+    def test_template_start_ai_addition_uses_external_slot_and_preserves_template(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        source = self.root / 'main.tex'
+        template = '\\documentclass{article}\n\\begin{document}\nTemplate section.\n\\end{document}\n'
+        source.write_text(template, encoding='utf-8')
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); point = text.index('\\end{document}')
+        changed, block = r.prepare_block({'file':'main.tex', 'kind':'slot', 'start':point, 'end':point,
+                                          'source_revision':r.source_digest(text)})
+        r.persist(changed, digest(r.raw))
+        self.assertEqual(source.read_text(encoding='utf-8'), template)
+        r = review(); changed, item = r.propose({'file':'main.tex', 'kind':'manuscript', 'block_id':block['block_id'],
+            'before':'', 'after':'AI drafted paragraph.\n'})
+        r.persist(changed, digest(r.raw))
+        r = review(); version = r.state['edits'][item['id']]['versions'][-1]
+        changed, _ = r.decide([item['id']], [], {item['id']:version}, 'A'); r.persist(changed, digest(r.raw))
+        final = source.read_text(encoding='utf-8')
+        self.assertIn('Template section.\nAI drafted paragraph.\n\\end{document}', final)
+        self.assertNotIn('TS-BLOCK', final)
+
     def test_sidecar_batch_with_stale_item_changes_no_source_or_decisions(self):
         self.install_sidecar(dict(self.review().state, schema=3))
         def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
@@ -1132,7 +1201,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         before={p:p.read_bytes() for p in (source,reply,style)}
         dest=self.root.parent/(self.root.name+'-reply-only')
         result=export_sources(self.root,dest,selected=['standalone-reply.tex','texscholar-excerpt.sty'])
-        self.assertEqual(result['files'],['standalone-reply.tex','texscholar-excerpt.sty'])
+        self.assertEqual(result['files'],['standalone-reply.tex'])
         output=(dest/'standalone-reply.tex').read_text(encoding='utf-8')
         self.assertIn('Selected excerpt.',output); self.assertNotIn('Private outside.',output);self.assertNotIn('More private.',output)
         self.assertFalse((dest/'excerpt-source.tex').exists())
@@ -1471,6 +1540,94 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             reconcile('The model.\n', 'Author The model.\n', 0, 10, [{'after':'A model.'}])
         with self.assertRaisesRegex(ValueError, '边界'):
             reconcile('prefix|Target.\n', 'prefix|XYZTarget.\n', 7, 14, [{'after':'Method.'}])
+
+    def test_saved_external_block_mirror_tracks_in_place_author_edits_without_history(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); start = text.index('The model is strong and fast.')
+        end = text.index('\n', start) + 1
+        updated, block = r.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                          'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw))
+        r = review(); updated, item = r.propose({'file':'main.tex', 'kind':'manuscript',
+            'block_id':block['block_id'], 'before':'strong', 'after':'reliable'})
+        r.persist(updated, digest(r.raw))
+
+        source = self.root / 'main.tex'
+        source.write_bytes(source.read_bytes().replace(b'fast.', b'quick.'))
+        r = review(); text = r.read('main.tex'); revision = r.source_digest(text)
+        updated, synced = r.sync_saved({'main.tex':revision})
+        self.assertTrue(synced['changed'])
+        self.assertEqual(synced['conflicts'], [])
+        r.persist(updated, digest(r.raw))
+
+        r = review(); locator = r.state['blocks'][block['block_id']]['locator']
+        self.assertEqual(locator['quote'], 'The model is strong and quick.\r\n')
+        self.assertEqual(locator['source'], revision)
+        self.assertNotIn('snapshot', locator)
+        self.assertEqual(r.state['source_mirrors']['main.tex'], text)
+        card = r.inspect(item['id'], source=True)
+        self.assertTrue(card['source_match'])
+        self.assertEqual(card['original'], 'strong')
+        self.assertEqual(card['options'][0]['after'], 'reliable')
+
+    def test_manual_saves_without_candidates_replace_only_the_current_mirror(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n', start) + 1
+        updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw)); objects = set(r.object_root.iterdir())
+        for word in ('quick', 'rapid', 'fast'):
+            current = text.replace('fast', word)
+            (self.root/'main.tex').write_bytes(current.encode('utf-8'))
+            r = review(); updated, result = r.sync_saved({'main.tex':r.source_digest(current)})
+            self.assertTrue(result['changed']); r.persist(updated, digest(r.raw))
+            r = review(); self.assertEqual(r.state['source_mirrors']['main.tex'], current)
+            row = r.block_row(current, 'main.tex', block['block_id'])
+            self.assertIn(word, current[row['start']:row['end']])
+            self.assertEqual(set(r.object_root.iterdir()), objects)
+        self.assertEqual(r.cards()['sources']['main.tex'], text)
+
+    def test_editor_mapping_preserves_duplicate_block_identity_and_rejects_stale_base(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        text = 'Same paragraph.\nSame paragraph.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r=review(); blocks=[]
+        for start,end in ((0,16),(16,32)):
+            updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+            blocks.append(block['block_id']);r.persist(updated,digest(r.raw));r=review()
+        current='Author paragraph.\nSame paragraph.\n';(self.root/'main.tex').write_bytes(current.encode('utf-8'))
+        positions={'main.tex':{'base_revision':r.source_digest(text),'blocks':{blocks[0]:{'start':0,'end':18},blocks[1]:{'start':18,'end':34}}}}
+        updated,result=r.sync_saved({'main.tex':r.source_digest(current)},positions);self.assertEqual(result['conflicts'],[])
+        r.persist(updated,digest(r.raw));r=review()
+        self.assertEqual(r.state['blocks'][blocks[0]]['locator']['quote'],'Author paragraph.\n')
+        self.assertEqual(r.state['blocks'][blocks[1]]['locator']['quote'],'Same paragraph.\n')
+        (self.root/'main.tex').write_bytes((current+'Tail.\n').encode('utf-8'));r=review()
+        with self.assertRaisesRegex(Conflict,'基准'):
+            r.sync_saved({'main.tex':r.source_digest(r.read('main.tex'))},positions)
+
+    def test_external_registration_checks_overlap_and_advances_existing_locations(self):
+        self.install_sidecar(dict(self.review().state,schema=3))
+        review=lambda:Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');a=text.index('The model');b=text.index('\n',a)+1
+        spec={'file':'main.tex','kind':'paragraph','start':a,'end':b,'source_revision':r.source_digest(text)}
+        updated,first=r.prepare_block(spec);r.persist(updated,digest(r.raw))
+        with self.assertRaisesRegex(Conflict,'重叠'):review().prepare_block(spec)
+        with self.assertRaisesRegex(Conflict,'ID'):review().prepare_block({**spec,'block_id':'not-a-uuid'})
+        current='% 作者😀\n'+text;(self.root/'main.tex').write_bytes(current.encode('utf-8'))
+        r=review();a=current.index('Unchanged context after.');b=current.index('\n',a)+1
+        updated,_=r.prepare_block({**spec,'start':a,'end':b,'source_revision':r.source_digest(current)})
+        r.persist(updated,digest(r.raw));r=review()
+        row=r.block_row(current,'main.tex',first['block_id']);self.assertTrue(current[row['start']:row['end']].startswith('The model'))
+
+    def test_block_mapping_handles_line_endings_but_does_not_guess_crossing_edits(self):
+        from review_blocks import map_block
+        old='Header.\r\nThe model is strong.\r\nTail.\r\n';start=old.index('The');end=old.index('Tail')
+        current=old.replace('\r\n','\n').replace('The model','Our model')
+        a,b=map_block(old,current,start,end);self.assertEqual(current[a:b],'Our model is strong.\n')
+        with self.assertRaisesRegex(ValueError,'边界'):
+            map_block(old,'Replacement.\n',start,end)
 
     def test_block_sync_preserves_nonoverlapping_edits_and_versions(self):
         sidecar = self.root / '.codex-review' / 'state.json'

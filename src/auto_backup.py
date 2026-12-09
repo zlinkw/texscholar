@@ -151,7 +151,7 @@ def saved_recover(root, git_exe):
 def saved_sources(root, names, git_exe, overrides=None):
     """Capture saved paper bytes and remove only verified review runtime data."""
     from review_blocks import MARKER
-    from review_excerpts import resolve
+    from review_excerpts import standalone
     originals = {}
     for name in names:
         relative = Path(name)
@@ -205,19 +205,22 @@ def saved_sources(root, names, git_exe, overrides=None):
         if name in owners:
             text = body(text)
         tex[name] = source_text(text, sidecar=True)
-    linked = False
+    anchor_review = None
+    def locate_excerpt(name, text, identity):
+        nonlocal anchor_review
+        if anchor_review is None and (root / '.codex-review/state.json').is_file():
+            anchor_review = Review(root, '.codex-review/state.json', git_exe)
+        return anchor_review.locate_excerpt_block(name, text, identity) if anchor_review else None
     for name, text in tex.items():
         try:
-            linked |= bool(resolve(text, lambda source: tex[source]))
+            text = standalone(text, lambda source: tex[source], locate_excerpt)
         except ValueError as error:
             raise Conflict('备份不能省略或损坏摘录来源：' + name + '；' + str(error)) from error
-    if linked and not any(Path(name).name == 'texscholar-excerpt.sty' and files[name] is not None for name in files):
-        raise Conflict('备份缺少论文内的 texscholar-excerpt.sty；请先检查 Git 忽略规则。')
-    for name, text in tex.items():
         raw = (overrides or {}).get(name, originals[name])
-        if not linked:
-            text = MARKER.sub('', text)
+        text = MARKER.sub('', text)
         files[name] = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
+    if anchor_review and anchor_review.state_path.read_bytes() != anchor_review.raw:
+        raise SavedSourceChanged('摘录定位在备份期间变化；未创建提交。')
     return originals, files
 
 

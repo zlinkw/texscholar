@@ -626,7 +626,9 @@ function createInlineReview(vscode, context, execute = run) {
         }
         return true;
     }
+    const editorPositions = new Map();
     function clearScope(message) {
+        editorPositions.clear();
         if (activeScope) invalidateAutomaticPDF(activeScope.repo).catch(error=>vscode.window.showErrorMessage(error.message));
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;queueChanged();
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
@@ -738,7 +740,16 @@ function createInlineReview(vscode, context, execute = run) {
         const owner = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && sameFile(d.uri.fsPath, path.join(c.repo, c.owner)));
         if (owner?.isDirty) return {sources:{}, deferred:Object.keys(sources)};
         if (watchedScope !== scope || batch !== session) return {stale:true};
-        const result = await backend(c, ['sync-saved'], {sources}, state.sha256);
+        const mapped = {};
+        for (const [rel,text] of Object.entries(state.sources)) {
+            if (!(rel in sources)) continue;
+            const tracker = editorPositions.get(path.join(c.repo,rel));
+            if (!tracker || tracker.text !== text || tracker.base !== state.source_mirrors?.[rel]) continue;
+            mapped[rel] = {base_revision:crypto.createHash('sha256').update(tracker.base,'utf8').digest('hex'),
+                blocks:Object.fromEntries(Object.entries(tracker.blocks).map(([id,span])=>[id,span ? {
+                    start:positions.codePointOffset(text,span.start),end:positions.codePointOffset(text,span.end)} : null]))};
+        }
+        const result = await backend(c, ['sync-saved'], {sources, positions:mapped}, state.sha256);
         if (result.changed) for (const item of result.items) synchronizedVersions.set(item.id, item.version);
         for (const item of result.conflicts) synchronizationConflicts.set(item.id, item.message);
         return {sources, deferred:[]};
@@ -931,10 +942,20 @@ function createInlineReview(vscode, context, execute = run) {
         if (writeEpoch!==epoch || watchedScope!==scope) return stale();
         watchEvidence(c, state);
         latestReviewState = state; latestReviewScope = {repo:c.repo, owner:c.owner}; questionLocations = new Map();
+        for (const [rel,base] of Object.entries(state.source_mirrors || {})) {
+            const file=path.join(c.repo,rel), previous=editorPositions.get(file);
+            if (previous?.base === base && previous.text !== base && batch === state.session) continue;
+            const revision=crypto.createHash('sha256').update(base,'utf8').digest('hex');
+            const blocks=Object.fromEntries(Object.entries(state.blocks || {}).filter(([,block])=>
+                block.external && block.file===rel && block.locator?.source===revision && !block.locator.conflict)
+                .map(([id,block])=>[id,{start:positions.nativeOffset(base,block.locator.start),end:positions.nativeOffset(base,block.locator.end)}]));
+            editorPositions.set(file,{base,text:base,blocks});
+        }
         workbench.observeSession(c, state.session);
         require('./backup').restoreAutomaticStatus(c.repo, state.auto_backup);
         workbench.backupStatus?.(require('./backup').automaticStatus(c.repo));
         reviewFiles.clear(); deferredFiles.clear();
+        for (const file of state.rounds?.at(-1)?.files || []) reviewFiles.add(path.join(c.repo,file));
         for (const file of blocked) deferredFiles.add(path.join(c.repo,file));
         for (const edit of Object.values(state.edits)) if (OPEN.has(edit.status)) reviewFiles.add(path.join(c.repo, edit.file));
         for (const edit of Object.values(state.edits)) if (edit.questions?.length) reviewFiles.add(path.join(c.repo, edit.file));
@@ -998,21 +1019,36 @@ function createInlineReview(vscode, context, execute = run) {
         await showPanel(c.repo, explicitPanel);
         diagnostics?.appendLine(JSON.stringify({stage:'host_cards_refresh',ms:performance.now()-started,items:records.size}));
     }
-    function relocateDocument(document) {
+    function relocateDocument(document, contentChanges = []) {
         const text = document.getText(), currentView = positions.view(text), oldViews = new Map();
+        const file=document.uri.fsPath, tracker=editorPositions.get(file);
+        if (tracker && tracker.text!==text) {
+            const updated=positions.trackChanges(tracker,text,contentChanges);
+            if (updated) editorPositions.set(file,updated); else editorPositions.delete(file);
+        }
         let affected = false;
         for (const [id, record] of records) {
             if (!sameFile(document.uri.fsPath, path.join(record.c.repo, record.data.edit.file))) continue;
             affected = true;
-            if (record.c.owner === '.codex-review/state.json' && text !== record.data.source.text) {
-                records.set(id, {...record, displayConflict: true});
+            const previousSource = record.displaySource || record.data.source;
+            if (record.c.owner === '.codex-review/state.json' && text !== previousSource.text) {
+                const start = positions.nativeOffset(previousSource.text, previousSource.start);
+                const end = positions.nativeOffset(previousSource.text, previousSource.end);
+                const mapped = positions.mapRange(start, end, contentChanges);
+                if (!mapped || mapped.start < 0 || mapped.end > text.length) {
+                    records.set(id, {...record, displayConflict: true});
+                    continue;
+                }
+                const source = {...record.data.source, text, start: positions.codePointOffset(text, mapped.start), end: positions.codePointOffset(text, mapped.end)};
+                records.set(id, {...record, displayConflict: false, displaySource:source, range: new vscode.Range(document.positionAt(mapped.start), document.positionAt(mapped.end))});
                 continue;
             }
+            if (record.c.owner === '.codex-review/state.json' && text === previousSource.text) continue;
             if (!oldViews.has(record.data.source.text)) oldViews.set(record.data.source.text, positions.view(record.data.source.text));
             const span = positions.locateDisplay(record.data, currentView, oldViews.get(record.data.source.text));
             if (!span) {records.set(id, {...record, displayConflict: true}); continue;}
             const source = {...record.data.source, text, start: positions.codePointOffset(text, span.start), end: positions.codePointOffset(text, span.end)};
-            records.set(id, {...record, displayConflict: false, data: {...record.data, source}, range: new vscode.Range(document.positionAt(span.start), document.positionAt(span.end))});
+            records.set(id, {...record, displayConflict: false, displaySource:source, range: new vscode.Range(document.positionAt(span.start), document.positionAt(span.end))});
         }
         if (!affected) return;
         if (document.isDirty) deferredFiles.add(document.uri.fsPath);
@@ -1031,7 +1067,7 @@ function createInlineReview(vscode, context, execute = run) {
                     blocks.add(data.block.id);
                     protectedSpans.push({range: new vscode.Range(editor.document.positionAt(utf16(data.source.text, data.block.start)),
                         editor.document.positionAt(utf16(data.source.text, data.block.end))),
-                        hoverMessage: '此块有待审候选或批注；请通过审核卡片编辑原文。直接修改后会暂停接收并保留正文。'});
+                        hoverMessage: '可直接编辑正文并保存；插件会同步独立修改，重叠的候选保留待核对。'});
                 }
                 const side = data.source.side === 'original' ? 'old' : 'new';
                 // Existing legacy candidate text is not painted as a deletion.
@@ -1924,12 +1960,12 @@ function createInlineReview(vscode, context, execute = run) {
             if (editor.document.isDirty || editor.document.getText() !== text) throw new Error('目标编辑区与磁盘尚未同步，请先核对。');
             const choice = await vscode.window.showQuickPick([
                 {label:'关联已移动的完整块', restore:false},
-                {label:'在当前完整行选区恢复缺失标记', restore:true}
+                ...(data.block?.external ? [] : [{label:'在当前完整行选区恢复缺失标记', restore:true}])
             ], {placeHolder:'选择审核块修复方式'});
             if (!choice) return;
             const spec = {file:rel, block_id:data.edit.block_id, restore:choice.restore,
                 source_revision:crypto.createHash('sha256').update(text,'utf8').digest('hex')};
-            if (choice.restore) {
+            if (choice.restore || data.block?.external) {
                 spec.start = positions.codePointOffset(text,editor.document.offsetAt(editor.selection.start));
                 spec.end = positions.codePointOffset(text,editor.document.offsetAt(editor.selection.end));
             }
@@ -2821,12 +2857,12 @@ function createInlineReview(vscode, context, execute = run) {
             end: positions.codePointOffset(text, editor.document.offsetAt(editor.selection.end)),
             source_revision: crypto.createHash('sha256').update(text, 'utf8').digest('hex')};
         const preview = await backend(c, ['prepare-block'], spec);
-        const choice = await vscode.window.showWarningMessage('将在选区边界加入固定审核块标记，正文内容不变。',
-            {modal: true, detail: preview.marked}, '加入标记');
-        if (choice !== '加入标记') return;
+        const choice = await vscode.window.showWarningMessage('将在插件维护数据中登记选区和定位上下文，论文正文不会插入标记。',
+            {modal: true, detail: `${preview.file} · ${preview.kind} · ${preview.before.length} 字符`}, '登记审核块');
+        if (choice !== '登记审核块') return;
         await backend(c, ['prepare-block'], {...spec, block_id: preview.block_id}, preview.expected_sha256);
         await refresh(c);
-        vscode.window.showInformationMessage('审核块标记已保存；尚未创建或接收候选。');
+        vscode.window.showInformationMessage('外置审核块已登记；论文正文保持不变。');
     }), true);
     command('localLatex.migrateReviewState', () => exclusive(async () => {
         if (await enableReview(true) === false) return;
@@ -2946,7 +2982,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
         const relevant = relevantFile(event.document.uri.fsPath);
         if (!relevant) return;
-        relocateDocument(event.document);
+        relocateDocument(event.document, event.contentChanges);
         if (sameFile(event.document.uri.fsPath, path.join(activeScope.repo, activeScope.owner)) && event.document.getText() === ownerAfterWrite) return;
         if (event.document.isDirty) {decorate(); return;}
         return requestRefresh(event.document.uri.fsPath);

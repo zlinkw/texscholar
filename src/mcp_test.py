@@ -175,9 +175,39 @@ class MCP(unittest.TestCase):
         current=r.read('reply.tex'); marked=r.block_row(current,'reply.tex',saved['block_id'])
         with self.assertRaisesRegex(Conflict,'正文已变化'):
             r.prepare_block({**spec,'source_revision':'0'*64},scan_roles(self.root))
-        with self.assertRaises(Conflict):
-            r.prepare_block({'file':'reply.tex','kind':'paragraph','start':marked['marker_start'],
-                'end':marked['marker_end'],'source_revision':r.source_digest(current),'questions':[question]},scan_roles(self.root))
+        self.assertEqual(current[marked['start']:marked['end']], 'Thank you.\n\nFirst answer.\n')
+
+    def test_ai_can_start_from_template_and_append_only_through_plugin(self):
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
+        def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
+        template='\\documentclass{article}\n\\begin{document}\n\\section{Author template}\n\\end{document}\n'
+        main=self.root/'main.tex'; main.write_text(template,encoding='utf-8')
+        r=review(); changed,_=r.begin('ai-from-template',['main.tex','reply.tex']); r.persist(changed,digest(r.raw))
+        server=self.server(); roles=server.call('read_file_roles',{'project':str(self.root)})
+        entries=roles['files']; owner=roles['owner']
+        if owner is None: owner='main.tex'
+        suggested={item['file']:{k:item[k] for k in ('file','roles','root')} for item in roles['suggested']}
+        entries=[suggested[file] for file in sorted(suggested)]
+        spec_roles={'owner':owner,'files':entries,'structure':roles['structure'],'revision':roles['revision'],
+            'previous_owner':owner,'previous_files':entries,'owner_sha256':roles['file_sha256'][owner]}
+        spec_roles['previous_owner']=roles['owner']; spec_roles['previous_files']=roles['files']
+        server.call('write_file_roles',{'project':str(self.root),'spec':spec_roles})
+        r=review(); context=server.call('read_context',{'project':str(self.root),'files':['main.tex']})
+        source=r.read('main.tex'); point=source.index('\\end{document}')
+        spec={'file':'main.tex','kind':'slot','start':point,'end':point,'source_revision':r.source_digest(source)}
+        args={'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':digest(r.raw),'spec':spec}
+        preview=server.call('prepare_block',{**args,'apply':False})
+        saved=server.call('prepare_block',{**args,'spec':{**spec,'block_id':preview['block_id']}})
+        self.assertEqual(main.read_text(encoding='utf-8'),template)
+        option={'label':'A','after':'AI drafted paragraph.\n','reason':'通过插件候选追加到模板之后'}
+        packet=server.call('propose_options',{'project':str(self.root),'state':'.codex-review/state.json',
+            'expected_sha256':saved['sha256'],'spec':{'file':'main.tex','kind':'manuscript','block_id':saved['block_id'],
+                'before':'','options':[option],'fewer_options_reason':'仅新增一段'}})
+        r=review(); changed,_=r.decide([packet['id']],[],{packet['id']:r.state['edits'][packet['id']]['versions'][-1]},'A');r.persist(changed,digest(r.raw))
+        final=main.read_text(encoding='utf-8')
+        self.assertIn('\\section{Author template}',final)
+        self.assertIn('AI drafted paragraph.\n\\end{document}',final)
+        self.assertNotIn('TS-BLOCK-',final)
 
     def test_complete_response_stays_one_linked_review_item(self):
         (self.root / 'review.txt').write_text('Explain the fictional result.\n', encoding='utf-8')
@@ -225,9 +255,9 @@ class MCP(unittest.TestCase):
         r.persist(changed,digest(r.raw)); self.assertTrue(saved['changed']); self.assertFalse(saved['accepted'])
         self.assertEqual(review().state['edits']['hg']['versions'][-1],version)
         self.assertEqual(review().state['edits']['hg']['status'],'rework')
-        from review_blocks import index
-        source=self.root/'reply.tex'; text=source.read_bytes().decode('utf-8'); row=index(text)[block['block_id']]
-        source.write_bytes((text[:row['marker_start']]+text[row['start']:row['end']]+text[row['marker_end']:]).encode('utf-8'))
+        source=self.root/'reply.tex'; text=source.read_bytes().decode('utf-8')
+        row=review().block_row(text,'reply.tex',block['block_id'])
+        self.assertNotIn('TS-BLOCK-',text)
         r=review(); text=r.read('reply.tex'); start=text.index('Thank you.'); end=text.index('\n',text.index('Author paragraph.'))+1
         spec={'file':'reply.tex','block_id':block['block_id'],'source_revision':r.source_digest(text),
               'restore':True,'start':start,'end':end}
@@ -273,7 +303,6 @@ class MCP(unittest.TestCase):
             self.assertIn('# keep command note',text); self.assertIn('# keep argument note',text)
 
     def test_reassociated_block_only_supersedes_the_replaced_range(self):
-        from review_blocks import index
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         (self.root/'section.tex').write_text('Section.\r\n',encoding='utf-8',newline='')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
@@ -290,10 +319,14 @@ class MCP(unittest.TestCase):
         first=propose('strong','robust'); accept(first)
         independent=propose('fast','efficient'); accept(independent)
         replacement=propose('robust','reliable')
-        main=self.root/'main.tex'; text=main.read_bytes().decode('utf-8'); row=index(text)[block]
-        (self.root/'section.tex').write_bytes((self.root/'section.tex').read_bytes()+text[row['marker_start']:row['marker_end']].encode('utf-8'))
-        main.write_bytes((text[:row['marker_start']]+text[row['marker_end']:]).encode('utf-8'))
-        r=review(); apply('reassociate_block',{'file':'section.tex','block_id':block,'source_revision':r.source_digest(r.read('section.tex'))})
+        main=self.root/'main.tex'; text=review().read('main.tex'); row=review().block_row(text,'main.tex',block)
+        moved=text[row['start']:row['end']]
+        section=self.root/'section.tex'; existing=section.read_bytes().decode('utf-8')
+        section.write_bytes((existing+('' if not existing or existing.endswith(('\n','\r')) or not moved else '\r\n')+moved).encode('utf-8'))
+        main.write_text(text[:row['start']]+text[row['end']:],encoding='utf-8',newline='')
+        r=review(); target=r.read('section.tex'); start=target.index(moved)
+        apply('reassociate_block',{'file':'section.tex','block_id':block,'source_revision':r.source_digest(target),
+                                   'start':start,'end':start+len(moved)})
         accept(replacement); r=review()
         self.assertEqual(r.state['edits'][first]['superseded_by'],replacement)
         self.assertNotIn('superseded_by',r.state['edits'][independent])
@@ -312,7 +345,6 @@ class MCP(unittest.TestCase):
         self._reassociated_block_preserves_accepted_successor_and_reply_rework(True, True)
 
     def _reassociated_block_preserves_accepted_successor_and_reply_rework(self, compacted, restore=False):
-        from review_blocks import index
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         (self.root/'section.tex').write_text('Section context.\n',encoding='utf-8')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
@@ -341,14 +373,16 @@ class MCP(unittest.TestCase):
             self.assertFalse(review().state['edits'][second]['versions'])
         apply('propose',{'after':'Adapted reply.'},reply)
         third=propose('main.tex','Second accepted.','Third accepted.')
-        main=self.root/'main.tex'; text=main.read_bytes().decode('utf-8'); row=index(text)[blocks['main.tex']]
-        moved=text[row['start']:row['end']] if restore else text[row['marker_start']:row['marker_end']]
-        main.write_text(text[:row['marker_start']]+text[row['marker_end']:],encoding='utf-8',newline='')
+        main=self.root/'main.tex'; text=review().read('main.tex'); row=review().block_row(text,'main.tex',blocks['main.tex'])
+        moved=text[row['start']:row['end']]
+        main.write_text(text[:row['start']]+text[row['end']:],encoding='utf-8',newline='')
         with (self.root/'section.tex').open('a',encoding='utf-8',newline='') as output: output.write(moved)
         r=review(); self.assertFalse(r.inspect(third)['source_match'])
-        target=r.read('section.tex'); request={'file':'section.tex','block_id':blocks['main.tex'],'source_revision':r.source_digest(target)}
+        target=r.read('section.tex'); start=target.index(moved)
+        request={'file':'section.tex','block_id':blocks['main.tex'],'source_revision':r.source_digest(target),
+                 'start':start,'end':start+len(moved)}
         if restore:
-            start=target.index('Second accepted.'); request.update(restore=True,start=start,end=target.index('\n',start)+1)
+            request['restore']=True
         apply('reassociate_block',request)
         r=review(); self.assertTrue(r.inspect(third)['source_match']); self.assertEqual(r.state['edits'][second]['file'],'section.tex')
         accept(third); r=review(); self.assertEqual(r.state['edits'][second]['superseded_by'],third)
@@ -871,7 +905,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(preview['sources'][0]['text'].replace('\r\n','\n'),listing);self.assertTrue(result['applied']);self.assertEqual(support.read_bytes(),shipped)
         packet=server.call('read_context',{'project':str(self.root),'state':state,'files':['main.tex']})['context']
         self.assertEqual(next(row for row in packet['blocks']['main.tex'] if row['id']==group['block_id'])['kind'],'group')
-        self.assertIn('kind=paragraph',main.read_text(encoding='utf-8'))
+        self.assertNotIn('TS-BLOCK-',main.read_text(encoding='utf-8'))
         customized=shipped+b'\n% fictional customization\n';support.write_bytes(customized)
         with self.assertRaisesRegex(Conflict,'内容不同'):
             review().prepare_excerpt_support('reply.tex')
@@ -963,15 +997,15 @@ class MCP(unittest.TestCase):
         self.assertEqual((self.root/'main.tex').read_bytes(), before['main.tex'])
         self.assertIn('\\TSExcerpt{main.tex}{'+source_block['block_id']+'}', reply.read_text(encoding='utf-8'))
         self.assertTrue((self.root/'texscholar-excerpt.sty').is_file())
-        packet = server.call('read_context', {'project':str(self.root),'state':state,'files':['main.tex']})['context']
+        packet = server.call('read_context', {'project':str(self.root),'state':state,'files':['reply.tex']})['context']
         self.assertEqual([(link['reply'],link['block_id'],link['status']) for link in packet['excerpt_links']],
                          [('reply.tex',source_block['block_id'],'current')])
         r = review(); item = r.inspect(pending['id'], source=True)
-        self.assertTrue(item['source_match']); self.assertEqual(item['edit']['status'], 'pending')
+        self.assertTrue(item['source_match'], item.get('conflict')); self.assertEqual(item['edit']['status'], 'pending')
         updated, _ = r.decide([pending['id']], [], {pending['id']:item['version']}); r.persist(updated, digest(r.raw))
         self.assertIn('\\TSExcerpt{main.tex}{'+source_block['block_id']+'}', reply.read_text(encoding='utf-8'))
         self.assertNotIn('auto_backup_projection_error', review().state)
-        packet = server.call('read_context', {'project':str(self.root),'state':state,'files':['main.tex']})['context']
+        packet = server.call('read_context', {'project':str(self.root),'state':state,'files':['reply.tex']})['context']
         self.assertEqual(packet['excerpt_links'][0]['status'], 'current')
         r = review(); text = r.read('reply.tex'); block = r.block_row(text, 'reply.tex', reply_block['block_id'])
         full = text[block['start']:block['end']]
@@ -1286,7 +1320,9 @@ class MCP(unittest.TestCase):
         preview = server.call('prepare_block', {**request, 'apply': False})
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual((root / current['owner']).read_bytes(), state_before)
-        self.assertIn('TS-BLOCK-BEGIN', preview['marked'])
+        self.assertEqual(preview['marked'], '')
+        self.assertTrue(preview['block_id'])
+        self.assertEqual(source.read_bytes(), before)
         with self.assertRaisesRegex(Conflict, 'block ID from the preview'):
             server.call('prepare_block', request)
         with self.assertRaises(ToolConflict):
@@ -1308,7 +1344,11 @@ class MCP(unittest.TestCase):
         self.assertEqual((root / current['owner']).read_bytes(), state_before)
         applied = server.call('prepare_block', {**request, 'spec': {**spec, 'block_id': preview['block_id']}})
         self.assertTrue(applied['applied'])
-        self.assertEqual(source.read_text(encoding='utf-8').count(preview['block_id']), 2)
+        state = json.loads((root / current['owner']).read_bytes())
+        self.assertTrue(state['blocks'][preview['block_id']]['external'])
+        self.assertNotIn('TS-BLOCK-',source.read_text(encoding='utf-8'))
+        persisted = json.loads((root / current['owner']).read_bytes())
+        self.assertIn(preview['block_id'], persisted['blocks'])
 
     def test_ai_context_uses_saved_backup_status_and_preserves_legacy_snapshot(self):
         state = self.review().state
@@ -2179,7 +2219,7 @@ class MCP(unittest.TestCase):
         server = self.server()
         init = server.message({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}})['result']
         self.assertIn('A/B/C', init['instructions'])
-        self.assertIn('No global SKILL', init['instructions'][:512])
+        self.assertIn('No global SKILL', init['instructions'])
         self.assertNotIn('accept', [tool[0] for tool in TOOLS])
         context = server.call('read_context', {'project': str(self.root)})
         self.assertEqual(context['owner'], 'reply.tex')

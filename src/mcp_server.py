@@ -17,7 +17,7 @@ WRITING_GUIDANCE = ('For LaTeX manuscript, author reply or candidate rework, use
                     'otherwise continue with the existing protocol. Plugin modules and rules_receipt cover the tool protocol, not the local writing rules.')
 INSTRUCTIONS = (
     'TeXScholar manages local LaTeX manuscript and reviewer-response drafting/revision. '
-    'First call read_context; use author-confirmed file_roles, never guess filenames or overwrite templates. '
+    'First call read_context; use author-confirmed file_roles, never guess filenames or overwrite templates. For a blank or template-only start, preserve the template, create an external slot with prepare_block at the selected safe position, then append full text as a before-empty proposal through propose_options/submit_options; continue all AI drafting through plugin tools. '
     'When authorized to draft, submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
     'never overwrite formal prose before author acceptance. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
@@ -102,7 +102,7 @@ TOOLS = [
     ('write_personal_prompts', 'Update this profile only when the author explicitly requests a cross-paper preference; project is optional. Pass exact profile_id and revision, preserve other entries.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
      schema({**WRITE, 'round': STRING, 'files': {'type': 'array', 'items': STRING}, 'submission': STRING}, ['project', 'state', 'expected_sha256', 'round', 'files']), False),
-    ('prepare_block', 'For an authorized writing task with an unambiguous location, preview and check safe block boundaries, then apply using the returned block_id and unchanged source/state revisions without asking for confirmation per block. Ask for the specific location if ambiguous. Marking a block does not accept a candidate.',
+    ('prepare_block', 'For authorized writing, prepare a complete source block or an empty slot at an explicit insertion point. For a blank/template start, preserve all template text and choose the first safe content boundary (or the author-selected section); preview, apply with returned block_id and unchanged revisions, then submit the complete addition through propose_options with before="". Never write directly into source or create marker comments. Ask only when the file/section is genuinely ambiguous. Preparing a block does not accept a candidate.',
      schema({**WRITE, 'spec': schema({'file': STRING, 'kind': {'type': 'string', 'enum': ['paragraph', 'group', 'display', 'slot', 'question']},
          'start': {'type': 'integer'}, 'end': {'type': 'integer'}, 'source_revision': STRING, 'block_id': STRING,
          'questions': {'type': 'array', 'items': QUESTION}},
@@ -534,24 +534,29 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         result['blocks'], result['block_conflicts'] = {}, {}
         for file, text in texts.items():
             try:
-                rows = list(index(text).values())
-                for row in rows:
-                    registered = review.state.get('blocks', {}).get(row['id'])
-                    if not registered:
-                        continue
-                    if registered.get('file') != file or not kind_matches(registered.get('kind'), row['kind']):
-                        raise Conflict('审核块文件或类型不一致：' + row['id'])
-                    row['kind'] = registered['kind']
+                rows = {row['id']: row for row in index(text).values()}
+            except ValueError as error:
+                rows = {}
+                result['block_conflicts'][file] = str(error)
+            for identity, registered in review.state.get('blocks', {}).items():
+                if registered.get('file') != file:
+                    continue
+                try:
+                    row = review.block_row(text, file, identity)
+                    if not kind_matches(registered.get('kind'), row['kind']):
+                        raise Conflict('审核块类型不一致：' + identity)
+                    row = {**row, 'kind': registered['kind']}
                     if 'questions' in registered:
                         row['questions'] = review.question_links(registered['questions'])
                     if 'response_dependencies' in registered:
                         deps = registered['response_dependencies']
                         if not isinstance(deps, list) or any(not isinstance(dep, str) or dep not in edits for dep in deps):
-                            raise Conflict('回复依赖项无效：' + row['id'])
+                            raise Conflict('回复依赖项无效：' + identity)
                         row['response_dependencies'] = deps
-                result['blocks'][file] = rows
-            except ValueError as error:
-                result['block_conflicts'][file] = str(error)
+                    rows[identity] = row
+                except (ValueError, Conflict) as error:
+                    result['block_conflicts'][identity] = str(error)
+            result['blocks'][file] = list(rows.values())
         selected_blocks, selected_ranges = set(), {}
         for id_ in targets:
             edit = edits[id_]
@@ -565,7 +570,7 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         for selection in selections:
             selected_ranges.setdefault(selection['file'], []).append((selection['start'], selection['end']))
             try:
-                for row in index(read(selection['file'])).values():
+                for row in result['blocks'].get(selection['file'], []):
                     if max(row['start'], selection['start']) < min(row['end'], selection['end']) or selection['start'] == selection['end'] and row['start'] <= selection['start'] <= row['end']:
                         selected_blocks.add((selection['file'], row['id']))
             except ValueError as error:
@@ -582,7 +587,16 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                         continue
                     link = {'reply': reply, 'start': ref['start'], 'end': ref['end'], 'file': ref['file'], 'block_id': ref['block_id']}
                     try:
-                        resolve(ref['reference'], read)
+                        def locate_excerpt(file, source, block_id):
+                            block = review.state.get('blocks', {}).get(block_id)
+                            if not block or not block.get('external'):
+                                return None
+                            try:
+                                row = review.block_row(source, file, block_id)
+                            except Conflict:
+                                return False
+                            return {**row, 'content': source[row['start']:row['end']]}
+                        resolve(ref['reference'], read, locate_excerpt)
                         link['status'] = 'current'
                     except ValueError as error:
                         link.update(status='conflict', error=str(error))
@@ -771,7 +785,7 @@ class Server:
             rules = args if review.state else {**args, 'modules': [*args.get('modules', []), 'writing']}
             references = self.references(root, args)
             verify_read(review)
-            packet = {'owner': state, 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references, **ordered_materials(args, result, references),
+            packet = {'owner': state, 'sha256': digest(review.raw), 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references, **ordered_materials(args, result, references),
                       **(rule_packet(rules) if 'modules' in args or 'known_rules' in args else {})}
             return packet
         if name == 'read_feedback':
