@@ -59,8 +59,8 @@ async function manageMaterials(vscode, folder) {
         else {const other=peers[ordinal+(action.id==='up'?-1:1)];if(other){const at=materials.indexOf(other);[materials[index],materials[at]]=[materials[at],materials[index]];}}
     }
 }
-function activate(context, vscode = require('vscode')) {
-    const onboarding = require('./ai_setup').activate(context, vscode);
+function activate(context, vscode = require('vscode'), registrationReady) {
+    const onboarding = require('./ai_setup').activate(context, vscode, registrationReady);
     const guide = vscode.Uri.file(path.join(__dirname, 'writing-guide.md'));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.openWritingGuide', async () =>
         vscode.commands.executeCommand('markdown.showPreview', guide)));

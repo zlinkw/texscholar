@@ -5,9 +5,38 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {activate, GROUPS} = require('./quick_actions');
 
+test('full activation registers sidebar targets while background discovery is pending', async () => {
+    const calls=[], errors=[], modules=new Map(); let reject;
+    const pending=new Promise((_,r)=>{reject=r;});
+    const inline={headerSettled(){}};
+    const host={onHeaderSettled:()=>()=>{},close:async()=>{}};
+    const module={exports:{}};
+    require('node:vm').runInNewContext(fs.readFileSync(require.resolve('./main'),'utf8'),{
+        exports:module.exports, require:name=>{
+            if(name==='vscode')return {window:{showErrorMessage:message=>errors.push(message)}};
+            if(!modules.has(name)) modules.set(name,{activate:(...args)=>{
+                calls.push(name);
+                if(name==='./writing')assert.equal(args[2],pending);
+                if(name==='./review_host_bridge')return host;
+                if(name==='./inline_review')return inline;
+                return {ready:pending};
+            }});
+            return modules.get(name);
+        }
+    });
+    const result=await module.exports.activate({subscriptions:[]});
+    assert.equal(result,inline);
+    for(const name of ['menu_commands','backup','questions','document_roles','mcp_setup','updates','writing','pdf_navigation','inline_review'])
+        assert(calls.includes('./'+name));
+    reject(Error('discovery failed'));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(errors,['TeXScholar 初始化未完成：discovery failed']);
+    await module.exports.deactivate();
+});
+
 test('activity bar actions route only to registered features while keeping the existing panel', async () => {
     const views = new Map(), context = {subscriptions:[]}, calls=[], messages=[]; let receive;
-    const vscode = {commands:{executeCommand:async (command,arg)=>{calls.push([command,arg]);if(arg.sidebarCommand==='localLatex.checkEnvironment')throw Error('环境检查失败');}},window:{registerWebviewViewProvider(id, provider) {
+    const vscode = {commands:{executeCommand:async command=>{calls.push(command);if(command==='localLatex.checkEnvironment')throw Error('环境检查失败');}},window:{registerWebviewViewProvider(id, provider) {
         assert(!views.has(id)); views.set(id,provider); return {dispose() {}};
     }}};
     const result = activate(context, vscode);
@@ -27,7 +56,7 @@ test('activity bar actions route only to registered features while keeping the e
     for (const item of actions) if (item.command.command!=='localLatex.openReviewList') assert(declared.has(item.command.command));
     assert.equal(pkg.contributes.views.texscholarTools[0].type,'webview');
     for (const item of actions) await receive({command:item.command.command});
-    assert.deepEqual(calls,actions.map(item=>['localLatex.reviewWorkbench',{sidebarCommand:item.command.command}]));
+    assert.deepEqual(calls,actions.map(item=>item.command.command));
     await receive({command:'workbench.action.closeWindow'});assert.equal(calls.length,12);
     assert.equal(messages[0].message,'环境检查失败');
 });

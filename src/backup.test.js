@@ -555,8 +555,8 @@ test('accepted question facts survive a real saved backup and compact', async ()
         'assert [context["items"][i]["accepted_text"] for i in ("1","2")]==["Alpha. B","Beta. C"]',
         'unused={Path(x).stem for x in unused_objects(r)}; assert all(r.state["edits"][i]["accepted_fact"]["version"] in unused for i in ("1","2"))',
         'p=root/"main.tex"; p.write_text(p.read_text(encoding="utf-8").replace("Alpha. B","Changed"),encoding="utf-8")',
-        'r=Review(root,".codex-review/state.json",sys.argv[2]); readiness=r.inspect(result["id"])["response_readiness"]; assert readiness["ready"] and "1" in readiness["blockers"] and readiness["reason"]',
-        'print(json.dumps({"reply":result["id"],"after_change_reported":True}))',
+        'r=Review(root,".codex-review/state.json",sys.argv[2]); readiness=r.inspect(result["id"])["response_readiness"]; assert readiness["ready"] and not readiness["blockers"] and not readiness["reason"]',
+        'print(json.dumps({"reply":result["id"],"accepted_history_not_relocated":True}))',
     ].join('\n');
     await run(PYTHON,['-B','-X','utf8','-c',check,f.root,GIT],f.root);
 });

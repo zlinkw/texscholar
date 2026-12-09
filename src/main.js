@@ -11,13 +11,17 @@ exports.activate = async context => {
     require('./navigation').activate(context);
     require('./chktex_actions').activate(context);
     require('./questions').activate(context);
-    await require('./document_roles').activate(context).ready;
-    await require('./mcp_setup').activate(context).ready;
+    const roles = require('./document_roles').activate(context);
+    const mcp = require('./mcp_setup').activate(context);
     require('./updates').activate(context);
-    await require('./writing').activate(context).ready;
-    await require('./pdf_navigation').activate(context).ready;
+    const writing = require('./writing').activate(context, undefined, mcp.ready);
+    const pdf = require('./pdf_navigation').activate(context);
     const inline = require('./inline_review').activate(context);
     if (reviewHost) context.subscriptions.push({dispose:reviewHost.onHeaderSettled(root => inline.headerSettled(root))});
+    // Register every command before background discovery or a notification can wait.
+    Promise.all([roles.ready, mcp.ready, writing.ready, pdf.ready]).catch(error => {
+        require('vscode').window.showErrorMessage('TeXScholar 初始化未完成：' + error.message);
+    });
     return inline;
 };
 exports.deactivate = async () => {if (reviewHost) await reviewHost.close();};

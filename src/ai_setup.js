@@ -141,8 +141,8 @@ async function inspectConfiguration(context, vscode) {
     const issues = [...writingIssues, ...compileIssues];
     return {ready: !issues.length, issues, writingReady: !writingIssues.length, writingIssues, compileIssues, mcpRuntime};
 }
-function activate(context, vscode) {
-    let chain = Promise.resolve(), previous;
+function activate(context, vscode, registrationReady = Promise.resolve()) {
+    let chain = registrationReady, previous;
     const check = explicit => {
         const task = chain.then(async () => {
             if (!vscode.workspace.isTrusted || !(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) return;

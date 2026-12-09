@@ -95,7 +95,7 @@ test('one PDF queue coalesces pending document updates and preserves running wor
     assert.equal(events.at(-1),'other project');releaseOther();await held;
 });
 
-function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode} = {}) {
+function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode, trimHistory} = {}) {
     const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'review-list-'));
     const file = path.join(root, tex ? 'paper.tex' : 'main.js'), owner = path.join(root, 'reply.tex');
     let value = tex ? '\\documentclass{article}\n😀 First sentence. Second sentence.' : 'const x = 1;';
@@ -149,6 +149,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     const allCards = {'1': data};
     const backend = async (_, args, cwd, input) => {
         backendCalls.push({args, input, cwd});
+        if (args.includes('trim-history')) return JSON.stringify(trimHistory ? await trimHistory(args) : {changed:false});
         if (finalHook && args.some(x=>String(x).endsWith('paper_background.py') || String(x).endsWith('final_review.py'))) return JSON.stringify(await finalHook(args));
         if (args.includes('migrate-state') || args.includes('recover-migration')) return JSON.stringify(await migrationHook(args,input));
         if (args.includes('manual-rebase')) return JSON.stringify(await manualHook(args,input));
@@ -218,6 +219,20 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         edited: changes=>documentChanged({document,contentChanges:changes}), changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
 }
+
+test('startup trims finished history with the preview version before loading cards', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false,trimHistory:async args=>args.includes('--apply')?{changed:true}:{changed:true,expected_sha256:'history-version'}});
+    await f.ui.ready;
+    const trims=f.backendCalls.filter(call=>call.args.includes('trim-history'));
+    assert.equal(trims.length,2);
+    assert(!trims[0].args.includes('--apply'));
+    assert(trims[1].args.includes('--apply'));
+    assert.equal(trims[1].args[trims[1].args.indexOf('--expect')+1],'history-version');
+    assert(f.backendCalls.indexOf(trims[1])<f.backendCalls.findIndex(call=>call.args.includes('cards')));
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('trim-history')).length,2);
+    f.context.subscriptions.forEach(x=>x.dispose());
+});
 
 test('review opens its empty page before any review state exists', async () => {
     const f=hostFixture({state:false,questionStore:true});await f.ui.ready;
@@ -1497,9 +1512,11 @@ test('a refresh failure after successful synchronization reports the completed w
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     let synced=false;f.syncHook=async()=>{synced=true;return {changed:false,items:[],conflicts:[]};};
     const failure='另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。';
+    let reported;const notice=new Promise(resolve=>{reported=resolve;});
+    f.vscode.window.showErrorMessage=message=>{f.notices.push(message);reported(message);};
     f.cardsHook=async()=>{if(synced){synced=false;throw Error(failure);}};
     f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');f.data.source.text=f.value;await f.saved();t.mock.timers.tick(0);
-    await waitUntil(()=>f.notices.some(n=>n.includes(failure)));
+    assert.match(await notice,new RegExp(failure));
     assert(f.notices.some(n=>n.includes('自动同步已完成，但刷新失败')));
     assert(!f.notices.some(n=>n.includes('自动同步未完成：'+failure)));
     f.context.subscriptions.forEach(item=>item.dispose());

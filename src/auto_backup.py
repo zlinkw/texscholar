@@ -50,7 +50,10 @@ def saved_proofs(previous, review, commit, ancestor):
             history.setdefault(id_, {})[version] = {'commit':previous['commit'], 'sources':old.get('sources', {})}
     for id_, version in review.get('accepted', {}).items():
         history.setdefault(id_, {})[version] = {'commit':commit, 'sources':review.get('sources', {})}
-    return {**review, 'history':history}
+    if 'retained' in review:
+        history = {id_: {version: history[id_][version]} for id_, version in review['retained'].items()
+                   if version in history.get(id_, {})}
+    return {**{key:value for key,value in review.items() if key != 'retained'}, 'history':history}
 
 
 def saved_update(root, spec, git_exe='git'):
@@ -313,7 +316,9 @@ def saved_commit(root, git_exe, spec, storage=None):
                 accepted = {}
                 for id_, edit in r.state['edits'].items():
                     name = edit['file']
-                    if edit['status'] != 'accepted' or not edit['versions'] or name not in files or files[name] is None or name in overrides:
+                    if (edit['status'] != 'accepted' or not edit['versions'] or
+                            edit.get('published_version') == edit['versions'][-1] or
+                            name not in files or files[name] is None or name in overrides):
                         continue
                     text = r.read(name)
                     if r.original[name] != originals[name]:
@@ -340,6 +345,8 @@ def saved_commit(root, git_exe, spec, storage=None):
                             continue
                     accepted[id_] = edit['versions'][-1]
                 return {'session':r.state['session'], 'accepted':accepted,
+                        'retained':{id_:edit['versions'][-1] for id_,edit in r.state['edits'].items()
+                                    if edit['status'] == 'accepted' and edit['versions']},
                         'accepted_snapshot':r.state['accepted'],
                         'sources':{name:{'sha256':digest(raw), 'blob':blobs[name]}
                                    for name, raw in originals.items() if name in blobs and raw is not None}}, None

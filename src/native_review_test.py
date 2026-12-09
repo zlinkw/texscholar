@@ -30,6 +30,106 @@ class WriterLockErrors(unittest.TestCase):
 
 
 class NativeReview(unittest.TestCase):
+    def test_backup_proofs_retain_only_versions_needed_by_current_state(self):
+        from auto_backup import saved_proofs
+        old = {'commit':'old', 'review':{'session':'batch', 'accepted':{'1':'v1'},
+               'sources':{'main.tex':{'blob':'old-blob'}},
+               'history':{'2':{'v0':{'commit':'older'},'v1':{'commit':'old'}},'3':{'v1':{'commit':'old'}}}}}
+        current = {'session':'batch', 'accepted':{'4':'v2'}, 'sources':{}, 'retained':{'1':'v1','2':'v1','4':'v2'}}
+        proof = saved_proofs(old, current, 'new', True)
+        self.assertEqual(set(proof['history']), {'1','2','4'})
+        self.assertEqual(list(proof['history']['2']), ['v1'])
+        self.assertEqual(proof['history']['1']['v1']['sources']['main.tex']['blob'], 'old-blob')
+        self.assertEqual(proof['history']['4']['v2']['commit'], 'new')
+        self.assertNotIn('retained', proof)
+        self.assertEqual(set(saved_proofs(old, current, 'new', False)['history']), {'4'})
+
+    def test_finished_history_rolls_at_twenty_and_preserves_live_dependencies(self):
+        import copy
+        id_ = self.proposal()
+        state = dict(self.review().state, schema=3)
+        template = state['edits'][id_]
+        state['edits'] = {str(i): copy.deepcopy(template) for i in range(1, 27)}
+        state['next'] = [27, 1]
+        for edit in state['edits'].values():
+            edit['status'] = 'rejected'
+        state['edits']['26']['status'] = 'pending'
+        state['edits']['26']['deps'] = ['1']
+        state['edits']['1']['deps'] = ['2']
+        state['edits']['3']['requests'] = [{'id':'held', 'version':template['versions'][-1], 'held':True, 'status':'open'}]
+        state['edits']['4']['status'] = 'accepted'  # Unbacked result remains recoverable.
+        state['rounds'][-1]['ids'] = list(state['edits'])
+        state['blocks'] = {}
+        self.install_sidecar(state)
+        r = Review(self.root, '.codex-review/state.json', 'missing-git')
+        sources = {name: (self.root / name).read_bytes() for name in ('main.tex','reply.tex')}
+        objects = set(r.object_root.iterdir())
+        _, result = r.trim_history()
+        self.assertEqual(result['removed_ids'], ['5'])
+        self.assertEqual(r.state['recent_decisions'], [str(i) for i in range(6, 26)])
+        self.assertEqual(r.state['next'], [27, 1])
+        r.persist({}, digest(r.raw))
+        self.assertEqual(set(r.object_root.iterdir()), objects)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in sources}, sources)
+        r = Review(self.root, '.codex-review/state.json', 'missing-git')
+        r.state['edits']['26']['status'] = 'rejected'
+        r.state['edits']['26']['deps'] = []
+        r.state['recent_decisions'] = r.state['recent_decisions'][1:] + ['26']
+        r.state['edits']['3']['requests'] = []
+        r.state['edits']['4']['published_version'] = template['versions'][-1]
+        r.persist({}, digest(r.raw))
+        saved = Review(self.root, '.codex-review/state.json', 'missing-git')
+        self.assertEqual(set(saved.state['edits']), {str(i) for i in range(7, 27)})
+        self.assertEqual(saved.trim_history()[1]['changed'], False)
+
+    def test_completed_question_cards_do_not_relocate_accepted_prose(self):
+        import copy
+        from unittest.mock import patch
+        id_ = self.proposal()
+        state = dict(self.review().state, schema=3)
+        question = {'id':'R1-Q1','file':'reply.tex','quote':'Thank you.'}
+        template = state['edits'][id_]
+        state['edits'] = {str(i): dict(copy.deepcopy(template), status='rejected') for i in range(1, 23)}
+        state['edits']['1'].update(kind='response',status='accepted',questions=[question],published_version=template['versions'][-1])
+        state['edits']['2'].update(status='accepted',questions=[question],published_version=template['versions'][-1])
+        state['blocks'] = {'registered': {'questions':[question], 'response_dependencies':['2']}}
+        state['next'] = [23, 1]
+        state['rounds'][-1]['ids'] = list(state['edits'])
+        self.install_sidecar(state)
+        r = Review(self.root, '.codex-review/state.json', 'missing-git')
+        result = r.trim_history()[1]
+        self.assertNotIn('1', r.state['edits'])
+        self.assertEqual(result['unlinked_questions'], [question])
+        self.assertEqual(r.state['blocks']['registered']['questions'], [])
+        self.assertNotIn('response_dependencies', r.state['blocks']['registered'])
+        with patch.object(r, 'locate_edit', side_effect=AssertionError('closed prose was relocated')):
+            cards = r.cards()
+        self.assertEqual(cards['question_stages'], [])
+        self.assertEqual(cards['cards'], {})
+
+    def test_question_link_stays_until_both_sides_finish_and_only_finished_link_is_removed(self):
+        import copy
+        id_ = self.proposal()
+        r = self.review()
+        q = {'id':'Q1', 'file':'reply.tex', 'quote':'Thank you.'}
+        q2 = dict(q, id='Q2')
+        template = r.state['edits'][id_]
+        r.state['edits'] = {
+            '1':dict(copy.deepcopy(template),status='accepted',questions=[q,q2]),
+            'a':dict(copy.deepcopy(template),kind='response',status='pending',questions=[q]),
+            'b':dict(copy.deepcopy(template),kind='response',status='pending',questions=[q2])}
+        r.state['blocks'] = {'registered':{'questions':[q,q2], 'response_dependencies':['1']}}
+        self.assertFalse(r.trim_history()[1]['changed'])
+        r.state['edits']['a']['status'] = 'accepted'
+        self.assertEqual(r.trim_history()[1]['unlinked_questions'], [q])
+        self.assertEqual(r.state['edits']['1']['questions'], [q2])
+        self.assertEqual(r.state['blocks']['registered']['questions'], [q2])
+        self.assertEqual(r.state['edits']['b']['questions'], [q2])
+        self.assertEqual(r.state['edits']['a']['questions'], [])
+        r.state['edits']['c'] = dict(copy.deepcopy(template), kind='response', status='accepted', questions=[dict(q,id='response-only')])
+        self.assertEqual(r.trim_history()[1]['unlinked_questions'], [dict(q,id='response-only')])
+        self.assertEqual(r.state['edits']['c']['questions'], [])
+
     def test_decision_preparation_and_cards_do_not_hold_the_source_writer(self):
         import io
         from unittest.mock import patch
@@ -246,7 +346,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         main.write_bytes(main.read_bytes()+b'Unrelated saved text.\r\n')
         self.assertTrue(review().cards()['acceptance_dependencies'][dep])
         main.write_bytes(main.read_bytes().replace(b'The model is reliable.',b'The model has changed.'))
-        self.assertFalse(review().cards()['acceptance_dependencies'][dep])
+        self.assertTrue(review().cards()['acceptance_dependencies'][dep])
 
     def test_legacy_cards_include_raw_owner_and_accepted_dependency(self):
         def apply(method,*args):

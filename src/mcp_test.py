@@ -457,15 +457,15 @@ class MCP(unittest.TestCase):
         r=review();changed,_=r.decide([later['id']],[],{later['id']:r.state['edits'][later['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
         r=review();changed,new=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you.','after':'New response.','questions':[q]});r.persist(changed,digest(r.raw))
         r=review();changed,_=r.decide([new['id']],[],{new['id']:r.state['edits'][new['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
-        r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束');self.assertEqual(r.state['edits'][old['id']]['status'],'rejected');self.assertEqual(r.state['edits'][new['id']]['status'],'accepted')
+        r=review();self.assertFalse(any(s['question']==q for s in r.cards()['question_stages']));self.assertEqual(r.state['edits'][old['id']]['status'],'rejected');self.assertEqual(r.state['edits'][new['id']]['status'],'accepted')
         context=self.server().call('read_context',{'project':str(self.root),'state':'.codex-review/state.json','ids':[old['id'],new['id']]})['context']
         self.assertEqual(context['items'][old['id']]['status'],'rejected');self.assertEqual(context['items'][new['id']]['status'],'accepted')
         r=review();changed,rejected=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'New response.','after':'Rejected revision.','questions':[q]});r.persist(changed,digest(r.raw))
         r=review();changed,_=r.decide([],[rejected['id']],{rejected['id']:r.state['edits'][rejected['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
-        r=review();self.assertEqual(next(s for s in r.cards()['question_stages'] if s['question']==q)['phase'],'本轮审核结束')
+        r=review();self.assertEqual(next(s for s in r.cards()['question_stages'] if s['question']==q)['phase'],'可撰写回复')
         packet=r.cards();self.assertEqual(set(packet['stage_sources']),{'main.tex','reply.tex','review.tex'})
         reply_path=self.root/'reply.tex';reply_path.write_text(reply_path.read_text(encoding='utf-8').replace('New response.','Author changed reply.'),encoding='utf-8')
-        r=review();self.assertEqual(next(s for s in r.cards()['question_stages'] if s['question']==q)['phase'],'回复待更新')
+        r=review();self.assertEqual(next(s for s in r.cards()['question_stages'] if s['question']==q)['phase'],'可撰写回复')
         (self.root/'review.tex').write_text('Changed question.\nExplain that.\n',encoding='utf-8')
         r=review();stages={s['question']['id']:s for s in r.cards()['question_stages']};self.assertTrue(stages['Q']['readiness']['ready']);self.assertEqual(stages['Q']['readiness']['reason'],'关联问题待核对')
 
@@ -500,7 +500,7 @@ class MCP(unittest.TestCase):
         packet=review().cards();stage=next(s for s in packet['question_stages'] if s['question']==q)
         self.assertTrue(stage['readiness']['ready']);self.assertIn('Changed after compact.',packet['stage_sources']['main.tex'])
 
-    def test_accepted_reply_becomes_update_after_new_manuscript_acceptance(self):
+    def test_completed_links_are_removed_and_later_manuscript_does_not_reopen_old_reply(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}
         fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
@@ -514,18 +514,18 @@ class MCP(unittest.TestCase):
         r=review();changed,_=r.decide([first['id']],[],{first['id']:r.state['edits'][first['id']]['versions'][-1]},option='B');r.persist(changed,digest(r.raw))
         r=review();changed,reply=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you.','after':'Thank you, revised.','questions':[q]});r.persist(changed,digest(r.raw))
         r=review();changed,_=r.decide([reply['id']],[],{reply['id']:r.state['edits'][reply['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
-        r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束')
+        r=review();self.assertEqual(r.cards()['question_stages'],[])
         changed,later=r.propose({'file':'main.tex','kind':'manuscript','block_id':blocks['main.tex'],'before':'First B.','after':'Further saved revision.','questions':[q]});r.persist(changed,digest(r.raw))
         r=review();changed,_=r.decide([later['id']],[],{later['id']:r.state['edits'][later['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
-        r=review();stage=r.cards()['question_stages'][0];self.assertEqual(stage['phase'],'回复待更新');self.assertTrue(stage['readiness']['ready'])
-        self.assertTrue(stage['needs_review']);self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
+        r=review();stage=r.cards()['question_stages'][0];self.assertEqual(stage['phase'],'可撰写回复');self.assertTrue(stage['readiness']['ready'])
+        self.assertFalse(stage['needs_review']);self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
         changed,new=r.propose({'file':'reply.tex','kind':'response','block_id':blocks['reply.tex'],'before':'Thank you, revised.','after':'Thank you, further revised.','questions':[q]});r.persist(changed,digest(r.raw))
         self.assertNotEqual(new['id'],reply['id']);self.assertIn('Thank you, revised.',(self.root/'reply.tex').read_text(encoding='utf-8'))
         self.assertEqual(review().cards()['question_stages'][0]['phase'],'回复审核中')
         r=review();changed,_=r.decide([new['id']],[],{new['id']:r.state['edits'][new['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
-        r=review();self.assertEqual(r.cards()['question_stages'][0]['phase'],'本轮审核结束');self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
+        r=review();self.assertEqual(r.cards()['question_stages'],[]);self.assertEqual(r.state['edits'][reply['id']]['status'],'accepted')
 
-    def test_compacted_reply_without_fact_keeps_pending_cards_and_requires_review(self):
+    def test_compacted_reply_does_not_relocate_history_or_hide_unrelated_pending_cards(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}
         fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
@@ -541,8 +541,8 @@ class MCP(unittest.TestCase):
         changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(changed,digest(r.raw))
         r=review();changed,pending=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'The model is strong and fast.','after':'A pending revision.'});r.persist(changed,digest(r.raw))
         r=review();before=r.raw;sources={name:(self.root/name).read_bytes() for name in ('main.tex','reply.tex','review.tex')}
-        packet=r.cards({});stage=next(row for row in packet['question_stages'] if row['question']==q)
-        self.assertTrue(stage['needs_review']);self.assertEqual(stage['phase'],'回复待更新');self.assertIn(pending['id'],packet['cards'])
+        packet=r.cards({});self.assertFalse(any(row['question']==q for row in packet['question_stages']))
+        self.assertIn(pending['id'],packet['cards'])
         self.assertEqual(review().raw,before);self.assertEqual(sources,{name:(self.root/name).read_bytes() for name in sources})
 
     def test_author_checkpoint_compacts_accepted_question_without_losing_response_fact(self):
@@ -662,8 +662,8 @@ class MCP(unittest.TestCase):
         self.assertEqual(review().raw, before)
         r=review();changed,_=r.decide([saved['id']],[],{saved['id']:saved['version']},option='A');r.persist(changed,digest(r.raw))
         path.write_text(path.read_text(encoding='utf-8').replace('Author changed this.', 'Author changed later.'),encoding='utf-8')
-        r=review(); stage=next(row for row in r.cards()['question_stages'] if row['question']==registered)
-        self.assertFalse(stage['needs_review']);self.assertFalse(r.inspect(ids[0])['source_match'])
+        r=review(); self.assertFalse(any(row['question']==registered for row in r.cards()['question_stages']))
+        self.assertFalse(r.inspect(ids[0])['source_match'])
         self.assertEqual(r.state['edits'][saved['id']]['status'],'accepted')
         self.assertIn('Response A.', (self.root/'reply.tex').read_text(encoding='utf-8'))
 

@@ -1832,6 +1832,7 @@ class Review:
             self.state.pop('response_exceptions', None)
             self.state.pop('option_migration_manifest', None)
             self.state.pop('option_migration_complete', None)
+            self.state.pop('recent_decisions', None)
         self.state["rounds"].append({"name": name, "baseline": base, "accepted_start": acc, "ids": [], "files": sorted(current)})
         if self.sidecar:
             self.advance_external_mirrors({file:self.source_digest(text) for file,text in current.items()})
@@ -1899,16 +1900,8 @@ class Review:
                 if edit['status'] != 'rejected' or not linked or not all(q in exceptions for q in linked):
                     blockers.append(id_)
                 continue
-            if not edit.get('versions') and not edit.get('accepted_fact'):
-                blockers.append(id_)
-                continue
-            try:
-                self.locate_edit(self.read(edit['file']), edit)
-            except (Conflict, OSError, KeyError):
-                blockers.append(id_)
-                continue
-            fact = edit.get('accepted_fact') if not edit['versions'] else None
-            accepted[id_] = {'version': fact['version'] if fact else edit['versions'][-1],
+            fact = edit.get('accepted_fact') or {}
+            accepted[id_] = {'version': edit['versions'][-1] if edit['versions'] else fact.get('version'),
                              'option': fact['option'] if fact else edit.get('accepted_option')}
         missing = [q['id'] for q in questions if not question_deps[q['id'] + '\0' + q['file'] + '\0' + q['quote']] and
                    not any(q in e.get('questions', []) for e in related.values()) and q not in exceptions]
@@ -2654,6 +2647,8 @@ class Review:
                      for p in self.state['rounds'][-1]['files']}
             self.state['accepted'] = self.snapshot(files, 'explicit author acceptance ' + ','.join(accept))
         self.state['edits'].update(decisions)
+        recent = self.state.get('recent_decisions', [])
+        self.state['recent_decisions'] = ([id_ for id_ in recent if id_ not in decisions] + ids)[-20:]
         for edit in decisions.values():
             approval = edit.pop('_migration_rule_approval', None)
             if approval:
@@ -3007,6 +3002,7 @@ class Review:
         if expect != digest(self.raw):
             raise Conflict("Stale/missing --expect state-file SHA256")
         self.verify_evidence_sources()
+        self.trim_history()
         if self.sidecar:
             return self.persist_sidecar(updated)
         targets = {}
@@ -3241,24 +3237,20 @@ class Review:
                 self.state['edits'][edit['superseded_by']]['status'] == 'accepted' and
                 question in self.state['edits'][edit['superseded_by']].get('questions', []))]
             active_responses = [(id_, edit) for id_, edit in responses if edit['status'] != 'rejected']
-            readiness = self.response_readiness([question])
-            needs_review = any(edit.get('freshness') == 'needs-recheck' or
+            unresolved = any(edit['status'] in PENDING for _, edit in entries)
+            completed = not unresolved and bool(active_responses)
+            readiness = {'ready': True, 'reason': '', 'blockers': [], 'basis': {}} if completed else self.response_readiness([question])
+            needs_review = not completed and any(edit.get('freshness') == 'needs-recheck' or
                                'response_basis' not in edit or
                                bool(self.response_readiness(edit.get('questions', []), edit.get('deps', []), edit.get('response_basis'))['reason'])
-                               for _, edit in active_responses)
-            for _, edit in active_responses:
-                if edit['status'] == 'accepted':
-                    try:
-                        self.locate_edit(self.read(edit['file']), edit)
-                    except (Conflict, OSError, KeyError):
-                        needs_review = True
+                               for _, edit in active_responses if edit['status'] in PENDING)
             if any(edit['status'] in PENDING for _, edit in manuscript):
                 phase = '正文审核中'
             elif any(edit['status'] in PENDING for _, edit in responses):
                 phase = '回复审核中'
             elif active_responses and needs_review:
                 phase = '回复待更新'
-            elif active_responses:
+            elif completed:
                 phase = '本轮审核结束'
             else:
                 phase = '可撰写回复'
@@ -3287,9 +3279,8 @@ class Review:
             for view in data.get('excerpt_views', []):
                 result['excerpt_sources'][view['file']] = self.read(view['file'])
             result['cards'][id_] = data
-        # Decisions also guard files of referenced, already accepted items.
-        # Return the same raw-text projection for every such file, including
-        # excerpt sources, so the host can compare it to its disk snapshot.
+        # Accepted dependencies retain their decision identity. Actual excerpts
+        # still guard current source bytes, without re-locating old accepted prose.
         related, pending = set(), [id_ for id_, edit in self.state['edits'].items() if edit['status'] in PENDING]
         while pending:
             id_ = pending.pop()
@@ -3306,12 +3297,7 @@ class Review:
                 continue
             result['acceptance_sources'][edit['file']] = self._raw_sources[edit['file']]
             if edit['status'] == 'accepted':
-                try:
-                    self.locate_edit(self.read(edit['file']), edit)
-                except Conflict:
-                    result['acceptance_dependencies'][id_] = False
-                else:
-                    result['acceptance_dependencies'][id_] = True
+                result['acceptance_dependencies'][id_] = True
         for file in result['excerpt_sources']:
             result['acceptance_sources'][file] = self._raw_sources[file]
         if any(self.path(rel).read_bytes() != raw for rel, raw in self.original.items()):
@@ -3320,6 +3306,88 @@ class Review:
             raise Conflict('审核卡片读取期间审稿问题发生变化，请重新打开；未修改正文或决定。')
         self._read_cache = None
         return result
+
+    def trim_history(self):
+        """Keep twenty finished decisions plus state still needed by active work."""
+        if not self.state or self.interrupted:
+            return {}, {'changed': False, 'removed_ids': [], 'unlinked_questions': []}
+        edits = self.state['edits']
+        questions = []
+        for row in [*edits.values(), *self.state.get('blocks', {}).values()]:
+            for question in row.get('questions', []):
+                if question not in questions:
+                    questions.append(question)
+        completed = []
+        for question in questions:
+            blocks = {id_:block for id_, block in self.state.get('blocks', {}).items() if question in block.get('questions', [])}
+            declared = {id_ for block in blocks.values() for id_ in block.get('response_dependencies', [])}
+            related = [edit for id_, edit in edits.items() if question in edit.get('questions', [])
+                       or id_ in declared or edit.get('block_id') in blocks]
+            if (not any(edit['status'] in PENDING for edit in related) and
+                    any(edit['kind'] == 'response' and edit['status'] == 'accepted' for edit in related)):
+                completed.append(question)
+        for row in [*edits.values(), *self.state.get('blocks', {}).values()]:
+            if 'questions' in row:
+                row['questions'] = [q for q in row['questions'] if q not in completed]
+                if not row['questions']:
+                    row.pop('response_dependencies', None)
+            basis = row.get('response_basis')
+            if basis and any(q in completed for q in basis.get('questions', [])):
+                basis['questions'] = [q for q in basis['questions'] if q not in completed]
+                basis['exceptions'] = [q for q in basis.get('exceptions', []) if q not in completed]
+                if not basis['questions']:
+                    row.pop('response_basis')
+        if 'response_exceptions' in self.state:
+            self.state['response_exceptions'] = [q for q in self.state['response_exceptions'] if q not in completed]
+        closed = [id_ for id_, edit in edits.items() if edit['status'] in ('accepted', 'rejected')]
+        recent = [id_ for id_ in self.state.get('recent_decisions', []) if id_ in closed]
+        recent = ([id_ for id_ in closed if id_ not in recent] + recent)[-20:]
+        needed = {id_ for id_, edit in edits.items() if edit['status'] in PENDING or protected_feedback(edit)
+                  or edit['status'] == 'accepted' and (edit.get('questions') or
+                      edit['versions'] and edit.get('published_version') != edit['versions'][-1])}
+        pending_backup = self.state.get('pending_backup') or {}
+        needed.update(id_ for id_ in pending_backup.get('closed', {}) if id_ in edits)
+        queue = list(needed)
+        while queue:
+            edit = edits[queue.pop()]
+            dependencies = set(edit.get('deps', [])) | set((edit.get('response_basis') or {}).get('accepted', {}))
+            successor = edit.get('superseded_by')
+            if successor:
+                dependencies.add(successor)
+            if edit['status'] in PENDING and edit.get('kind') == 'response':
+                questions = edit.get('questions', [])
+                dependencies.update(id_ for id_, other in edits.items() if other.get('kind') == 'manuscript'
+                                    and any(q in other.get('questions', []) for q in questions))
+                for block in self.state.get('blocks', {}).values():
+                    if any(q in block.get('questions', []) for q in questions):
+                        dependencies.update(block.get('response_dependencies', []))
+            for id_ in dependencies - needed:
+                if id_ in edits:
+                    needed.add(id_)
+                    queue.append(id_)
+        removed = [id_ for id_ in closed if id_ not in needed and id_ not in recent]
+        for id_ in removed:
+            edit = edits.pop(id_)
+            self.state.get('option_migration_manifest', {}).pop(edit.get('migration_item_id', id_), None)
+            self.state.get('auto_backup_items', {}).pop(id_, None)
+        # Source files and immutable candidate objects are unchanged.
+        for edit in edits.values():
+            if 'deps' in edit:
+                edit['deps'] = [id_ for id_ in edit['deps'] if id_ not in removed]
+            if edit.get('superseded_by') in removed:
+                edit.pop('superseded_by')
+            if 'response_basis' in edit:
+                accepted = edit['response_basis'].get('accepted', {})
+                for id_ in removed:
+                    accepted.pop(id_, None)
+        for block in self.state.get('blocks', {}).values():
+            if 'response_dependencies' in block:
+                block['response_dependencies'] = [id_ for id_ in block['response_dependencies'] if id_ not in removed]
+        for round_ in self.state['rounds']:
+            round_['ids'] = [id_ for id_ in round_['ids'] if id_ in edits]
+        if removed:
+            self.state['recent_decisions'] = recent
+        return {}, {'changed': bool(removed or completed), 'removed_ids': removed, 'unlinked_questions': completed}
 
     def feedback_context(self, ids=None):
         """Read exact immutable old/new text for each open note generation."""
@@ -3467,6 +3535,7 @@ def main():
     sub.add_parser("status")
     p = sub.add_parser("cards", help="Read pending UI cards with shared live-source text; no PDF or writes")
     p.add_argument('--reuse-diffs', action='store_true', help='Read immutable item versions from JSON stdin and omit their unchanged diffs')
+    sub.add_parser('trim-history', help='Keep twenty finished decisions and state needed by active work')
     p = sub.add_parser('feedback-context', help='Read open notes with their exact original/candidate generation; no writes')
     p.add_argument('--id', dest='ids', action='append')
     sub.add_parser("feedback", help="UTF-8 JSON anchored author annotation on stdin")
@@ -3580,6 +3649,8 @@ def dispatch(r, args):
             r.snapshot = lambda files, label: "0" * 40
         if args.command == "begin":
             updated, result = r.begin(args.round, args.files, args.submission)
+        elif args.command == 'trim-history':
+            updated, result = r.trim_history()
         elif args.command == 'prepare-block':
             spec = json.loads(sys.stdin.read())
             if args.apply and not spec.get('block_id'):

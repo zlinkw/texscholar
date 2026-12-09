@@ -602,6 +602,10 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (scope.owner && (!activeScope || changed || explicit)) {
             activeScope = {repo: scope.repo, owner: scope.owner};
+            if (scope.owner === '.codex-review/state.json' && (!watchedScope || changed)) {
+                const history = await backend(activeScope, ['trim-history']);
+                if (history.changed) await backend(activeScope, ['trim-history'], undefined, history.expected_sha256);
+            }
             await refresh(activeScope, explicit);
             if (scope.owner === '.codex-review/state.json') {
                 for (const record of records.values()) if (!record.data.source_match)

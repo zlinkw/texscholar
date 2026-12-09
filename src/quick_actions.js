@@ -37,7 +37,7 @@ function activate(context, vscode = require('vscode')) {
         view.webview.html = html(require('node:crypto').randomBytes(16).toString('hex'));
         const subscription = view.webview.onDidReceiveMessage(async message => {
             if (!commands.has(message?.command)) return;
-            try {await vscode.commands.executeCommand('localLatex.reviewWorkbench', {sidebarCommand:message.command});}
+            try {await vscode.commands.executeCommand(message.command);}
             catch (error) {view.webview.postMessage({type:'error', message:error.message});}
         });
         view.onDidDispose(() => subscription.dispose());

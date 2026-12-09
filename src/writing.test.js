@@ -359,7 +359,14 @@ test('configuration status is event-driven, readonly and cannot be acknowledged 
             onDidChangeConfiguration: event, onDidChangeWorkspaceFolders: event,
             createFileSystemWatcher: () => ({dispose() {}, onDidCreate: event})},
         window: {onDidChangeWindowState: event, showInformationMessage: async (text,...buttons) => {notices.push({text,buttons});}, showErrorMessage: text => {throw Error(text);}}};
-    await aiSetup(context,vscode).ready;
+    let registered;
+    const registrationReady = new Promise(resolve => {registered = resolve;});
+    const activation = aiSetup(context,vscode,registrationReady);
+    assert(handlers.has('localLatex.checkAIConfiguration'), 'commands register before MCP discovery finishes');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scans, 0, 'configuration inspection waits for MCP workspace registration');
+    registered();
+    await activation.ready;
     assert.equal(require('./ai_setup').status().ready,false);
     assert(notices[0].text.includes('配置不完整')); assert(!notices[0].buttons.includes('已配置，不再提示'));
     const scansBefore = scans; await events[0]({scheme: 'file', fsPath: '/paper/.latex-build/review/main.tex'});
