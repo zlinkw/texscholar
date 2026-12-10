@@ -1030,16 +1030,23 @@ function createWorkbench(vscode, context, services) {
             } catch (error) {post({type:'result', error:true, message:'审核模式未保存：' + error.message});}
             return;
         }
-        if (message.type === 'viewState' && message.version === active.version && message.id === active.id) {
-            uiState = {...message.state, c: {...active}}; reading = {sourceMode: uiState.sourceMode, chinese: uiState.chinese}; return;
-        }
-        if (message.type === 'viewStatePatch' && message.version === active.version && message.id === active.id) {
-            if (uiState) Object.assign(uiState, {scrollTop: message.patch.scrollTop, anchor: message.patch.anchor, focus: message.patch.focus, textareas: message.patch.textareas});
+        if (['viewState','viewStatePatch','dirty'].includes(message.type)) {
+            // A queued display snapshot can arrive after navigation. It must not
+            // update the new card or fall through to the actionable-message error.
+            if ((message.instance === undefined || message.instance === client) &&
+                (message.repo === undefined || message.repo === active.repo) &&
+                (message.owner === undefined || message.owner === active.owner) &&
+                message.version === active.version && message.id === active.id) {
+                if (message.type === 'viewState') {
+                    uiState = {...message.state, c: {...active}}; reading = {sourceMode: uiState.sourceMode, chinese: uiState.chinese};
+                } else if (message.type === 'viewStatePatch') {
+                    if (uiState) Object.assign(uiState, {scrollTop: message.patch.scrollTop, anchor: message.patch.anchor, focus: message.patch.focus, textareas: message.patch.textareas});
+                } else {
+                    if (message.state) {uiState = {...message.state, c: {...active}}; reading = {sourceMode: uiState.sourceMode, chinese: uiState.chinese};}
+                    dirty = message.dirty === true; noteDirty = message.noteDirty === true;
+                }
+            }
             return;
-        }
-        if (message.type === 'dirty' && message.version === active.version && message.id === active.id) {
-            if (message.state) {uiState = {...message.state, c: {...active}}; reading = {sourceMode: uiState.sourceMode, chinese: uiState.chinese};}
-            dirty = message.dirty === true; noteDirty = message.noteDirty === true; return;
         }
         // These actions don't write review state or replace the active item.
         // They stay usable during a save, without releasing the writer guard.

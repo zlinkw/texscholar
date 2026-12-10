@@ -843,6 +843,37 @@ test('manual rebase preserves block draft and rejects stale displayed revisions'
     assert.equal(latest.resume.blockDraft,'Old source draft'); assert.equal(latest.resume.sourceDraftStale,true); assert.deepEqual(latest.resume.drafts,{});
 });
 
+test('late display snapshots do not affect the new item or mask stale decisions', async () => {
+    let receive;
+    const messages=[], accepted=[];
+    const make=id=>({c:{repo:'/fixture',owner:'reply.tex',id,version:'v1'},data:{id,version:'v1',original:'Old',source_match:true,
+        edit:{file:'reply.tex',kind:'response',status:'pending',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A',changes:[]}]}});
+    const records=new Map(['1','2'].map(id=>[id,make(id)]));
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{
+        cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const services={read:async c=>structuredClone(records.get(c.id).data),style:()=>require('./review_style').defaults,
+        selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],accept:async c=>accepted.push(c)};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(records);
+    await view.show(records.get('1').c);await receive({type:'ready',instance:'page'});await view.show(records.get('2').c);
+    await receive({type:'viewState',instance:'page',repo:'/fixture',owner:'reply.tex',id:'2',version:'v1',state:{drafts:{A:'live'},scrollTop:3}});
+    const count=messages.length;
+    for (const type of ['viewState','viewStatePatch','dirty']) {
+        await receive({type,instance:'page',repo:'/fixture',owner:'reply.tex',id:'1',version:'v1',state:{drafts:{A:'old'}},patch:{scrollTop:9},dirty:true,noteDirty:true});
+        await receive({type,instance:'page',repo:'/other',owner:'reply.tex',id:'2',version:'v1',state:{drafts:{A:'other'}},patch:{scrollTop:9},dirty:true,noteDirty:true});
+        await receive({type,instance:'page',repo:'/fixture',owner:'other.tex',id:'2',version:'v1',state:{drafts:{A:'other owner'}},patch:{scrollTop:9},dirty:true,noteDirty:true});
+        await receive({type,instance:'page',repo:'/fixture',owner:'reply.tex',id:'2',version:'v0',state:{drafts:{A:'old version'}},patch:{scrollTop:9},dirty:true,noteDirty:true});
+        await receive({type,instance:'retired',repo:'/fixture',owner:'reply.tex',id:'2',version:'v1',state:{drafts:{A:'retired'}},patch:{scrollTop:9},dirty:true,noteDirty:true});
+    }
+    assert.equal(messages.length,count,'late display updates are silently discarded');
+    await view.show(records.get('2').c);
+    assert.deepEqual(messages.findLast(m=>m.type==='content').resume.drafts,{A:'live'});
+    assert.equal(messages.findLast(m=>m.type==='content').resume.scrollTop,3);
+    await receive({type:'accept',instance:'page',repo:'/fixture',owner:'reply.tex',id:'1',version:'v1',option:'A'});
+    assert.equal(accepted.length,0);assert(messages.findLast(m=>m.type==='result').error,'a stale decision remains an explicit error');
+    await receive({type:'accept',instance:'page',repo:'/fixture',owner:'reply.tex',id:'2',version:'v1',option:'A'});
+    assert.equal(accepted.length,1);assert.equal(accepted[0].id,'2','stale dirty state cannot block the current item');
+});
+
 test('out-of-order reads and retired page messages cannot change the clicked decision identity', async () => {
     let receive, resolveOld;
     const messages = [], accepted = [];
