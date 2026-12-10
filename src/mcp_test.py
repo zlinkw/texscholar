@@ -196,6 +196,84 @@ class MCP(unittest.TestCase):
         with self.assertRaisesRegex(Conflict,'UTF-8 JSON'):
             server.call('read_terminology',args)
 
+    def test_author_terminology_checks_candidate_before_persist_and_final_review_reports_both_roles(self):
+        server=self.server(); file=self.root/'.codex-review'/'terminology.json'
+        file.parent.mkdir(exist_ok=True)
+        term={'preferred':'network','variants':['old name'],
+              'author_rule':{'enforced':True,'roles':['manuscript'],'forbidden':['old name'],'exceptions':['Official old name']}}
+        file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
+        base={'project':str(self.root),'state':'reply.tex','expected_sha256':digest(self.review().raw)}
+        options=[{'label':'A','after':'Official old name and old name work.','reason':'test'}]
+        spec={'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
+              'options':options,'fewer_options_reason':'one focused test'}
+        original=self.review().raw
+        with self.assertRaises(ToolConflict) as failure:
+            server.call('propose_options',{**base,'spec':spec})
+        self.assertEqual(failure.exception.code,'terminology_conflict')
+        self.assertEqual(failure.exception.recovery['matches'][0]['option'],'A')
+        self.assertEqual(self.review().raw,original)
+        spec['options'][0]['after']='Official old name works.'
+        result=server.call('propose_options',{**base,'spec':spec})
+        self.assertTrue(result['applied'])
+        rework={'project':str(self.root),'state':'reply.tex','expected_sha256':result['sha256'],
+                'id':result['id'],'version':result['version'],
+                'spec':{'options':[{'label':'A','after':'The old name works.','reason':'test'}],
+                        'fewer_options_reason':'one focused test'}}
+        with self.assertRaises(ToolConflict) as failure:
+            server.call('rework_options',rework)
+        self.assertEqual(failure.exception.code,'terminology_conflict')
+        batch=server.call('submit_options',{'project':str(self.root),'state':'reply.tex','expected_sha256':result['sha256'],
+              'operations':[{'operation':'rework_options','id':result['id'],'version':result['version'],'spec':rework['spec']}]})
+        self.assertFalse(batch['complete']);self.assertEqual(batch['error']['code'],'terminology_conflict')
+        main=self.root/'main.tex'; reply=self.root/'reply.tex'
+        main.write_text(main.read_text(encoding='utf-8').replace('Unchanged context before.','An old name.'),encoding='utf-8')
+        reply.write_text(reply.read_text(encoding='utf-8').replace('Thank you.','Thank you for the old name.'),encoding='utf-8')
+        clues=server.call('inspect_final_review',{'project':str(self.root)})['terminology_candidates']
+        self.assertEqual({row['file'] for row in clues},{'main.tex','reply.tex'})
+
+    def test_mixed_review_response_file_returns_terminology_clue_without_guessing(self):
+        server=self.server(); file=self.root/'.codex-review'/'terminology.json';file.parent.mkdir(exist_ok=True)
+        term={'preferred':'network','author_rule':{'enforced':True,'roles':['response'],'forbidden':['old name']}}
+        file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
+        spec={'file':'reply.tex','kind':'response','before':'Thank you.',
+              'options':[{'label':'A','after':'Thank you for the old name.','reason':'test'}],
+              'fewer_options_reason':'one focused test'}
+        result=server.call('propose_options',{'project':str(self.root),'state':'reply.tex',
+                           'expected_sha256':digest(self.review().raw),'spec':spec})
+        self.assertTrue(result['applied']);self.assertFalse(result['terminology_warnings'][0]['certain'])
+
+    def test_terminology_write_shares_review_writer_lock(self):
+        from source_review import writer_lock_at
+        server=self.server();file=self.root/'.codex-review'/'terminology.json'
+        with writer_lock_at(file.parent):
+            with self.assertRaisesRegex(Conflict,'另一个审核写入'):
+                server.call('write_terminology',{'project':str(self.root),'expected_sha256':None,'terms':[]})
+        self.assertFalse(file.exists())
+
+    def test_terminology_uses_verified_slot_and_repeated_block_locations(self):
+        from source_review import Review
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        source=self.root/'main.tex'
+        original=source.read_text(encoding='utf-8')
+        source.write_text(original.replace('Unchanged context before.','Same sentence.').replace('Unchanged context after.','Same sentence.'),encoding='utf-8')
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');point=text.index('\\end{document}')
+        changed,slot=r.prepare_block({'file':'main.tex','kind':'slot','start':point,'end':point,'source_revision':r.source_digest(text)})
+        r.persist(changed,digest(r.raw))
+        r=review();text=r.read('main.tex');start=text.rindex('Same sentence.');end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(changed,digest(r.raw))
+        term={'preferred':'network','author_rule':{'enforced':True,'roles':['manuscript'],'forbidden':['old name']}}
+        (self.root/'.codex-review'/'terminology.json').write_text(json.dumps({'terms':[term]}),encoding='utf-8')
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':digest(review().raw)}
+        opts=[{'label':'A','after':'The old name is used.','reason':'test'}]
+        for block_id,before in [(slot['block_id'],''),(block['block_id'],'Same sentence.')]:
+            spec={'file':'main.tex','kind':'manuscript','block_id':block_id,'before':before,'options':opts,'fewer_options_reason':'one'}
+            original=review().raw
+            with self.assertRaises(ToolConflict) as failure: server.call('propose_options',{**base,'spec':spec})
+            self.assertEqual(failure.exception.code,'terminology_conflict')
+            self.assertEqual(review().raw,original)
+
     def test_batch_writer_timeout_keeps_prior_saved_result_without_replay(self):
         from contextlib import contextmanager
         from types import SimpleNamespace

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from document_roles import relative_file, scan
 from source_review import BEGIN, END, split_state
+from terminology import literal_matches, read as read_terminology
 
 
 def inspect(project, storage, check_duplicates=True, check_integrity=True):
@@ -30,7 +31,8 @@ def inspect(project, storage, check_duplicates=True, check_integrity=True):
             visit(name)
     if not selected:
         raise ValueError('已确认的文件角色中没有正文或回复信。')
-    files, lines, integrity, labels, references, resources = [], {}, [], set(), [], []
+    files, lines, integrity, labels, references, resources, terminology_candidates = [], {}, [], set(), [], [], []
+    terms = read_terminology(root)['terms']
     for name, kinds in sorted(selected.items()):
         raw = relative_file(root, name).read_bytes()
         text = raw.decode('utf-8-sig')
@@ -38,6 +40,19 @@ def inspect(project, storage, check_duplicates=True, check_integrity=True):
             before, state, after = split_state(text)
             text = before + re.sub(r'[^\r\n]', ' ', state) + after
         files.append({'file': name, 'roles': sorted(kinds), 'sha256': hashlib.sha256(raw).hexdigest(), 'lines': len(text.splitlines())})
+        for index, term in enumerate(terms):
+            rule = term.get('author_rule') or {}
+            phrases = [('variant', value) for value in dict.fromkeys(term.get('variants', [])) if value]
+            if rule.get('enforced') and set(rule['roles']).intersection(kinds):
+                phrases += [('author_rule', value) for value in dict.fromkeys(rule['forbidden'])]
+            exceptions = [(hit.start(), hit.end()) for value in rule.get('exceptions', [])
+                          for hit in re.finditer(re.escape(value), text)]
+            for origin, phrase in phrases:
+                for hit in literal_matches(phrase, text)[0]:
+                    if origin == 'author_rule' and any(a <= hit.start() and hit.end() <= b for a, b in exceptions):
+                        continue
+                    terminology_candidates.append({'file':name, 'line':text.count('\n', 0, hit.start())+1, 'entry':index+1,
+                                                   'expression':phrase, 'preferred':term['preferred'], 'source':origin, 'status':'待核对'})
         if check_integrity:
             for number, line in enumerate(text.splitlines(), 1):
                 # These are clues, not findings that the author must change.
@@ -84,6 +99,7 @@ def inspect(project, storage, check_duplicates=True, check_integrity=True):
                   for (kind, text), places in lines.items() if len(places) > 1]
     return {'files': files, 'duplicate_candidates': duplicates, 'duplicates_checked': check_duplicates,
             'integrity_candidates': integrity, 'integrity_checked': check_integrity,
+            'terminology_candidates': terminology_candidates,
             'unresolved_inputs': [{'file': item['file'], 'inputs': item['unresolved']}
                                   for item in roles['structure'] if item['file'] in selected and item['unresolved']],
             'limits': ('本地仅比较完整纯文本源行；模板、引用和合理复用须人工或 AI 判断。' if check_duplicates else '本地未执行重复检查。') + '跨文件语义、完整重复和实际版面尚未检查。'}

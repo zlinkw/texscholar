@@ -707,6 +707,26 @@ test('same-version refresh updates evidence freshness without replacing the draf
     assert(!messages.slice(-4).some(m=>m.type==='content'));
 });
 
+test('same-version source changes refresh a clean hidden block but preserve a real source draft', async () => {
+    for (const hasDraft of [false,true]) {
+        let receive;const messages=[];
+        const c={repo:'/fixture',owner:'.codex-review/state.json',id:'1',version:'v1'};
+        const data={version:'v1',original:'Old',source_match:true,block:{id:'b',text:'Old.\n',source_revision:'r1'},
+            edit:{file:'main.tex',kind:'manuscript',versions:['v1'],requests:[]},options:[{label:'A',after:'New',reason:'A',changes:[]}]};
+        const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+        const services={read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[]};
+        const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+        await receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:hasDraft,noteDirty:true,
+            state:{drafts:{},blockDraft:hasDraft?'Unfinished.\n':'Old.\n',note:'Keep note'}});
+        const next={...data,block:{...data.block,text:'Author saved.\n',source_revision:'r2'}};
+        view.sync(new Map([['1',{c,data:next}]]),c);
+        await receive({type:'ready',instance:'new-page'});
+        const resume=messages.findLast(m=>m.type==='content').resume;
+        assert.equal(resume.blockDraft,hasDraft?'Unfinished.\n':'Author saved.\n');
+        assert.equal(resume.sourceDraftStale,hasDraft);assert.equal(resume.note,'Keep note');
+    }
+});
+
 test('automatic version keeps candidate, source and note drafts on their old base', async () => {
     let receive; const messages = [];
     const c = {repo:'/fixture',owner:'.codex-review/state.json',id:'1',version:'v1'};

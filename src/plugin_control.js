@@ -166,14 +166,24 @@ async function execute(vscode, context, root, operation, hasAuthority) {
     if (operation.action==='read_setup_prompt') {const text=await require('./ai_setup').buildPrompt();if(!hasAuthority())throw new Error('读取期间审核宿主资格变化；请重新读取。');return {status:'completed',text};}
     if (operation.action==='write_terminology') {
         if (!hasAuthority()) throw new Error('审核宿主资格已失效；术语库未更新。');
-        const file=path.join(root,'.codex-review','terminology.json');
+        const directory=path.join(root,'.codex-review'),file=path.join(directory,'terminology.json');
+        try {const info=await fs.lstat(directory);if(!info.isDirectory()||info.isSymbolicLink())throw new Error('术语库目录不是普通目录。');}
+        catch(error){if(error.code!=='ENOENT')throw error;}
         const dirty=(vscode.workspace.textDocuments||[]).find(doc=>doc.uri.scheme==='file' && require('./tools').samePath(doc.uri.fsPath,file) && doc.isDirty);
         if(dirty)throw new Error('术语库有未保存的人工修改，请先保存并重新读取。');
         let raw;try{const info=await fs.lstat(file);if(!info.isFile()||info.isSymbolicLink())throw new Error('术语库不是普通文件。');raw=await fs.readFile(file);}catch(error){if(error.code!=='ENOENT')throw error;}
         const sha=raw?crypto.createHash('sha256').update(raw).digest('hex'):null;
         if(sha!==operation.expected_sha256)throw new Error('术语库已变化，请重新读取；未覆盖人工修改。');
-        const data=JSON.parse(operation.text);require('./terminology').validate(data);
-        if(!raw){const handle=await fs.open(file,'wx');try{await handle.writeFile(operation.text,'utf8');}finally{await handle.close();}}
+        const data=JSON.parse(operation.text),terminology=require('./terminology');terminology.validate(data);
+        const before=raw?JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,'')):{terms:[]};terminology.validate(before);
+        terminology.checkAuthorRulesUnchanged(before,data);
+        if(!raw){
+            if(!hasAuthority())throw new Error('审核宿主资格已失效；术语库未更新。');
+            try{await fs.mkdir(directory);}catch(error){if(error.code!=='EEXIST')throw error;}
+            const info=await fs.lstat(directory);if(!info.isDirectory()||info.isSymbolicLink())throw new Error('术语库目录不是普通目录。');
+            if(!hasAuthority())throw new Error('审核宿主资格已失效；术语库未更新。');
+            const handle=await fs.open(file,'wx');try{await handle.writeFile(operation.text,'utf8');}finally{await handle.close();}
+        }
         else{const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(file));const expected={text:raw.toString('utf8').replace(/^\uFEFF/,''),version:doc.version};if(doc.getText()!==expected.text||doc.isDirty)throw new Error('术语库缓冲已变化，未覆盖人工修改。');if(doc.getText()!==operation.text)await require('./review_host_edit').applyHostEdit(vscode,doc,expected,operation.text,hasAuthority);}
         const saved=await fs.readFile(file);if(saved.toString('utf8').replace(/^\uFEFF/,'')!==operation.text)throw new Error('术语库保存后发生变化，请重新读取。');
         return {status:'completed',file:'.codex-review/terminology.json',sha256:crypto.createHash('sha256').update(saved).digest('hex')};

@@ -6,6 +6,20 @@ from final_review import inspect
 
 
 class FinalReview(unittest.TestCase):
+    def test_terminology_rule_obeys_roles_and_exact_exceptions_but_variants_remain_hints(self):
+        roles={'status':'confirmed','files':[{'file':'paper.tex','roles':['manuscript']},{'file':'reply.tex','roles':['response']}],
+               'structure':[{'file':'paper.tex','includes':[],'unresolved':[]},{'file':'reply.tex','includes':[],'unresolved':[]}]}
+        texts={'paper.tex':'Official\nold name and old name.\n','reply.tex':'The old name.\n'}
+        term={'preferred':'network','variants':['old name'],
+              'author_rule':{'enforced':True,'roles':['manuscript'],'forbidden':['old name'],'exceptions':['Official\nold name']}}
+        def file(_root,name): return Mock(read_bytes=Mock(return_value=texts[name].encode('utf-8')))
+        with patch('final_review.scan',return_value=roles),patch('final_review.relative_file',side_effect=file),\
+             patch('final_review.read_terminology',return_value={'terms':[term]}):
+            rows=inspect('.','.',False,False)['terminology_candidates']
+        self.assertEqual([(x['file'],x['line'],x['expression'],x['source']) for x in rows],
+                         [('paper.tex',2,'old name','variant'),('paper.tex',2,'old name','variant'),
+                          ('paper.tex',2,'old name','author_rule'),('reply.tex',1,'old name','variant')])
+
     def test_integrity_clues_keep_lines_and_ignore_embedded_review_state(self):
         roles = {'status':'confirmed', 'files':[{'file':'paper.tex','roles':['manuscript']}],
                  'structure':[{'file':'paper.tex','includes':[],'unresolved':[]}]}

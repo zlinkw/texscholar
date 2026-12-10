@@ -726,6 +726,18 @@ Thumbs.db
 ## 第三部分：操作手册
 
 <a id="cards"></a>
+### 当前论文术语库
+
+侧栏的“当前论文术语库”打开本项目的 `.codex-review/terminology.json`。作者和 AI 共用这一份文件；`preferred` 是首选术语，`variants` 和自由文字 `scope` 是待核对提示。AI 写入时须先读取当前版本，遇到未保存的人工编辑会停止。
+
+作者可以直接在文件中为明确无歧义的表达增加严格字面规则，例如：
+
+```json
+{"terms":[{"preferred":"neural network","variants":["old network"],"author_rule":{"enforced":true,"roles":["manuscript","response"],"forbidden":["old network"],"exceptions":["Official old network"]}}]}
+```
+
+`roles` 指定正文、回复或两者；`forbidden` 是区分大小写的单行完整表达，`exceptions` 是完整原样例外，只豁免该短语中的命中。作者保存后，AI 不能通过 MCP 更改严格规则或其首选词。候选中新增或改写的可确认普通行文命中会被拦截；中文连写、复杂 LaTeX、引文、同时登记为审稿意见的回复文件及其他无法确定的上下文只提示，未检查之处不代表符合。正式名称或不同科学含义的同形表达应列为完整例外；无法明确适用范围时只用提示模式。最终检查会在已确认的正文与回复中列出待核对疑点，不自动改稿。
+
 ### 固定审核页与批注方式
 
 所有审核使用固定“论文审核”标签页。底部“论文评论”列表按文件和编号导航；旧的源码内原生批注框已停用。多方案接收必须明确选择，不能默默接收 A。

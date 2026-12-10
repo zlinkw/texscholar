@@ -113,7 +113,7 @@ TOOLS = [
     ('locate_review_pdf', 'Explicitly locate an exact current review item in its existing PDF. Does not compile.', schema({**BASE,'target':schema({'owner':STRING,'session':STRING,'id':STRING,'version':STRING},['owner','session','id','version'])}, ['project','target']), False),
     ('read_plugin_settings', 'Read all plugin settings, effective values, schemas and project/global overrides from the registered VS Code host.', schema(BASE, ['project']), True),
     ('update_plugin_setting', 'Update one plugin setting in an explicit scope. Pass the exact setting record from read_plugin_settings as expected; stale values are rejected. Existing author authorization applies.', schema({**BASE, 'key':STRING, 'scope':{'type':'string','enum':['global','workspace','folder']}, 'value':{}, 'expected':{'type':'object'}, 'remove':{'type':'boolean'}}, ['project','key','scope','expected']), False),
-    ('read_terminology', 'Read the current paper terminology before drafting. Maintain the same project JSON through the editor, preserving author changes; no history or global vocabulary. Meaning and evidence take precedence over lexical consistency.', schema(BASE, ['project']), True),
+    ('read_terminology', 'Read the current project terminology before drafting. Author-confirmed author_rule applies to the specified manuscript/response roles with exact forbidden expressions and exceptions; ambiguous contexts are clues, not proven errors. Only the author edits enforced rules. Meaning and evidence take precedence.', schema(BASE, ['project']), True),
     ('get_instructions', 'Read requested rule modules; pass known_rules from an earlier receipt to omit unchanged modules. Core is always required. Specific SKILL changes require author approval.', schema(RULES), True),
     ('read_context', 'FIRST: specify ids for revisions, scopes for exact source/cursor/section, or files for full files. No ids means no implicit pending items unless files are specified. Read author requirements and instructions through their dedicated tools. Pass known_feedback only when the full prose and notes are already in context.', schema(READ, ['project']), True),
     ('list_sections', 'List exact reusable section selectors for one explicitly chosen local TeX file, including duplicate headings and context.', schema({**BASE,'file':STRING}, ['project','file']), True),
@@ -749,20 +749,22 @@ class Server:
             except HostError as error:
                 raise Conflict(str(error)) from error
         if name == 'write_terminology':
-            from terminology import read, validate
+            from terminology import read, validate, check_author_rules_unchanged
             from review_host_client import HostSession, HostError
+            from source_review import writer_lock_at
             data={'terms':args.get('terms')}
             validate(data)
             if 'expected_sha256' not in args:
                 raise Conflict('请先读取术语库版本。')
             try:
-                with HostSession(root,reserve=False) as host:
+                with writer_lock_at(root / '.codex-review'), HostSession(root,reserve=False) as host:
                     before=read(root)
                     if before['sha256'] != args['expected_sha256']:
                         raise Conflict('术语库已变化，请重新读取。')
+                    check_author_rules_unchanged(before['terms'], data['terms'])
                     result=host.plugin_operation({'action':'write_terminology','expected_sha256':before['sha256'],'text':json.dumps(data,ensure_ascii=False,indent=2)+'\n'})
                     if result.get('status')=='cancelled':return {**result,'plugin_version':VERSION}
-                    if result.get('saved') is not True:raise Conflict('角色确认未能完成保存；请读取当前状态核对。')
+                    if result.get('status')!='completed':raise Conflict('术语库保存结果不明确；请重新读取核对。')
                     return {**result,'plugin_version':VERSION}
             except HostError as error:
                 raise Conflict(str(error)) from error
@@ -1058,7 +1060,35 @@ class Server:
                 allowed = {'manuscript', 'chapter'} if kind == 'manuscript' else {'response'}
                 if not entry or not allowed.intersection(entry['roles']) or 'template' in entry['roles']:
                     raise Conflict('候选类型与已确认文件角色不符，或目标是参考模板；请由作者确认用途，不自动改写参考资料。')
-                updated, result = r.propose_options(spec, args['id'] if name == 'rework_options' else None, args.get('version'), actual_roles)
+                from terminology import read as read_terminology, candidate_matches
+                r.validate_options(spec, required=True)
+                terminology = read_terminology(root)
+                terms = terminology['terms']
+                questions = [q.get('quote') for edit in r.state['edits'].values() for q in edit.get('questions', [])
+                             if q.get('file') == file]
+                questions += [q['quote'] for q in spec.get('questions', [])
+                              if isinstance(q, dict) and q.get('file') == file and isinstance(q.get('quote'), str)]
+                hits = []
+                def check_candidate(rel, actual_kind, text, a, b, before, options, block_kind):
+                    raw = r._raw_sources[rel]
+                    if raw != text:
+                        from source_review import split_state
+                        prefix, state, _ = split_state(raw)
+                        a += len(state) if a >= len(prefix) else 0
+                        b += len(state) if b >= len(prefix) else 0
+                    hits.extend({**hit, 'option': option['label'], 'file': rel}
+                                for option in options for hit in candidate_matches(terms, before, option['after'], actual_kind, raw, questions,
+                                    can_confirm=not (actual_kind == 'response' and 'review' in entry['roles']),
+                                    location=(a,b), slot=block_kind == 'slot'))
+                    violations = [hit for hit in hits if hit['certain']]
+                    if violations:
+                        raise ToolConflict('候选含作者明确禁止的术语；请核对上下文并重新拟写。',
+                                           'terminology_conflict', {'matches': violations, 'automatic_retry': False})
+                updated, result = r.propose_options(spec, args['id'] if name == 'rework_options' else None, args.get('version'), actual_roles, check_candidate)
+                if read_terminology(root)['sha256'] != terminology['sha256']:
+                    raise Conflict('术语库在候选检查期间发生变化；请重新读取。')
+                if hits:
+                    result['terminology_warnings'] = hits
             else:
                 if type(args.get('replace', False)) is not bool:
                     raise Conflict('replace must be boolean')

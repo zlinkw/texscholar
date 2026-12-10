@@ -1647,7 +1647,7 @@ class Review:
             raise FieldConflict('spec.options', 'Options must contain distinct text, not duplicate candidates')
         return copy.deepcopy(options)
 
-    def propose_options(self, spec, id_=None, version=None, roles=None):
+    def propose_options(self, spec, id_=None, version=None, roles=None, candidate_check=None):
         self.validate_options(spec, required=True)
         edit = None
         if id_:
@@ -1655,7 +1655,7 @@ class Review:
             if not edit or edit['versions'][-1] != version:
                 raise Conflict('Displayed candidate is stale; reread before replacing options')
         spec = {**spec, 'deferred': True}
-        return self.propose(spec, id_, color_roles=roles)
+        return self.propose(spec, id_, color_roles=roles, candidate_check=candidate_check)
 
     def merge_color_options(self, file, original, options, roles, spec=None, source=None, offset=None, manual=False):
         from review_color_marks import confirmed_source, merge, supported_marks
@@ -1959,7 +1959,7 @@ class Review:
             revised['intent'] = old['intent']
         return self.propose(revised, id_, manual_anchor=spec, migration_carry=carried)
 
-    def propose(self, spec, rework=None, manual_anchor=None, migration_carry=None, color_roles=None):
+    def propose(self, spec, rework=None, manual_anchor=None, migration_carry=None, color_roles=None, candidate_check=None):
         self.assert_ready()
         discard_annotations = spec.get('discard_annotations', False)
         if type(discard_annotations) is not bool or (discard_annotations and not rework):
@@ -2199,6 +2199,8 @@ class Review:
         if rework and any(reaches(d, rework, set()) for d in deps):
             raise Conflict("Dependency cycle")
         kind = edit['kind'] if rework else spec['kind']
+        if candidate_check:
+            candidate_check(rel, kind, text, a, b, before, options, block_kind)
         effective_questions = questions if questions is not None else edit.get('questions', []) if rework else []
         response_basis = None
         if kind == 'response':

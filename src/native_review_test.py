@@ -858,6 +858,43 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertTrue(routed.sidecar)
         self.assertEqual(routed.state_rel, '.codex-review/state.json')
 
+    def test_finalize_failure_after_source_write_requires_checked_recovery(self):
+        from unittest.mock import patch
+        from review_host_test_support import FakeHostSession
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
+        r=review(); text=r.read('main.tex'); start=text.index('The model is strong and fast.')
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,
+            'end':text.index('\n',start)+1,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review()
+        updated, item=r.propose({'file':'main.tex','kind':'manuscript',
+            'block_id':block['block_id'],'before':'The model is strong and fast.','after':'The model is reliable.'})
+        r.persist(updated,digest(r.raw))
+        r=review(); version=r.state['edits'][item['id']]['versions'][-1]
+        updated,_=r.decide([item['id']],[],{item['id']:version})
+        write=FakeHostSession.write
+        def fail_final(path,raw):
+            if path == self.root/'.codex-review'/'state.json': raise PermissionError('simulated finalize rename EPERM')
+            write(path,raw)
+        with patch.object(FakeHostSession,'write',side_effect=fail_final):
+            with self.assertRaisesRegex(Conflict,'simulated finalize rename EPERM'):
+                r.persist(updated,digest(r.raw))
+        interrupted=review(); self.assertTrue(interrupted.interrupted)
+        self.assertIn('The model is reliable.',(self.root/'main.tex').read_text(encoding='utf-8'))
+        transaction=interrupted.state['transaction']; commit=transaction['commit']
+        self.assertEqual((self.root/'main.tex').read_bytes(),interrupted.object_bytes(commit,'0-new'))
+        self.assertNotEqual(interrupted.object_bytes(commit,'0-old'),interrupted.object_bytes(commit,'0-new'))
+        intended=(self.root/'main.tex').read_bytes()
+        (self.root/'main.tex').write_bytes(intended+b'author change\n')
+        with self.assertRaisesRegex(Conflict,'author/concurrent edits'):
+            interrupted.recover(digest(interrupted.raw))
+        self.assertTrue(review().interrupted)
+        (self.root/'main.tex').write_bytes(intended)
+        interrupted=review();self.assertTrue(interrupted.recover(digest(interrupted.raw))['recovered'])
+        self.assertFalse(review().interrupted)
+        self.assertEqual((self.root/'main.tex').read_bytes(),intended)
+        self.assertEqual(review().state['edits'][item['id']]['status'],'accepted')
+
     def test_sidecar_metadata_and_source_transaction_are_separate(self):
         from unittest.mock import patch
         from review_host_test_support import FakeHostSession

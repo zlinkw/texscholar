@@ -669,6 +669,11 @@ function createWorkbench(vscode, context, services) {
             const excerptsChanged = JSON.stringify(loaded.excerpt_views) !== JSON.stringify(next.data.excerpt_views) || loaded.excerpt_conflict !== next.data.excerpt_conflict;
             const locationChanged = loaded.source_match !== next.data.source_match || loaded.conflict !== next.data.conflict ||
                 JSON.stringify(loaded.block) !== JSON.stringify(next.data.block);
+            if (uiState?.blockDraft !== undefined && loaded.block && loaded.block.text !== next.data.block?.text) {
+                const clean = !uiState.sourceDraftStale && uiState.blockDraft === loaded.block.text.replace(/\r\n/g, '\n');
+                uiState = {...uiState, blockDraft:clean ? next.data.block?.text.replace(/\r\n/g, '\n') : uiState.blockDraft,
+                           sourceDraftStale:!clean};
+            }
             loaded = next.data;
             if (excerptsChanged) post({type:'excerptViews', views:loaded.excerpt_views || [], conflict:loaded.excerpt_conflict});
             if (evidenceChanged) post({type:'factEvidence', evidence:loaded.fact_evidence || []});

@@ -1,5 +1,7 @@
 """Current project terminology shared by the author and writing assistant."""
 import json
+import re
+from collections import Counter
 from pathlib import Path
 from source_review import Conflict, digest
 
@@ -34,3 +36,90 @@ def validate(data):
                 or not isinstance(term.get('variants', []), list)
                 or any(not isinstance(value, str) for value in term.get('variants', []))):
             raise Conflict('词条需要非空 preferred；meaning、scope、source 为文字，variants 为文字数组。')
+        rule = term.get('author_rule')
+        if rule is not None and (not isinstance(rule, dict) or type(rule.get('enforced')) is not bool
+                or not isinstance(rule.get('forbidden'), list) or not rule['forbidden']
+                or any(not isinstance(value, str) or not value.strip() or '\n' in value or '\r' in value for value in rule['forbidden'])
+                or not isinstance(rule.get('roles'), list) or not rule['roles']
+                or any(value not in ('manuscript', 'response') for value in rule['roles'])
+                or not isinstance(rule.get('exceptions', []), list)
+                or any(not isinstance(value, str) or not value.strip() for value in rule.get('exceptions', []))):
+            raise Conflict('author_rule 需要 enforced、正文或回复 roles、禁用词 forbidden 和可选 exceptions。')
+
+
+def protected_rules(terms):
+    return Counter(json.dumps([term['preferred'], term['author_rule']], ensure_ascii=False, sort_keys=True)
+                   for term in terms if isinstance(term.get('author_rule'), dict) and term['author_rule'].get('enforced') is True)
+
+
+def check_author_rules_unchanged(before, after):
+    if protected_rules(before) != protected_rules(after):
+        raise Conflict('作者确认的术语强制规则只能由作者在术语库中直接修改。')
+
+
+def literal_matches(phrase, text):
+    # Continuous CJK text has no reliable lexical word boundary here.
+    cjk = bool(re.search(r'[\u3400-\u9fff]', phrase))
+    pattern = re.escape(phrase) if cjk else r'(?<!\w)' + re.escape(phrase) + r'(?!\w)'
+    return re.finditer(pattern, text), cjk
+
+
+def candidate_matches(terms, before, text, role, source, question_quotes=(), can_confirm=True, location=None, slot=False):
+    """Return confirmed changed prose hits and uncertain clues without interpreting meaning."""
+    if not any(isinstance(term.get('author_rule'), dict) and term['author_rule'].get('enforced') is True
+               and role in term['author_rule']['roles'] for term in terms):
+        return []
+    from source_review import word_changes
+    from review_blocks import safe_boundaries
+    changes = word_changes(before, text)
+    # An uncertain location, TeX structure or quotation never becomes a hard error.
+    start = location[0] if location is not None else source.find(before) if before else -1
+    unique = (location is not None and 0 <= start <= location[1] <= len(source) and source[start:location[1]] == before
+              or location is None and start >= 0 and source.find(before, start + 1) < 0)
+    certain = False
+    if unique and not any(char in text for char in '\\%${}\"`“”‘’'):
+        first = source.rfind('\n', 0, start) + 1
+        last = start if slot and not before else source.find('\n', start + len(before))
+        last = len(source) if last < 0 else last + (0 if slot and not before else 1)
+        try:
+            bounds = safe_boundaries(source)
+            prefix = source[:first]
+            quoted = any(prefix.count(mark) % 2 for mark in ('"', '``', "''", '“', '”'))
+            environments = []
+            for token in re.finditer(r'\\(begin|end)\{([^{}]+)\}', prefix):
+                if token[1] == 'begin': environments.append(token[2])
+                elif environments and environments[-1] == token[2]: environments.pop()
+                else: environments.append('?')
+            question = any((before and before in quote) or quote in source[first:last] for quote in question_quotes if quote)
+            previous = prefix.splitlines()[-1] if prefix.splitlines() else ''
+            incomplete_command = bool(re.search(r'\\[A-Za-z@]+\*?\s*$', previous))
+            certain = (can_confirm and first in bounds and (last in bounds or last == len(source)) and not quoted and not question
+                       and not incomplete_command
+                       and all(name == 'document' for name in environments)
+                       and not any(char in source[first:last] for char in '\\%${}\"`“”‘’')
+                       and not re.match(r'\s*(?:reviewer|comment|审稿人|审稿意见)\s*[:：]', source[first:last], re.I))
+        except ValueError:
+            pass
+    hits = []
+    offset = 0
+    for number, line in enumerate(text.splitlines(keepends=True), 1):
+        for index, term in enumerate(terms):
+            rule = term.get('author_rule')
+            if not isinstance(rule, dict) or rule.get('enforced') is not True or role not in rule['roles']:
+                continue
+            exceptions = [(m.start(), m.end()) for value in rule.get('exceptions', [])
+                          for m in re.finditer(re.escape(value), text)]
+            for phrase in rule['forbidden']:
+                found, cjk = literal_matches(phrase, line)
+                for hit in found:
+                    a, b = offset + hit.start(), offset + hit.end()
+                    if any(left <= a and b <= right for left, right in exceptions):
+                        continue
+                    if not any(max(a, c['new_start']) < min(b, c['new_end']) for c in changes):
+                        continue
+                    hits.append({'entry': index + 1, 'preferred': term['preferred'], 'expression': phrase,
+                                 'candidate_line': number, 'candidate_column': hit.start() + 1,
+                                 'source_line': source.count('\n', 0, start) + 1 if unique else None,
+                                 'certain': certain and not cjk})
+        offset += len(line)
+    return hits
