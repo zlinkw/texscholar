@@ -43,8 +43,8 @@ function lines(socket, callback) {
 }
 const send = (socket, value) => socket.write(JSON.stringify(value) + '\n');
 
-async function openConnection(pipe, journal, identity) {
-    const projects = new Map(), sockets = new Set(), transactions = new Map();
+async function openConnection(pipe, journal, identity, retryElection = true) {
+    const projects = new Map(), sockets = new Set(), transactions = new Map(), resetReservations = new Map();
     let ownedServer, persisted, queue = Promise.resolve();
     function record(root, value) {
         const next = Object.assign(Object.create(null), persisted);
@@ -69,18 +69,19 @@ async function openConnection(pipe, journal, identity) {
             else if (await isLive(lease)) {leases.push(lease); staleLive = true;}
         }
         if (leases.length !== entry.leases.length) {entry.leases = leases; record(root, saved(entry));}
-        const uncertain = entry.unknown || staleLive || entry.generation !== generation;
+        const uncertain = (entry.unknown && !resetReservations.has(root)) || staleLive || entry.generation !== generation;
         if (entry.uncertain !== uncertain) {entry.uncertain = uncertain; entry.generation++;}
     }
     const server = net.createServer(socket => {
         sockets.add(socket);
         let joined = false, orderly = false, operationRoot, operationGeneration, completed;
+        const inflight = new Map();
         const roots = new Set(), published = new Set();
         let lifetime;
         function state(root) {
             const entry = projects.get(root);
-            return {eligible: !!entry && !entry.uncertain && !entry.pending.size && entry.members.size === 1,
-                    uncertain: entry?.uncertain, generation: entry?.generation};
+            return {eligible: !!entry && !resetReservations.has(root) && !entry.uncertain && !entry.pending.size && entry.members.size === 1,
+                    resetting:resetReservations.has(root), uncertain: entry?.uncertain, generation: entry?.generation};
         }
         function broadcast(root) {
             const entry = projects.get(root);
@@ -94,6 +95,7 @@ async function openConnection(pipe, journal, identity) {
                     if (lifetime && (lifetime.pid !== message.pid || lifetime.port !== message.port)) throw new Error('宿主身份已变化。');
                     if (!lifetime) lifetime = {pid:message.pid, port:message.port};
                     const requested = [...new Set(message.roots.map(canonical))];
+                    if (requested.some(root => resetReservations.has(root))) throw new Error('项目数据重置正在进行；宿主登记暂不可更新。');
                     for (const root of requested) {
                         let entry = projects.get(root);
                         if (!entry) {
@@ -123,6 +125,7 @@ async function openConnection(pipe, journal, identity) {
                 } else if (message.type === 'join') {
                     if (operationRoot || !Array.isArray(message.roots)) throw new Error('宿主登记请求无效。');
                     const requested = [...new Set(message.roots.map(canonical))];
+                    if (requested.some(root => resetReservations.has(root))) throw new Error('项目数据重置正在进行；宿主登记暂不可更新。');
                     const requestedSet = new Set(requested);
                     const staged = new Map();
                     for (const root of requested) {
@@ -145,21 +148,59 @@ async function openConnection(pipe, journal, identity) {
                     joined = true;
                     for (const root of projects.keys()) broadcast(root);
                     send(socket, {id:message.id, ok:true});
+                } else if (message.type === 'plugin-management' || message.type === 'editor-command') {
+                    const command=message.type === 'editor-command';
+                    if (joined || lifetime || published.size || command && (!message.operation || typeof message.operation !== 'object') || !command && !(message.method==='status'||message.method==='recover'||message.method==='reset'))
+                        throw new Error('宿主管理请求无效。');
+                    const root=canonical(message.root),entry=projects.get(root);
+                    if (entry) await refresh(root,entry);
+                    if (!entry || socket.destroyed)
+                        throw new Error('宿主管理需要唯一且空闲的编辑器窗口。');
+                    if ((command || message.method!=='status') && (entry.pending.size || entry.members.size!==1))
+                        throw new Error('宿主管理需要唯一且空闲的编辑器窗口。');
+                    const resettingCommand=command && message.operation.action==='reset_project';
+                    const uiCommand=command && ['ui_command','show_plugin_view'].includes(message.operation.action);
+                    if (command && !resettingCommand && !uiCommand && !state(root).eligible)
+                        throw new Error('编辑器命令要求当前宿主登记有效且没有并发事务。');
+                    if (!command && message.method==='reset' && [...transactions.values()].some(item=>item.root===root))
+                        throw new Error('已有宿主管理操作正在进行。');
+                    const host=[...entry.members][0],request=crypto.randomUUID();
+                    joined=true;operationRoot=root;operationGeneration=entry.generation;
+                    roots.add(root);
+                    transactions.set(request,{host,operation:socket,id:message.id,root,generation:entry.generation,management:!command||resettingCommand,command,uiCommand,method:resettingCommand?'reset':command?'editor-command':message.method});
+                    send(host,{type:'transaction',request,root,generation:entry.generation,management:!command,command,uiCommand,operation:command?message.operation:undefined,method:command?'editor-command':message.method});
+                } else if (message.type === 'reset-role-check') {
+                    const root=canonical(message.root), entry=projects.get(root), reservation=resetReservations.get(root);
+                    if (joined || !entry || !reservation || reservation.token!==message.token || reservation.generation!==entry.generation ||
+                        entry.pending.size || entry.members.size!==1 || !entry.members.has(reservation.socket) || message.role_plan?.kind!=='profile-check')
+                        throw new Error('项目重置角色核验资格无效；未保存。');
+                    joined=true;operationRoot=root;operationGeneration=entry.generation;
+                    const request=crypto.randomUUID();
+                    transactions.set(request,{host:reservation.socket,operation:socket,id:message.id,root,generation:entry.generation,role:true,resetRole:true});
+                    send(reservation.socket,{type:'transaction',request,root,generation:entry.generation,role:true,resetRole:true,role_plan:message.role_plan});
+                } else if (message.type === 'check-project-reset') {
+                    const root=canonical(message.root),entry=projects.get(root),reservation=resetReservations.get(root);
+                    if (!reservation || reservation.socket!==socket || !entry || reservation.generation!==entry.generation || entry.pending.size || entry.members.size!==1 || !entry.members.has(socket))
+                        throw new Error('项目重置资格已变化；未保存角色。');
+                    send(socket,{id:message.id,ok:true,generation:entry.generation});
                 } else if (message.type === 'reserve-review-transaction') {
                     const validReservation = !joined && !lifetime && !published.size && Number.isSafeInteger(message.id) && message.id > 0 && typeof message.root === 'string' && Object.keys(message).every(key => ['id','type','root'].includes(key));
                     if (!validReservation) throw new Error('审核事务请求无效或宿主资格不明。');
                     const root = canonical(message.root), entry = projects.get(root);
+                    if(resetReservations.has(root))throw new Error('项目数据重置正在进行；审核写入未启动。');
                     if (entry) await refresh(root, entry);
                     if (socket.destroyed) throw new Error('宿主资格已变化；未提交正文。');
                     if (!entry || entry.uncertain || entry.pending.size || entry.members.size !== 1) throw new Error('宿主资格已失效或存在多个宿主；未提交正文。');
                     joined = true; operationRoot = root; operationGeneration = entry.generation;
                     for (const project of projects.keys()) broadcast(project);
                     send(socket, {id:message.id, ok:true, generation:operationGeneration});
-                } else if (message.type === 'apply-review-transaction' || message.type === 'apply-legacy-review' || message.type === 'apply-review-migration' || message.type === 'apply-role-metadata') {
+                } else if (message.type === 'apply-review-transaction' || message.type === 'apply-legacy-review' || message.type === 'apply-review-migration' || message.type === 'apply-role-metadata' || message.type === 'plugin-operation') {
+                    const plugin = message.type === 'plugin-operation';
                     const legacy = message.type === 'apply-legacy-review', migration = message.type === 'apply-review-migration', role = message.type === 'apply-role-metadata';
-                    if ((!legacy && !migration && !role && !/^[a-f0-9]{64}$/.test(message.state_sha || '')) || (!role && !/^[a-f0-9]{64}$/.test(message.commit || '')) || (role && (!message.role_plan || typeof message.role_plan !== 'object')) || (message.recover !== undefined && typeof message.recover !== 'boolean'))
+                    if ((plugin && (!message.operation || typeof message.operation !== 'object')) || (!plugin && !legacy && !migration && !role && !/^[a-f0-9]{64}$/.test(message.state_sha || '')) || (!plugin && !role && !/^[a-f0-9]{64}$/.test(message.commit || '')) || (role && (!message.role_plan || typeof message.role_plan !== 'object')) || (message.recover !== undefined && typeof message.recover !== 'boolean'))
                         throw new Error('审核事务请求无效或宿主资格不明。');
                     const root = canonical(message.root), entry = projects.get(root);
+                    if (resetReservations.has(root)) throw new Error('项目数据重置正在进行；审核写入未启动。');
                     if (entry && !joined) await refresh(root, entry);
                     if (socket.destroyed) throw new Error('宿主资格已变化；未提交正文。');
                     if (joined && (operationRoot !== root || operationGeneration !== entry?.generation))
@@ -168,8 +209,8 @@ async function openConnection(pipe, journal, identity) {
                     if (!joined) {joined = true; operationRoot = root; operationGeneration = entry.generation;}
                     for (const project of projects.keys()) broadcast(project);
                     const host = [...entry.members][0], request = crypto.randomUUID();
-                    transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, legacy, migration, role, header:role && message.role_plan.kind === 'header-metadata'});
-                    send(host, {type:'transaction', request, root, generation:entry.generation, state_sha:message.state_sha, commit:message.commit, legacy, migration, role, role_plan:message.role_plan, recover:message.recover === true});
+                    transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, legacy, migration, role, plugin, header:role && message.role_plan.kind === 'header-metadata'});
+                    send(host, {type:'transaction', request, root, generation:entry.generation, state_sha:message.state_sha, commit:message.commit, plugin, operation:message.operation, legacy, migration, role, role_plan:message.role_plan, recover:message.recover === true});
                 } else if (message.type === 'check-review-reservation') {
                     const root = canonical(message.root), current = state(root);
                     if (!joined || operationRoot !== root || !current.eligible || operationGeneration !== current.generation)
@@ -180,11 +221,23 @@ async function openConnection(pipe, journal, identity) {
                     if (!transaction || transaction.host !== socket) throw new Error('审核事务回执无效。');
                     transactions.delete(message.request);
                     const current = state(transaction.root);
-                    if (!current.eligible || current.generation !== transaction.generation)
+                    const currentEntry=projects.get(transaction.root);
+                    const resetCompleted=transaction.management && transaction.method==='reset'
+                        && !current.resetting && current.generation===transaction.generation+1;
+                    const resetCancelled=transaction.management && transaction.method==='reset' && message.ok===true
+                        && message.result?.status==='cancelled' && !current.resetting && current.generation===transaction.generation;
+                    const resetRoleValid=transaction.resetRole && resetReservations.get(transaction.root)?.socket===socket
+                        && current.resetting && current.generation===transaction.generation && currentEntry?.members.size===1 && !currentEntry.pending.size;
+                    if (transaction.resetRole ? !resetRoleValid : transaction.management || transaction.command
+                        ? !currentEntry?.members.has(socket)
+                            || (transaction.management && transaction.method!=='status' && currentEntry.members.size!==1)
+                            || (transaction.command && transaction.method!=='reset' && !transaction.uiCommand && (!current.eligible || current.generation!==transaction.generation))
+                            || (transaction.management && transaction.method==='reset' && !resetCompleted && !resetCancelled)
+                        : !current.eligible || current.generation !== transaction.generation)
                         send(transaction.operation, {id:transaction.id, ok:false, error:'宿主资格已变化；事务保留待核对。'});
                     else {
                         if (message.ok === true && transaction.header) transaction.operation.headerChanged = true;
-                        if (message.ok === true && !transaction.legacy && !transaction.migration && !transaction.role) transaction.operation.completedReview = transaction;
+                        if (message.ok === true && !transaction.legacy && !transaction.migration && !transaction.role && !transaction.plugin && !transaction.management) transaction.operation.completedReview = transaction;
                         send(transaction.operation, {id:transaction.id, ok:message.ok === true,
                             ...(message.ok === true ? {result:message.result, generation:transaction.generation} : {error:message.error || '宿主事务失败。'})});
                     }
@@ -205,6 +258,50 @@ async function openConnection(pipe, journal, identity) {
                     if (!joined || !roots.has(root) || !current.eligible || (message.type === 'check' && message.generation !== current.generation))
                         throw new Error('宿主资格已失效或存在多个宿主；未提交正文。');
                     send(socket, {id:message.id, ok:true, generation:entry.generation});
+                } else if (message.type === 'prepare-project-reset') {
+                    const root = canonical(message.root), entry = projects.get(root);
+                    const existing = resetReservations.get(root);
+                    if (existing?.socket === socket && entry && existing.generation === entry.generation) {
+                        send(socket, {id:message.id, ok:true, generation:entry.generation, token:existing.token, resumed:true});
+                        return;
+                    }
+                    const control=message.controlRequest && transactions.get(message.controlRequest);
+                    const controlledReset=control?.management && control.method==='reset' && control.host===socket && control.root===root;
+                    const resumeReset=existing?.socket===socket && entry && roots.has(root) && entry.members.size===1 && !entry.pending.size;
+                    if (entry && !resumeReset) await refresh(root, entry);
+                    const current = state(root);
+                    if (!joined || (!roots.has(root) && !controlledReset) || (!resumeReset && !current.eligible) || entry.pending.size || entry.members.size !== 1 || resetReservations.has(root))
+                        throw new Error('审核宿主不处于唯一且空闲状态；项目数据未清除。');
+                    if (message.controlRequest && (!control?.management || control.method!=='reset' || control.host!==socket || control.root!==root))
+                        throw new Error('重置控制请求无效。');
+                    if ([...transactions.values()].some(transaction => transaction.root === root && transaction!==control))
+                        throw new Error('项目审核事务仍在运行；项目数据未清除。');
+                    const reservation={socket,generation:entry.generation,token:crypto.randomUUID(),priorUnknown:resumeReset?existing.priorUnknown:entry.unknown};
+                    resetReservations.set(root,reservation);
+                    entry.unknown=true;
+                    try {record(root,saved(entry));}
+                    catch(error){entry.unknown=reservation.priorUnknown;resetReservations.delete(root);throw error;}
+                    broadcast(root);
+                    send(socket, {id:message.id, ok:true, generation:entry.generation, token:reservation.token});
+                } else if (message.type === 'complete-project-reset') {
+                    const root=canonical(message.root),entry=projects.get(root),reservation=resetReservations.get(root);
+                    if(!reservation||reservation.socket!==socket||!entry||reservation.generation!==entry.generation||entry.pending.size||entry.members.size!==1)
+                        throw new Error('项目重置登记已失效；请保留数据并重新核对。');
+                    entry.unknown=reservation.priorUnknown;
+                    try {record(root,saved(entry));}
+                    catch(error){entry.unknown=true;throw error;}
+                    resetReservations.delete(root);
+                    entry.uncertain=reservation.priorUnknown;entry.generation++;broadcast(root);
+                    send(socket,{id:message.id,ok:true,generation:entry.generation});
+                } else if (message.type === 'cancel-project-reset') {
+                    const root=canonical(message.root),reservation=resetReservations.get(root);
+                    if(reservation?.socket===socket){
+                        const entry=projects.get(root);
+                        if(entry){entry.unknown=reservation.priorUnknown;try{record(root,saved(entry));}catch(error){entry.unknown=true;throw error;}}
+                        resetReservations.delete(root);
+                        if(entry){entry.generation++;broadcast(root);}
+                    }
+                    send(socket,{id:message.id,ok:true});
                 } else if (message.type === 'resolve-stale') {
                     const root = canonical(message.root), entry = projects.get(root);
                     if (entry && !entry.legacy) await refresh(root, entry);
@@ -217,13 +314,19 @@ async function openConnection(pipe, journal, identity) {
                     if (socket.destroyed) throw new Error('宿主资格已变化；未恢复写入。');
                     if (!joined || !roots.has(root) || !entry?.uncertain || (!entry.legacy && (!entry.unknown || entry.leases.length !== entry.connections.size)) || entry.pending.size || entry.members.size !== 1)
                         throw new Error('宿主状态不满足人工核对条件；未恢复写入。');
+                    resetReservations.delete(root);
                     entry.legacy = false; entry.unknown = false; entry.leases = [lifetime]; record(root, saved(entry));
                     entry.uncertain = false; entry.generation++; broadcast(root);
                     send(socket, {id:message.id, ok:true, generation:entry.generation});
                 } else if (message.type === 'leave') {
                     let failure;
                     for (const root of published) {
-                        const entry = projects.get(root); entry.members.delete(socket); entry.pending.delete(socket); entry.connections.delete(socket); entry.generation++;
+                        const entry = projects.get(root);
+                        if(resetReservations.get(root)?.socket===socket){
+                            entry.unknown=true;entry.uncertain=true;resetReservations.delete(root);
+                            try{record(root,saved(entry));}catch(error){entry.unknown=true;entry.uncertain=true;failure=error;}
+                        }
+                        entry.members.delete(socket); entry.pending.delete(socket); entry.connections.delete(socket); entry.generation++;
                         entry.leases = entry.leases.filter(lease => lease !== lifetime);
                         try {record(root, saved(entry));} catch (error) {entry.uncertain = true; failure = error;}
                         broadcast(root);
@@ -243,6 +346,10 @@ async function openConnection(pipe, journal, identity) {
         socket.on('error', () => {});
         socket.on('close', () => {
             sockets.delete(socket);
+            for (const [root,reservation] of resetReservations) if(reservation.socket===socket) {
+                const entry=projects.get(root);
+                if(entry){entry.unknown=true;entry.uncertain=true;entry.generation++;try{record(root,saved(entry));}catch(error){console.error('项目重置状态持久化失败：',error);}broadcast(root);}
+            }
             for (const [request, transaction] of transactions) {
                 if (transaction.host === socket) {
                     send(transaction.operation, {id:transaction.id, ok:false, error:'宿主连接已断开；事务保留待核对。'});
@@ -257,6 +364,7 @@ async function openConnection(pipe, journal, identity) {
             }
             for (const root of published) {
                 const entry = projects.get(root); entry.members.delete(socket); entry.pending.delete(socket); entry.connections.delete(socket); entry.generation++;
+                if (entry.unknown && !resetReservations.has(root)) entry.uncertain = true;
                 if (!orderly) entry.uncertain = true;
                 broadcast(root);
             }
@@ -289,7 +397,15 @@ async function openConnection(pipe, journal, identity) {
     }
     const socket = net.createConnection(pipe);
     try {await new Promise((resolve, reject) => {socket.once('connect', resolve); socket.once('error', reject);});}
-    catch (error) {if (ownedServer) await new Promise(resolve => ownedServer.close(resolve)); throw error;}
+    catch (error) {
+        socket.destroy();
+        if (ownedServer) await new Promise(resolve => ownedServer.close(resolve));
+        // The broker can exit after EADDRINUSE but before connect. Repeat only
+        // this pre-registration election once; never replay a project write.
+        if (!ownedServer && retryElection && ['ENOENT','ECONNREFUSED'].includes(error.code))
+            return openConnection(pipe,journal,identity,false);
+        throw error;
+    }
     let serial = 0, closed = false;
     const waiting = new Map(), states = new Map(), events = new EventEmitter();
     lines(socket, message => {
@@ -320,10 +436,15 @@ async function openConnection(pipe, journal, identity) {
     }
     return {
         async join(roots) {
+            if (roots.some(root => resetReservations.has(canonical(root)))) throw new Error('项目数据重置正在进行；宿主登记暂不可更新。');
             await request('publish', {roots, pid:identity.pid, port:identity.port});
             return request('join', {roots});
         },
         acquire: root => request('acquire', {root}),
+        prepareProjectReset: (root,controlRequest) => request('prepare-project-reset', {root,controlRequest}),
+        checkProjectReset: root => request('check-project-reset',{root}),
+        completeProjectReset: root => request('complete-project-reset',{root}),
+        cancelProjectReset: root => request('cancel-project-reset',{root}),
         check: (root, generation) => request('check', {root,generation}),
         resolveStale: root => request('resolve-stale', {root}),
         state: root => states.get(canonical(root)),
@@ -379,8 +500,12 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
     try {bind(await openConnection(pipe, journal, identity)); ready = Promise.resolve();}
     catch (error) {await identity.close(); throw error;}
     return {
-        async join(next) {roots = [...next]; await ready; return connection.join(roots);},
+        async join(next) {await ready;if(next.some(root=>connection.state(root)?.resetting))throw new Error('项目数据重置正在进行；宿主登记暂不可更新。');roots = [...next]; return connection.join(roots);},
         async acquire(root) {await ready; const result = await connection.acquire(root); return {...result, generation:epoch * 2 ** 32 + result.generation};},
+        async prepareProjectReset(root,controlRequest) {await ready; return connection.prepareProjectReset(root,controlRequest);},
+        async checkProjectReset(root) {await ready; return connection.checkProjectReset(root);},
+        async completeProjectReset(root) {await ready; return connection.completeProjectReset(root);},
+        async cancelProjectReset(root) {await ready; return connection.cancelProjectReset(root);},
         async check(root, generation) {
             if (stopped || Math.floor(generation / 2 ** 32) !== epoch) throw new Error('宿主资格已失效或连接已断开；未提交正文。');
             return connection.check(root, generation % 2 ** 32);

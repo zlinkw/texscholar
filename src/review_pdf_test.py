@@ -382,6 +382,74 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def test_result_coordination_reloads_a_live_transaction_before_publication(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import review_pdf
+        from source_review import Review, digest
+        NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return Review(self.root,'.codex-review/state.json','missing-git')
+        r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
+        changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)}); r.persist(changed,digest(r.raw))
+        r=review(); changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'strong',
+            'options':[{'label':label,'after':word,'reason':label} for label,word in zip('ABC',['reliable','robust','compact'])]}); r.persist(changed,digest(r.raw))
+        id_=item['id']; version=review().inspect(id_)['version']
+        state=self.root/'.codex-review/state.json'; real_command=review_pdf.command; real_lock=Review.writer_lock
+        observed=[]
+        def command(args,cwd,log,**kwargs):
+            result=real_command(args,cwd,log,**kwargs)
+            if Path(args[0]).name.lower().startswith('latexmk'):
+                raw=state.read_bytes(); pending=json.loads(raw);pending['transaction']={'commit':'fixture','files':[]}
+                state.write_text(json.dumps(pending),encoding='utf8'); observed.append(raw)
+            return result
+        @contextmanager
+        def finish_writer(review):
+            with real_lock(review):
+                if observed and json.loads(state.read_bytes()).get('transaction'):
+                    state.write_bytes(observed[-1])
+                yield
+        with patch.object(review_pdf,'command',command), patch.object(Review,'writer_lock',finish_writer), \
+             patch.object(review_pdf,'prune_build_cache',return_value=[]):
+            result=preview(self.root,'.codex-review/state.json',self.root/'main.tex',id_,version,'missing-git',
+                           str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        self.assertTrue(observed)
+        self.assertTrue(Path(result['pdf']).is_file())
+
+    def test_pdf_reloads_live_transaction_but_preserves_interrupted_failure(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import review_pdf
+        from source_review import Review, WriterBusy
+        NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        state = self.root / '.codex-review/state.json'
+        original = state.read_bytes()
+        pending = json.loads(original)
+        pending['transaction'] = {'commit': 'fixture', 'files': []}
+        state.write_text(json.dumps(pending), encoding='utf8')
+        attempts = []
+        real_lock = Review.writer_lock
+        @contextmanager
+        def live_writer(review):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise WriterBusy('fixture writer active')
+            state.write_bytes(original)
+            with real_lock(review):
+                yield
+        def check_snapshot(review, *args):
+            review.assert_ready()
+            return 'ready'
+        args = (self.root, '.codex-review/state.json', self.root / 'main.tex', None, None,
+                'missing-git', 'latexdiff', 'latexmk')
+        with patch.object(Review, 'writer_lock', live_writer), patch.object(review_pdf.time, 'sleep'), \
+             patch.object(review_pdf, '_preview', check_snapshot):
+            self.assertEqual(preview(*args), 'ready')
+        self.assertEqual(len(attempts), 2)
+        state.write_text(json.dumps(pending), encoding='utf8')
+        with patch.object(review_pdf, '_preview', check_snapshot):
+            with self.assertRaisesRegex(ValueError, 'Interrupted transaction'):
+                preview(*args)
+
     def test_same_slot_insertions_share_a_pdf_in_source_acceptance_order(self):
         from unittest.mock import patch
         from source_review import Review, digest

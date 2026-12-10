@@ -165,6 +165,10 @@ def infer(text, rel, fact, parents):
 
 def scan(project, storage=None, pending_record=None):
     root = Path(project).resolve(strict=True)
+    stored = None
+    if storage is not None:
+        from paper_background import read_roles
+        stored = read_roles(storage, root)
     texts, owners = {}, []
     for directory, folders, files in os.walk(root, followlinks=False):
         folders[:] = sorted(f for f in folders if f not in EXCLUDE and not Path(directory, f).is_symlink() and not Path(directory, f).is_junction())
@@ -175,7 +179,7 @@ def scan(project, storage=None, pending_record=None):
             rel = file.relative_to(root).as_posix()
             text = file.read_text(encoding='utf-8-sig')
             texts[rel] = text
-            value = parse_block(text)
+            value = None if stored and stored.get('ignore_legacy') else parse_block(text)
             if value is not None:
                 owners.append((rel, value))
     if len(owners) > 1:
@@ -192,10 +196,7 @@ def scan(project, storage=None, pending_record=None):
         seen.add(entry)
         return any(contains(child, file, seen) for child in by_file[entry]['includes'])
     suggested = [infer(text, rel, by_file[rel], [r for r in roots if contains(r, rel)]) for rel, text in texts.items()]
-    stored = None
     if storage is not None:
-        from paper_background import read_roles
-        stored = read_roles(storage, root)
         if owners and stored['record']:
             old_owner, old_record = owners[0]
             expected = {'owner':old_owner, 'files':old_record['files'], 'structure':old_record['structure']}
@@ -248,7 +249,7 @@ def validate_entries(entries, facts, allow_missing=False):
         raise RoleError('请逐项确认当前项目的全部 TeX 文件。')
 
 
-def save(project, spec, storage=None):
+def save(project, spec, storage=None, reset_token=None):
     # Same lock as review candidates/checkpoints; no review state is initialized.
     from source_review import writer_lock_at
     from review_host_client import HostError, HostSession
@@ -279,9 +280,12 @@ def save(project, spec, storage=None):
             plan = {'kind':'profile-check', 'owner':owner, 'owner_before':encode(owner_raw), 'owner_intent':None,
                     'owner_after':encode(owner_raw), 'files':[], 'checks':[{'file':name,'before':encode(raw)} for name,raw in checks]}
             try:
-                with HostSession(root) as host:
-                    host.check()
-                    host.apply_roles(plan)
+                with HostSession(root, reserve=reset_token is None) as host:
+                    if reset_token is None:
+                        host.check()
+                        host.apply_roles(plan)
+                    else:
+                        host.check_reset_roles(reset_token, plan)
                     fresh = scan(root, storage)
                     if fresh['structure'] != current['structure'] or fresh['revision'] != current['revision'] or fresh['review_owner'] != current['review_owner'] or path.read_bytes() != owner_raw or any(relative_file(root,name).read_bytes() != raw for name,raw in checks):
                         raise RoleError('确认期间文件或角色变化，请重新核对；未写入。')
@@ -333,10 +337,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', required=True)
     parser.add_argument('--storage')
+    parser.add_argument('--reset-token')
     parser.add_argument('operation', choices=['scan', 'save', 'root'])
     parser.add_argument('--file')
     args = parser.parse_args()
-    result = save(args.project, json.load(sys.stdin), args.storage) if args.operation == 'save' else selected_root(args.project, args.file, args.storage) if args.operation == 'root' else scan(args.project, args.storage)
+    result = save(args.project, json.load(sys.stdin), args.storage, args.reset_token) if args.operation == 'save' else selected_root(args.project, args.file, args.storage) if args.operation == 'root' else scan(args.project, args.storage)
     print(json.dumps(result, ensure_ascii=False))
 
 

@@ -653,6 +653,33 @@ test('clicking a review row keeps its highlight and opens the verified card with
     assert.equal(f.ui.reviewList.selection[0].id,second.id);
 });
 
+test('reopening the active review row does not start an unrelated PDF update', async () => {
+    const f=hostFixture({autoPDF:false});
+    f.allCards['2']=structuredClone(f.data);
+    f.vscode.extensions={getExtension:id=>id==='james-yu.latex-workshop'?{}:undefined};
+    await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const [first]=f.rows()[0].children;
+    await f.ui.workbench.show(first.reviewTarget);
+    const start=f.backendCalls.length;
+    await f.handlers.get('localLatex.reviewListOpenItem')(first.command.arguments[0]);
+    assert.equal(f.ui.workbench.active.id,'1');
+    assert.equal(f.backendCalls.slice(start).some(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))),false);
+    assert.equal(f.calls.slice().some(call=>call[0]==='localLatex.openFloatingPDF'),false);
+});
+
+test('forgetting a project PDF index removes only that project workspace metadata', async () => {
+    const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
+    const keepRoot=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'another-paper');
+    const ownKey=JSON.stringify([f.root,'.codex-review/state.json','batch','1']);
+    const otherKey=JSON.stringify([keepRoot,'.codex-review/state.json','batch','2']);
+    await f.context.workspaceState.update('reviewPDFMeta',{[ownKey]:'paper-review.json',[otherKey]:'other-review.json'});
+    await f.context.workspaceState.update('reviewPDFs',[path.join(f.root,'.latex-build','review-diff','paper.pdf'),path.join(keepRoot,'.latex-build','review-diff','other.pdf')]);
+    await f.handlers.get('localLatex.forgetProjectPDFIndex')(f.root);
+    assert.deepEqual(f.context.workspaceState.get('reviewPDFMeta'),{[otherKey]:'other-review.json'});
+    assert.deepEqual(f.context.workspaceState.get('reviewPDFs'),[path.join(keepRoot,'.latex-build','review-diff','other.pdf')]);
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('a pending row click keeps its highlight during a concurrent refresh', async () => {
     const f = hostFixture();
     f.allCards['2'] = structuredClone(f.data);
@@ -1140,7 +1167,9 @@ test('question groups and remaining notes reopen the right question without acce
     f.edit.questions=[q]; f.edit.requests.push({id:'old',version:'v1',side:'original',quote:'First',text:'剩余批注',status:'open'});
     await f.ui.ready; await f.ui.refresh({repo:f.root,owner:'reply.tex'});
     const group=f.rows()[0], item=group.children[0], note=item.children[0];
-    assert.deepEqual(note.command.arguments,item.command.arguments);
+    assert.equal(note.command.command,'localLatex.reviewListOpenNote');
+    assert.equal(note.command.arguments[0].noteId,'old');
+    assert.deepEqual(note.command.arguments,[{...item.command.arguments[0],noteId:'old'}]);
     const run=f.handlers.get('localLatex.reviewQuestionDirectory'),target={...item.command.arguments[0],questionKey:JSON.stringify([q.id,q.file,q.quote])};
     await run({...target,version:'stale'});
     await run({...target,session:'old'});
@@ -1182,6 +1211,55 @@ test('latest directory click wins while the page is opening', async () => {
     await f.receive({type:'ready',instance:'latest-directory'});
     assert.equal(f.packets.findLast(p=>p.type==='focusQuestion').target,'2');
     assert.equal(f.packets.findLast(p=>p.type==='focusQuestion').questionKey,two.questionKey);
+});
+
+test('clicking a review note only switches review selection and never requests PDF follow', async () => {
+    const f=hostFixture({autoPDF:true});
+    f.edit.requests=[{id:'note-1',status:'open',version:'v1',text:'Keep this scoped.'}];
+    f.allCards['2']={...structuredClone(f.data),edit:{...structuredClone(f.edit),requests:[{id:'note-2',status:'open',version:'v1',text:'Second note.'}]}};
+    await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const row=f.rows()[0].children[0],note=row.children[0];
+    assert.equal(note.command.command,'localLatex.reviewListOpenNote');
+    assert.equal(note.command.arguments[0].noteId,'note-1');
+    await f.handlers.get(note.command.command)(note.command.arguments[0]);
+    assert.equal(f.ui.workbench.active.id,'1');
+    const second=f.rows()[0].children.find(item=>item.command.arguments[0].id==='2').children[0];
+    await f.handlers.get(second.command.command)({...second.command.arguments[0],noteId:'closed-note'});
+    assert.equal(f.ui.workbench.active.id,'1','a stale note must not change the page before reporting its error');
+    assert(f.notices.some(message=>message.includes('批注已关闭')));
+    await f.handlers.get(second.command.command)(second.command.arguments[0]);
+    assert.equal(f.ui.workbench.active.id,'2');
+    assert(!f.backendCalls.some(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))));
+});
+
+test('MCP opens only an exact editor review identity without PDF follow', async () => {
+    const f=hostFixture({autoPDF:true});await f.ui.ready;
+    const {execute}=require('./plugin_control');
+    const listed=await execute(f.vscode,f.context,f.root,{action:'review',method:'list'});
+    const target={owner:listed.owner,session:listed.session,id:listed.items[0].id,version:listed.items[0].version};
+    await assert.rejects(execute(f.vscode,f.context,f.root,{action:'review',method:'open',target:{...target,version:'obsolete'}}),/版本已变化/);
+    const result=await execute(f.vscode,f.context,f.root,{action:'review',method:'open',target});
+    assert.equal(result.status,'completed');assert.equal(f.ui.workbench.active.id,target.id);
+    assert(!f.backendCalls.some(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))));
+    const compiled=await execute(f.vscode,f.context,f.root,{action:'review',method:'update_pdf',target});
+    assert.equal(compiled.status,'completed');assert(compiled.pdf.endsWith('.pdf'));
+});
+
+test('MCP review decisions require author confirmation and return the durable result', async () => {
+    for (const method of ['accept','reject']) {
+        const f=hostFixture({autoPDF:false});await f.ui.ready;
+        const {execute}=require('./plugin_control');
+        const listed=await execute(f.vscode,f.context,f.root,{action:'review',method:'list'});
+        const target={owner:listed.owner,session:listed.session,id:listed.items[0].id,version:listed.items[0].version};
+        const operation={action:'review',method,target,option:'A'};
+        f.vscode.window.showWarningMessage=async()=>undefined;
+        assert.equal((await execute(f.vscode,f.context,f.root,operation)).status,'cancelled');
+        assert.equal(f.edit.status,'pending');
+        f.vscode.window.showWarningMessage=async(_message,_options,choice)=>choice;
+        const saved=await execute(f.vscode,f.context,f.root,operation);
+        assert.equal(saved.decision,method==='accept'?'accepted':'rejected');
+        assert.equal(f.edit.status,saved.decision);
+    }
 });
 
 test('bottom directory stays grouped by file in both modes and navigates exact shared items', async () => {

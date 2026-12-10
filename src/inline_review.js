@@ -542,7 +542,7 @@ function createInlineReview(vscode, context, execute = run) {
                 child.description = (ctx?.question ? ctx.question.id : note.option ? '方案 ' + note.option : '整项')
                     + (ctx?.kind === 'translation' ? '译文' : ctx?.kind === 'question' ? '审稿问题' : '');
                 child.tooltip = `${c.id} · 批注 ${index + 1} · ${child.description}\n${ctx?.quote || note.quote}\n${note.text}`;
-                child.command = item.command; child.parent = item;
+                child.command = {command:'localLatex.reviewListOpenNote',title:'切换到批注对应的审核项',arguments:[{...c,session:batch,noteId:note.id}]}; child.parent = item;
                 return child;
             });
             files.get(entry.key).children.push(item);
@@ -553,10 +553,10 @@ function createInlineReview(vscode, context, execute = run) {
         listCount();
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
     }
-    function selectReviewItem(c, activeChange = true) {
+    function selectReviewItem(c, activeChange = true, followPDF = true) {
         if (activeChange) {
             listActiveSession = batch;
-            followReviewPDF(c);
+            if (followPDF) followReviewPDF(c);
         }
         pendingListSelection = {c, session:batch};
         const revealLatest = async () => {
@@ -631,9 +631,9 @@ function createInlineReview(vscode, context, execute = run) {
         return true;
     }
     const editorPositions = new Map();
-    function clearScope(message) {
+    function clearScope(message, invalidatePDF = true) {
         editorPositions.clear();
-        if (activeScope) invalidateAutomaticPDF(activeScope.repo).catch(error=>vscode.window.showErrorMessage(error.message));
+        if (activeScope && invalidatePDF) invalidateAutomaticPDF(activeScope.repo).catch(error=>vscode.window.showErrorMessage(error.message));
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;queueChanged();
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
         clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
@@ -835,6 +835,7 @@ function createInlineReview(vscode, context, execute = run) {
                         finally {if (syncWriteHeld) {busy = false;signalIdle();}syncInFlight=false;syncWait=undefined;finishSyncWait(syncCompleted);publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
+                    if (watchedScope !== scope || batch !== session) break;
                     if (!syncWriteCompleted && watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
                         for (const file of files) changedFiles.add(file);
                         retryInvalidated = invalidated;
@@ -1837,7 +1838,8 @@ function createInlineReview(vscode, context, execute = run) {
     const workbench = require('./review_workbench').createWorkbench(vscode, context, {
         toolbar: () => vscode.workspace.getConfiguration('localLatex').inspect('reviewToolbar')?.globalValue,
         saveToolbar: value => vscode.workspace.getConfiguration('localLatex').update('reviewToolbar', value, vscode.ConfigurationTarget.Global),
-        style, read: c => currentFromRecords(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption, activeChanged: selectReviewItem,
+        style, read: c => currentFromRecords(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption,
+        activeChanged: (c, followPDF = true) => selectReviewItem(c, true, followPDF),
         modeChanged: () => {
             updateList();
         },
@@ -2067,7 +2069,7 @@ function createInlineReview(vscode, context, execute = run) {
     context.subscriptions.push(require('./backup').onAutomatic((root, value) => {
         if (activeScope && sameFile(root, activeScope.repo)) workbench.backupStatus?.(value);
     }));
-    async function openWorkbench(arg, fromList = false) {
+    async function openWorkbench(arg, fromList = false, suppressPDFFollow = false) {
         const request=++openRequest;
         const session=batch, key=arg?.repo && arg.version ? decisionKey(arg,session) : undefined;
         const openedAt=key ? completedDecisions.get(key) || 0 : 0;
@@ -2090,7 +2092,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (superseded()) return;
             if (arg?.option) previewChoices.set(choiceKey(c), {version: c.version, option: arg.option});
             workbench.setRecords(new Map(orderedRecords().map(r => [r.c.id, r])));
-            await workbench.show(c,undefined,false,false,superseded,sameScope ? target => currentFromRecords(target, false) : undefined);
+            await workbench.show(c,undefined,false,false,superseded,sameScope ? target => currentFromRecords(target, false) : undefined,suppressPDFFollow);
         } catch(error) {
             if (error instanceof StaleReview && superseded()) return;
             throw error;
@@ -2517,7 +2519,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     async function preview(arg) {
         const c = contextFor(arg), intent = pdfIntents.get(c.repo);
-        const data = await current(c);
+        await currentFromRecords(c);
         const session = pdfSession(c);
         const document = await resolvePDFDocument(c);
         if (!document || pdfIntents.get(c.repo) !== intent) return;
@@ -2530,7 +2532,7 @@ function createInlineReview(vscode, context, execute = run) {
     async function generatePDF(c, document, automatic, requestFile, sourceOnly = false, isCurrent = () => true, session = pdfSession(c), requestToken) {
         const started = performance.now();
         const cfg = config();
-        await vscode.window.withProgress({location: vscode.ProgressLocation.Notification,
+        return await vscode.window.withProgress({location: vscode.ProgressLocation.Notification,
             title: sourceOnly ? '编译正式源码 PDF（不应用未接收候选）' : automatic ? '接收后更新审核 PDF（后台，不阻塞下一项）' : '生成／更新完整论文审核 PDF'}, async () => {
             const result = JSON.parse(await execute(cfg.get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_pdf.py'),
                 '--repo', c.repo, '--state', c.owner, '--document', document, '--id', c.id, '--version', c.version,
@@ -2568,6 +2570,7 @@ function createInlineReview(vscode, context, execute = run) {
                 try {await locateFollowedPDF(result.navigation);}
                 catch (error) {if (isCurrent()) vscode.window.showErrorMessage('PDF 已更新，但定位失败：'+error.message);}
             }
+            return {status:'completed',pdf:result.pdf,navigation:result.navigation,reused:result.reused_pdf===true};
         });
     }
     async function reopenPreview(target) {
@@ -2749,11 +2752,15 @@ function createInlineReview(vscode, context, execute = run) {
             workbench.focusSidebar(arg.sidebarCommand);
         }
     }, true);
-    command('localLatex.reviewListOpenItem', async target => {
+    async function openReviewListItem(target, suppressPDFFollow = false) {
         if (target.session !== batch) throw new Error('审核批次已变化，请重新选择。');
+        if (target.noteId && !records.get(target.id)?.data.edit.requests?.some(note => note.id === target.noteId && note.status === 'open'))
+            throw new Error('这条批注已关闭或更新；请刷新列表后重新选择。');
         const task = listOpen = {...target};
+        const current = workbench.active;
+        const sameItem = current && ['repo','owner','id','version'].every(key => current[key] === task[key]);
         try {
-            await openWorkbench(task, true);
+            await openWorkbench(task, true, suppressPDFFollow || !!sameItem);
             const active = workbench.active;
             if (listOpen !== task || !active || decisionKey(active, batch) !== decisionKey(task, task.session)) return;
             if (workbench.mode === 'question') {
@@ -2767,7 +2774,9 @@ function createInlineReview(vscode, context, execute = run) {
                 if (workbench.active && listActiveSession === batch) await selectReviewItem(workbench.active, false);
             }
         }
-    }, true);
+    }
+    command('localLatex.reviewListOpenItem', target => openReviewListItem(target), true);
+    command('localLatex.reviewListOpenNote', target => openReviewListItem(target, true), true);
     command('localLatex.prepareResponseFromAssistant', async (repo, prepareOnly = false) => {
         workbench.assertReloadSafe();
         const folder = vscode.workspace.workspaceFolders.find(item => sameFile(item.uri.fsPath, repo));
@@ -2992,6 +3001,42 @@ function createInlineReview(vscode, context, execute = run) {
         return requestRefresh(event.document.uri.fsPath);
     }));
     context.subscriptions.push({dispose() {clearTimeout(retryTimer);clearTimeout(syncTimer);retryTimer=retryInvalidated=syncTimer=undefined;}});
+    command('localLatex.suspendProjectReviewForReset', async root => {
+        if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('重置项目路径无效。');
+        if (activeScope && sameFile(activeScope.repo,root)) clearScope('项目数据正在重置；完成后请重新打开审核。',false);
+    });
+    command('localLatex.resetProjectReviewMemory', async root => {
+        if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('重置项目路径无效。');
+        if (activeScope && sameFile(activeScope.repo,root)) clearScope('项目审核数据已清空；请重新确认文件角色。',false);
+        for(const key of [...pdfMetadata.keys()])try{if(sameFile(JSON.parse(key)[0],root))pdfMetadata.delete(key);}catch{}
+        for(const key of [...workbenchPDFStatus.keys()])try{if(sameFile(JSON.parse(key)[0],root))workbenchPDFStatus.delete(key);}catch{}
+    });
+    command('localLatex.forgetProjectPDFIndex', async root => {
+        if(typeof root!=='string'||!path.isAbsolute(root))throw new Error('重置项目路径无效。');
+        const saved={...(context.workspaceState?.get('reviewPDFMeta',{}))};
+        for(const key of Object.keys(saved))try{if(sameFile(JSON.parse(key)[0],root))delete saved[key];}catch{}
+        if(context.workspaceState){
+            await context.workspaceState.update('reviewPDFMeta',saved);
+            await context.workspaceState.update('reviewPDFs',(context.workspaceState.get('reviewPDFs',[])||[]).filter(file=>{
+                const relative=path.relative(root,file);return relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative);
+            }));
+        }
+        for(const key of [...pdfMetadata.keys()])try{if(sameFile(JSON.parse(key)[0],root))pdfMetadata.delete(key);}catch{}
+    });
+    command('localLatex.forgetProjectWorkspaceState', async root => {
+        if(typeof root!=='string'||!path.isAbsolute(root))throw new Error('重置项目路径无效。');
+        if(!context.workspaceState)return;
+        const draftKey = key=>{try{const value=JSON.parse(key);return Array.isArray(value)&&sameFile(value[0],root);}catch{return false;}};
+        const drafts={...context.workspaceState.get('reviewDrafts',{})};
+        for(const [key,value] of Object.entries(drafts))if(key==='_batches'){
+            const batches={...(value||{})};for(const scope of Object.keys(batches))if(draftKey(scope))delete batches[scope];drafts[key]=batches;
+        }else if(value?.c?.repo&&sameFile(value.c.repo,root))delete drafts[key];
+        await context.workspaceState.update('reviewDrafts',drafts);
+        const postponed={...context.workspaceState.get('reviewPostponed',{})};for(const key of Object.keys(postponed))if(draftKey(key))delete postponed[key];await context.workspaceState.update('reviewPostponed',postponed);
+        for(const [stateKey,ownerIndex] of [['reviewQuestionChecks',0],['reviewQuestionPosition',0]]){
+            const value={...context.workspaceState.get(stateKey,{})};for(const key of Object.keys(value)){try{if(sameFile(JSON.parse(key)[ownerIndex],root))delete value[key];}catch{}}await context.workspaceState.update(stateKey,value);
+        }
+    });
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => {
         if (document.uri.scheme === 'file') return requestRefresh(document.uri.fsPath);
     }));
@@ -3014,6 +3059,52 @@ function createInlineReview(vscode, context, execute = run) {
             }
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
+    require('./plugin_control').registerReview(context,async (root,operation)=>{
+        await startup;
+        if (!activeScope || !sameFile(activeScope.repo,root)) throw new Error('指定项目不是当前审核项目，请先打开该项目审核。');
+        if (operation.method==='list') return {project:root,session:batch,owner:activeScope.owner,items:[...records.values()].map(row=>({id:row.c.id,version:row.c.version,file:row.data.edit.file,status:row.data.edit.status}))};
+        const target=operation.target;
+        if (!target || target.session!==batch || target.owner!==activeScope.owner) throw new Error('审核目标批次或归属已变化。');
+        const row=records.get(target.id);
+        if (!row || row.c.version!==target.version) throw new Error('审核项版本已变化，请重新读取。');
+        const c={...row.c,session:batch};
+        if (operation.method==='accept' || operation.method==='reject') {
+            const action=operation.method==='accept'?'接收':'拒绝';
+            if (busy) throw new Error('审核写入正在进行，请完成后重新读取。');
+            if (operation.method==='accept') {
+                if (!row.data.options?.some(item=>item.label===operation.option)) throw new Error('请明确选择当前候选方案。');
+                c.option=operation.option;
+            }
+            const choice=await vscode.window.showWarningMessage('AI 请求'+action+'审核项 '+c.id+(c.option?' · '+c.option:''),{modal:true,detail:'项目：'+root+'\n文件：'+row.data.edit.file+'\n请核对当前候选；确认后按现有审核流程执行。'},'确认'+action);
+            if (choice!=='确认'+action) return {status:'cancelled'};
+            if (busy || batch!==target.session || !activeScope || activeScope.owner!==target.owner || !sameFile(activeScope.repo,root) || records.get(c.id)?.c.version!==c.version) throw new Error('确认期间审核上下文已变化，请重新读取。');
+            busy=true;
+            try {
+                const result=await (operation.method==='accept'?accept(c):reject(c));
+                const state=await backend(c,['status']);
+                const expected=operation.method==='accept'?'accepted':'rejected';
+                if (state.edits[c.id]?.status!==expected) throw new Error('未确认决定已保存，请重新读取审核状态；不要重复执行。');
+                return {status:'completed',decision:expected,target:{...target},...(result?.refresh_error?{warning:result.refresh_error}:{})};
+            } finally {busy=false;signalIdle();await flushRefresh();}
+        }
+        if (operation.method==='update_pdf') {
+            const result=await preview(c);
+            return result || {status:'cancelled',reason:'编译入口未选择或请求已被更新请求替代。'};
+        }
+        if (operation.method==='open') {
+            await openWorkbench(c,true,true);
+            if (!workbench.active || workbench.active.id!==c.id || workbench.active.version!==c.version) return {status:'cancelled'};
+            return {status:'completed',target:{...target}};
+        }
+        if (operation.method==='locate_pdf') {
+            await current(c);
+            const navigation=pdfNavigation(c,batch);
+            if (!navigation) throw new Error('尚无该文件的审核 PDF，请先生成。');
+            await require('./pdf_navigation').locate(vscode,context,navigation,c,await pdfAnchorCandidates(c));
+            return {status:'completed',target:{...target},navigation};
+        }
+        throw new Error('未知审核操作。');
+    });
     startup = enableReview().catch(error => {vscode.window.showErrorMessage(error.message);});
     return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records,
         headerSettled: root => {

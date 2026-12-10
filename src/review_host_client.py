@@ -20,10 +20,11 @@ def endpoint():
 
 class HostSession:
     """Reserve the registered host before persisting a source transaction intent."""
-    def __init__(self, root, pipe=None):
+    def __init__(self, root, pipe=None, reserve=True):
         self.root, self.target = str(root), pipe or endpoint()
         self.connection = self.stream = None
         self.serial = 0
+        self.reserve = reserve
 
     def __enter__(self):
         try:
@@ -33,7 +34,8 @@ class HostSession:
                 self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.connection.connect(self.target)
                 self.stream = self.connection.makefile('rwb', buffering=0)
-            self.exchange('reserve-review-transaction', root=self.root)
+            if self.reserve:
+                self.exchange('reserve-review-transaction', root=self.root)
             return self
         except BaseException:
             self.__exit__(None, None, None)
@@ -73,6 +75,18 @@ class HostSession:
 
     def apply_roles(self, plan):
         return self.exchange('apply-role-metadata', root=self.root, role_plan=plan)['result']
+
+    def check_reset_roles(self, token, plan):
+        return self.exchange('reset-role-check', root=self.root, token=token, role_plan=plan)['result']
+
+    def management_operation(self, method):
+        return self.exchange('plugin-management', root=self.root, method=method)['result']
+
+    def editor_command(self, operation):
+        return self.exchange('editor-command', root=self.root, operation=operation)['result']
+
+    def plugin_operation(self, operation):
+        return self.exchange('plugin-operation', root=self.root, operation=operation)['result']
 
     def apply_migration(self, commit, recover=False):
         return self.exchange('apply-review-migration', root=self.root, commit=commit, recover=recover)['result']

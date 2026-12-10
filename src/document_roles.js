@@ -70,11 +70,20 @@ function selectedEntries(data, selections) {
         return {file:suggested.file, roles:roles.length ? roles : ['other'], root};
     });
 }
-async function call(vscode, repo, operation, input, execute = run, storage) {
+function validateEntries(data, entries){
+    if(!Array.isArray(entries)||entries.length!==data.structure.length)throw new Error('文件角色方案必须覆盖当前全部 TeX 文件。');
+    const facts=Object.fromEntries(data.structure.map(item=>[item.file,item])),seen=new Set();
+    for(const item of entries){
+        if(!item||!Object.hasOwn(facts,item.file)||seen.has(item.file)||!Array.isArray(item.roles)||!item.roles.length||new Set(item.roles).size!==item.roles.length||item.roles.some(role=>!['manuscript','chapter','response','review','template','other'].includes(role))||item.root!==null&&item.root!==item.file&&!data.roots.includes(item.root))throw new Error('文件角色方案包含无效或越界文件。');
+        if(item.root&&item.root!==item.file&&!facts[item.root]?.documentclass)throw new Error('所选编译入口不能独立编译。');
+        seen.add(item.file);
+    }
+}
+async function call(vscode, repo, operation, input, execute = run, storage, resetToken) {
     const cfg = vscode.workspace.getConfiguration('localLatex');
     const python = cfg.get('pythonPath') || require('./tools').discover(k => cfg.get(k)).found.pythonPath;
     if (!python) throw new Error('文件角色识别需要 Python 3.12+，请先配置本地工具。');
-    return JSON.parse(await execute(python, ['-X', 'utf8', path.join(__dirname, 'document_roles.py'), '--project', repo, ...(storage ? ['--storage', storage] : []), operation], repo,
+    return JSON.parse(await execute(python, ['-X', 'utf8', path.join(__dirname, 'document_roles.py'), '--project', repo, ...(storage ? ['--storage', storage] : []), ...(resetToken ? ['--reset-token',resetToken] : []), operation], repo,
         input === undefined ? undefined : JSON.stringify(input)));
 }
 function structuralText(text) {
@@ -104,7 +113,7 @@ function activate(context, vscode = require('vscode'), execute = run) {
             && path.extname(doc.uri.fsPath).toLowerCase() === '.tex')
             throw new Error('请先保存项目内的 TeX 编辑，再确认文件角色；未覆盖任何内容。');
     }
-    async function confirm(repo) {
+    async function confirm(repo, requestedPlan, persistConfirmed) {
         if (!trusted()) throw new Error('请先信任该本地论文文件夹。');
         if (prompting) return;
         prompting = true;
@@ -112,23 +121,36 @@ function activate(context, vscode = require('vscode'), execute = run) {
             clean(repo);
             const data = await scan(repo);
             if (!data.structure.length) return;
-            const panel = vscode.window.createWebviewPanel('texscholarFileRoles', '论文文件角色', vscode.ViewColumn.One, {enableScripts:true});
-            const selection = new Promise(resolve => {
-                panel.onDidDispose(() => resolve());
-                panel.webview.onDidReceiveMessage(message => {
-                    if (message?.type === 'save') {resolve(message.selections);panel.dispose();}
-                    if (message?.type === 'cancel') panel.dispose();
+            let selections;
+            if(requestedPlan){
+                if(!Array.isArray(requestedPlan.files)||requestedPlan.previous_owner!==data.owner||requestedPlan.revision!==data.revision||JSON.stringify(requestedPlan.structure)!==JSON.stringify(data.structure)||JSON.stringify(requestedPlan.previous_files)!==JSON.stringify(data.files))
+                    throw new Error('文件角色预览已过期或不完整；请重新读取后确认。');
+                validateEntries(data,requestedPlan.files);
+                const answer=await vscode.window.showWarningMessage(`请确认将论文文件角色保存为以下内容：\n项目：${repo}\n${requestedPlan.files.map(item=>`${item.file}：${item.roles.join('、')}；编译入口 ${item.root||'不编译'}`).join('\n')}`,{modal:true},'确认保存');
+                if(answer!=='确认保存')return {status:'cancelled',saved:false};
+                selections=Object.fromEntries(Object.keys(PRIMARY).map(role=>[role,requestedPlan.files.filter(item=>item.roles.includes(role)).map(({file,root})=>({file,root}))]));
+            } else {
+                const panel = vscode.window.createWebviewPanel('texscholarFileRoles', '论文文件角色', vscode.ViewColumn.One, {enableScripts:true});
+                const selection = new Promise(resolve => {
+                    panel.onDidDispose(() => resolve());
+                    panel.webview.onDidReceiveMessage(message => {
+                        if (message?.type === 'save') {resolve(message.selections);panel.dispose();}
+                        if (message?.type === 'cancel') panel.dispose();
+                    });
                 });
-            });
-            panel.webview.html = rolePage(data);
-            const selections = await selection;
+                panel.webview.html = rolePage(data);
+                selections = await selection;
+            }
             if (!selections) return;
             const entries = selectedEntries(data, selections);
             const ownerChoice = {file:data.owner || entries.find(e => e.roles.includes('manuscript'))?.file || entries[0].file};
+            if(requestedPlan&&requestedPlan.owner!==ownerChoice.file)throw new Error('角色确认中的拥有文件与已选正文不一致；未保存。');
             clean(repo);
             const owner = path.join(repo, ownerChoice.file), raw = await fs.readFile(owner);
-            const result = await call(vscode, repo, 'save', {owner: ownerChoice.file, previous_owner: data.owner,
-                previous_files: data.files, owner_sha256: crypto.createHash('sha256').update(raw).digest('hex'), structure: data.structure, files: entries, revision:data.revision}, execute, context.globalStorageUri?.fsPath);
+            const owner_sha256=crypto.createHash('sha256').update(raw).digest('hex');
+            if(requestedPlan&&owner_sha256!==requestedPlan.owner_sha256)throw new Error('确认期间拥有文件已变化；请重新读取，未保存角色。');
+            const spec={owner:ownerChoice.file,previous_owner:data.owner,previous_files:data.files,owner_sha256,structure:data.structure,files:entries,revision:data.revision};
+            const result = persistConfirmed ? await persistConfirmed(spec) : await call(vscode, repo, 'save', spec, execute, context.globalStorageUri?.fsPath);
             notifications.delete(repo);
             vscode.window.showInformationMessage('论文文件角色已保存。');
             return result;
@@ -180,12 +202,16 @@ function activate(context, vscode = require('vscode'), execute = run) {
     const handle = (file, force) => changed(file, force).catch(error => vscode.window.showErrorMessage(error.message));
     context.subscriptions.push(watcher, watcher.onDidChange(file => handle(file, false)), watcher.onDidCreate(file => handle(file, true)), watcher.onDidDelete(file => handle(file, true)),
         vscode.workspace.onDidChangeWorkspaceFolders(() => initialize().catch(error => vscode.window.showErrorMessage(error.message))),
-        vscode.commands.registerCommand('localLatex.confirmFileRoles', async requested => {
+        vscode.commands.registerCommand('localLatex.confirmFileRoles', async (requested, resetToken) => {
             const folders = (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file');
             const folder = requested ? folders.find(f => require('./tools').samePath(f.uri.fsPath, requested)) : folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({placeHolder: '选择要识别文件角色的论文项目'});
-            if (folder) try {return await confirm(folder.uri.fsPath);} catch (error) {vscode.window.showErrorMessage(error.message);}
+            if (folder) try {return await confirm(folder.uri.fsPath,undefined,resetToken ? spec=>call(vscode,folder.uri.fsPath,'save',spec,execute,context.globalStorageUri?.fsPath,resetToken) : undefined);} catch (error) {vscode.window.showErrorMessage(error.message);}
         }));
+    require('./plugin_control').registerRoles(context,(root,spec)=>confirm(root,spec,async confirmed=>{
+        if(JSON.stringify(confirmed)!==JSON.stringify(spec))throw new Error('确认后的角色方案与预览不一致；未保存。');
+        return call(vscode,root,'save',confirmed,execute,context.globalStorageUri?.fsPath);
+    }));
     return {ready: initialize().catch(error => vscode.window.showErrorMessage('文件角色识别未完成：' + error.message)), confirm,
         whenIdle: () => chain};
 }
-module.exports = {activate, confirmedRoot, structuralText, call, LABELS};
+module.exports = {activate, confirmedRoot, structuralText, call, LABELS, rolePage, selectedEntries};

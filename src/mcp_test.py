@@ -15,6 +15,187 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_ai_workflow_tools_are_registered_with_explicit_contracts(self):
+        import re
+        manifest=json.loads((Path(__file__).parent.parent/'package.json').read_text(encoding='utf-8'))
+        self.assertGreater(len(manifest['contributes']['commands']),0)
+        tools={name:(description,schema,read) for name,description,schema,read in TOOLS}
+        self.assertEqual(len(tools),len(TOOLS),'MCP tool names are unique.')
+        for name,(description,schema,read) in tools.items():
+            self.assertTrue(description.strip(),name)
+            self.assertEqual(schema['type'],'object',name)
+            self.assertFalse(schema.get('additionalProperties',True),name)
+            self.assertIn(read,(True,False),name)
+        self.assertIn('request_project_reset',tools)
+        self.assertIn('check_plugin_updates',tools)
+        self.assertIn('request_plugin_update_install',tools)
+        self.assertIn('request_review_decision',tools)
+        self.assertIn('manage_writing_setup',tools)
+        self.assertIn('open_plugin_view',tools)
+        self.assertIn('submit_options',tools)
+        self.assertNotIn('execute_command',tools)
+
+    def test_plugin_update_read_and_install_request_use_exact_version_and_author_gate(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server()
+        release={'tag_name':'v99.1.2','html_url':'https://github.com/zlinkw/texscholar/releases/tag/v99.1.2','draft':False,'prerelease':False}
+        with patch('update_check.latest',return_value=release):
+            current=server.call('check_plugin_updates',{'project':str(self.root)})
+        self.assertEqual(current['status'],'update_available')
+        self.assertEqual(current['latest'],'99.1.2')
+        seen=[]
+        host=SimpleNamespace(plugin_operation=lambda operation:seen.append(operation) or {'status':'cancelled','version':'99.1.2'})
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('request_plugin_update_install',{'project':str(self.root),'version':'99.1.2'})
+        self.assertEqual(result['status'],'cancelled')
+        self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[{'action':'request_plugin_update','version':'99.1.2'}])
+
+    def test_management_uses_control_connection_without_source_reservation(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        seen=[]
+        host=SimpleNamespace(management_operation=lambda method:seen.append(method) or {'status':'cancelled'},
+                             editor_command=lambda operation:seen.append(operation) or {'status':'cancelled'})
+        server=self.server()
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            for name in ('read_editor_host','request_editor_recovery','request_project_reset'):
+                self.assertEqual(server.call(name,{'project':str(self.root)})['status'],'cancelled')
+                self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,['status','recover','reset'])
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('compile_project_file',{'project':str(self.root),'file':'main.tex','expected_version':4,'expected_sha256':'a'*64})
+            self.assertEqual(result['status'],'cancelled')
+            self.assertTrue(constructor.call_args.kwargs['reserve'] is False)
+        self.assertEqual(seen[-1],{'action':'save_build','file':'main.tex','expected_version':4,'expected_sha256':'a'*64})
+
+    def test_question_source_navigation_uses_explicit_question_through_editor_host(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();seen=[]
+        host=SimpleNamespace(editor_command=lambda operation:seen.append(operation) or {'status':'located','file':'review.txt','start':7,'end':21})
+        question={'id':'R1-Q2','file':'review.txt','quote':'Exact request.'}
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('locate_review_question_source',{'project':str(self.root),'question':question})
+        self.assertEqual(result['status'],'located')
+        self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[{'action':'locate_question','question':question}])
+
+    def test_write_file_roles_uses_registered_author_confirmation_channel(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();root=self.root
+        main=root/'main.tex';main.write_text('\\documentclass{article}\n\\begin{document}x\\end{document}\n',encoding='utf-8')
+        state=server.call('read_file_roles',{'project':str(root)})
+        spec={'owner':'main.tex','previous_owner':state['owner'],'previous_files':state['files'],'owner_sha256':state['file_sha256']['main.tex'],
+              'structure':state['structure'],'files':[{'file':'main.tex','roles':['manuscript'],'root':'main.tex'}, {'file':'reply.tex','roles':['response'],'root':'reply.tex'}],'revision':state['revision']}
+        seen=[];host=SimpleNamespace(editor_command=lambda operation:seen.append(operation) or {'status':'cancelled','saved':False})
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('write_file_roles',{'project':str(root),'spec':spec})
+        self.assertEqual(result['status'],'cancelled');self.assertFalse(result['saved'])
+        self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[{'action':'confirm_roles','spec':spec}])
+
+    def test_question_source_tool_is_listed_once_with_explicit_identity(self):
+        rows=[row for row in TOOLS if row[0]=='locate_review_question_source']
+        self.assertEqual(len(rows),1)
+        _,description,arguments,_=rows[0]
+        self.assertIn('never guesses',description)
+        self.assertEqual(arguments['required'],['project','question'])
+
+    def test_task_material_mcp_routes_through_registered_editor_without_source_reservation(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();seen=[]
+        host=SimpleNamespace(editor_command=lambda operation:seen.append(operation) or {'status':'completed','persisted':False})
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('manage_task_materials',{'project':str(self.root),'method':'add','file':'main.tex','expected_editor_version':9,'expected_editor_sha256':'a'*64,'start':1,'end':4})
+        self.assertEqual(result['status'],'completed');self.assertFalse(result['persisted'])
+        self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[{'action':'task_materials','method':'add','file':'main.tex','expected_editor_version':9,'expected_editor_sha256':'a'*64,'start':1,'end':4}])
+
+    def test_setup_and_view_tools_use_the_registered_host_without_review_reservation(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();seen=[]
+        host=SimpleNamespace(plugin_operation=lambda operation:seen.append(('plugin',operation)) or {'status':'cancelled'},
+                             editor_command=lambda operation:seen.append(('editor',operation)) or {'status':'command_returned'})
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            with self.assertRaises(ToolConflict):
+                server.call('manage_writing_setup',{'project':str(self.root),'method':'apply'})
+            self.assertEqual(server.call('manage_writing_setup',{'project':str(self.root),'method':'restore'})['status'],'cancelled')
+            self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+            self.assertEqual(server.call('open_plugin_view',{'project':str(self.root),'view':'reviews'})['status'],'command_returned')
+            self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[('plugin',{'action':'manage_setup','method':'restore'}),
+                               ('editor',{'action':'show_plugin_view','view':'reviews'})])
+
+
+    def test_archive_tools_forward_explicit_selection_and_actual_status(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();seen=[]
+        def operation(value):
+            seen.append(value)
+            return {'status':'cancelled'}
+        host=SimpleNamespace(plugin_operation=operation)
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            for name,method in [('list_submission_files','list'),('export_submission','export_submission'),
+                                ('export_review_snapshot','export_snapshot'),('restore_review_snapshot','restore_snapshot'),
+                                ('checkpoint_accepted_results','finish_review')]:
+                arguments={'project':str(self.root),'destination':str(self.root.parent/'output.zip'),
+                           'documents':['main.tex'],'files':['main.tex'],'archive':str(self.root.parent/'private.zip'),
+                           'owner':'.codex-review/state.json','purpose':'记录已接收成果'}
+                result=server.call(name,arguments)
+                self.assertEqual(result['status'],'cancelled')
+                self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+                self.assertEqual(seen[-1]['method'],method)
+                self.assertEqual(seen[-1]['files'],['main.tex'])
+
+    def test_project_backup_routes_to_git_backup_with_explicit_scope_and_purpose(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();seen=[]
+        host=SimpleNamespace(plugin_operation=lambda operation:seen.append(operation) or {'status':'cancelled','files':['main.tex']})
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('backup_project',{'project':str(self.root),'files':['main.tex'],'purpose':'保存作者修改'})
+        self.assertEqual(result['status'],'cancelled')
+        self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[{'action':'archive','method':'backup_project','files':['main.tex'],'purpose':'保存作者修改'}])
+
+    def test_checkpoint_routes_exact_owner_and_purpose_to_review_backup(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        server=self.server();seen=[]
+        host=SimpleNamespace(plugin_operation=lambda operation:seen.append(operation) or {'status':'cancelled'})
+        with patch('review_host_client.HostSession',return_value=nullcontext(host)) as constructor:
+            result=server.call('checkpoint_accepted_results',{'project':str(self.root),'owner':'.codex-review/state.json','purpose':'保存已接收成果'})
+        self.assertEqual(result['status'],'cancelled')
+        self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
+        self.assertEqual(seen,[{'action':'archive','method':'finish_review','purpose':'保存已接收成果','owner':'.codex-review/state.json'}])
+
+    def test_project_terminology_reads_manual_edits_without_history(self):
+        server=self.server();args={'project':str(self.root)}
+        self.assertEqual(server.call('read_terminology',args)['terms'],[])
+        directory=self.root/'.codex-review'
+        self.assertFalse((directory/'terminology.json').exists())
+        directory.mkdir(exist_ok=True)
+        file=directory/'terminology.json'
+        term={'preferred':'feature alignment','meaning':'Align feature representations','scope':'method','source':'author','variants':['tissue alignment']}
+        file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
+        first=server.call('read_terminology',args)
+        self.assertEqual(first['terms'],[term])
+        term['scope']='method and response'
+        file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
+        current=server.call('read_context',{**args,'state':'reply.tex'})['terminology']
+        self.assertEqual(current['terms'],[term])
+        self.assertNotEqual(current['sha256'],first['sha256'])
+        self.assertEqual(list(directory.glob('terminology*')),[file])
+        file.write_text('{broken',encoding='utf-8')
+        with self.assertRaisesRegex(Conflict,'UTF-8 JSON'):
+            server.call('read_terminology',args)
+
     def test_batch_writer_timeout_keeps_prior_saved_result_without_replay(self):
         from contextlib import contextmanager
         from types import SimpleNamespace
@@ -191,7 +372,11 @@ class MCP(unittest.TestCase):
         spec_roles={'owner':owner,'files':entries,'structure':roles['structure'],'revision':roles['revision'],
             'previous_owner':owner,'previous_files':entries,'owner_sha256':roles['file_sha256'][owner]}
         spec_roles['previous_owner']=roles['owner']; spec_roles['previous_files']=roles['files']
-        server.call('write_file_roles',{'project':str(self.root),'spec':spec_roles})
+        from review_host_test_support import FakeHostSession
+        host=FakeHostSession(self.root)
+        host.editor_command=lambda operation:save_roles(self.root,operation['spec'],server.registrations.parent)
+        with patch('review_host_client.HostSession',return_value=host):
+            server.call('write_file_roles',{'project':str(self.root),'spec':spec_roles})
         r=review(); context=server.call('read_context',{'project':str(self.root),'files':['main.tex']})
         source=r.read('main.tex'); point=source.index('\\end{document}')
         spec={'file':'main.tex','kind':'slot','start':point,'end':point,'source_revision':r.source_digest(source)}
@@ -1071,7 +1256,11 @@ class MCP(unittest.TestCase):
                 'owner_sha256':data['file_sha256']['main.tex'], 'structure':data['structure'],
                 'files':[{k: item[k] for k in ('file','roles','root')} for item in data['suggested']], 'revision':data['revision']}
         before = owner.read_bytes()
-        saved = server.call('write_file_roles', {**base, 'spec':spec})
+        from review_host_test_support import FakeHostSession
+        host=FakeHostSession(self.root)
+        host.editor_command=lambda operation:save_roles(self.root,operation['spec'],server.registrations.parent)
+        with patch('review_host_client.HostSession',return_value=host):
+            saved = server.call('write_file_roles', {**base, 'spec':spec})
         self.assertEqual(saved['revision'], 1)
         self.assertEqual(owner.read_bytes(), before)
         self.assertEqual(server.call('read_file_roles', base)['authority'], 'paper')
@@ -1234,6 +1423,8 @@ class MCP(unittest.TestCase):
 
     def test_mcp_reads_explicitly_linked_background_after_role_confirmation(self):
         from paper_background import link, write, write_roles
+        from review_host_test_support import FakeHostSession
+        from unittest.mock import patch
         server = self.server(); storage = server.registrations.parent
         old = self.root / 'old-position'; old.mkdir()
         entry = {'kind':'background','text':'保留原论文背景','evidence':'author','source':''}
@@ -1241,7 +1432,8 @@ class MCP(unittest.TestCase):
         record = {'owner':'main.tex','files':[{'file':'main.tex','roles':['manuscript'],'root':None}],'structure':[]}
         write_roles(storage, self.root, 'reply.tex', 0, record)
         link(storage, self.root, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])
-        result = server.call('read_paper_background', {'project':str(self.root),'state':'reply.tex'})
+        with patch('review_host_client.HostSession', lambda root, **kwargs: FakeHostSession(root, storage=storage)):
+            result = server.call('read_paper_background', {'project':str(self.root),'state':'reply.tex'})
         self.assertEqual(result['entries'], [entry])
 
     def test_explicit_background_link_shares_one_revision_without_overwriting_target(self):

@@ -22,6 +22,7 @@ function selectedScope(editor, folder, selection = editor.selection) {
         left: Array.from(source.body.slice(0, start)).slice(-120).join(''), right: Array.from(source.body.slice(end)).slice(0, 120).join('')}]};
 }
 const materials = [];
+let nextMaterialId = 1;
 function selectedMaterial(editor, folder, selection) {
     const file=editor.document.uri.fsPath, ext=path.extname(file).toLowerCase();
     if (selection.isEmpty) throw new Error('请先明确选择需要加入的文字。');
@@ -45,6 +46,46 @@ function materialRequest(project, entries=projectMaterials(project)) {
 }
 function projectMaterials(project) {return materials.filter(item=>item.project===project);}
 function consumeMaterials(entries) {for (const entry of entries) {const index=materials.indexOf(entry);if(index>=0) materials.splice(index,1);}}
+function manageMcpMaterial(vscode, root, operation) {
+    const current=projectMaterials(root);
+    if(operation.method==='list')return {project:root,materials:current.map((item,index)=>({id:item.id,position:index+1,kind:item.kind,...item.value}))};
+    if(operation.method==='add'){
+        if(typeof operation.file!=='string'||!Number.isSafeInteger(operation.expected_editor_version)||typeof operation.expected_editor_sha256!=='string'||!Number.isSafeInteger(operation.start)||!Number.isSafeInteger(operation.end))throw new Error('添加材料需要文件、当前版本、SHA-256 和明确的字符范围。');
+        const file=path.resolve(root,operation.file),relative=path.relative(root,file);
+        if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative)||relative.split(path.sep).some(part=>['.git','.codex-review','.latex-build','node_modules','clean_dir'].includes(part.toLowerCase())))throw new Error('材料必须是当前项目内可读的源文件。');
+        const fs=require('node:fs');
+        if(!fs.lstatSync(file).isFile()||fs.lstatSync(file).isSymbolicLink())throw new Error('材料必须是项目内普通文件。');
+        const realRoot=fs.realpathSync(root),realFile=fs.realpathSync(file),realRelative=path.relative(realRoot,realFile);
+        if(!realRelative||realRelative==='..'||realRelative.startsWith('..'+path.sep)||path.isAbsolute(realRelative))throw new Error('材料实际路径越出项目。');
+        const doc=(vscode.workspace.textDocuments||[]).find(item=>item.uri.scheme==='file'&&require('./tools').samePath(item.uri.fsPath,file));
+        if(!doc||doc.isClosed||doc.languageId!=='latex'&&!/\.(?:tex|txt|md|csv|json|log|bib|sty|cls)$/i.test(file))throw new Error('请先在 VS Code 打开受支持的材料文件。');
+        const crypto=require('node:crypto'),hash=crypto.createHash('sha256').update(doc.getText(),'utf8').digest('hex');
+        if(doc.version!==operation.expected_editor_version||hash!==operation.expected_editor_sha256)throw new Error('材料缓冲区已变化，请重新读取后再选择。');
+        const folder=(vscode.workspace.workspaceFolders||[]).find(item=>item.uri.scheme==='file'&&require('./tools').samePath(item.uri.fsPath,root));
+        if(!folder)throw new Error('材料项目不属于当前宿主。');
+        if(!Number.isSafeInteger(operation.start)||!Number.isSafeInteger(operation.end)||operation.start<0||operation.end<operation.start)throw new Error('材料范围无效。');
+        const full=doc.getText(),start=Array.from(full).slice(0,operation.start).join('').length,end=Array.from(full).slice(0,operation.end).join('').length;
+        if(start>end||Array.from(full).slice(0,start).join('').length!==operation.start||Array.from(full).slice(0,end).join('').length!==operation.end)throw new Error('材料范围超出当前文件。');
+        const range=new vscode.Range(doc.positionAt(start),doc.positionAt(end));
+        const item=selectedMaterial({document:doc,selection:range,uri:doc.uri},folder,range);
+        const saved={...item,id:String(nextMaterialId++)};materials.push(saved);
+        return {status:'completed',material:{id:saved.id,position:projectMaterials(root).length,kind:saved.kind,...saved.value},source_version:doc.version,source_sha256:hash,persisted:false};
+    }
+    if(operation.method==='remove'||operation.method==='move'){
+        if(typeof operation.id!=='string'||!operation.id)throw new Error('请指定当前材料编号。');
+        const item=current.find(value=>value.id===operation.id);
+        if(!item)throw new Error('任务材料已变化，请重新读取清单。');
+        const index=materials.indexOf(item),position=current.indexOf(item);
+        if(operation.method==='remove')materials.splice(index,1);
+        else {
+            if(!['up','down'].includes(operation.direction))throw new Error('材料移动方向无效。');
+            const other=current[position+(operation.direction==='up'?-1:1)];
+            if(other){const otherIndex=materials.indexOf(other);[materials[index],materials[otherIndex]]=[materials[otherIndex],materials[index]];}
+        }
+        return {status:'completed',materials:projectMaterials(root).map((value,i)=>({id:value.id,position:i+1,kind:value.kind,...value.value})),persisted:false};
+    }
+    throw new Error('任务材料操作无效。');
+}
 async function manageMaterials(vscode, folder) {
     while (true) {
         const list=projectMaterials(folder.uri.fsPath);
@@ -112,4 +153,4 @@ function activate(context, vscode = require('vscode'), registrationReady) {
     }));
     return onboarding;
 }
-module.exports = {activate, selectedScope, selectedMaterial, materialRequest, projectMaterials, consumeMaterials, manageMaterials};
+module.exports = {activate, selectedScope, selectedMaterial, materialRequest, projectMaterials, consumeMaterials, manageMaterials, manageMcpMaterial};

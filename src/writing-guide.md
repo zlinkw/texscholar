@@ -1,6 +1,6 @@
 # TeXScholar：供作者与 Codex 使用的论文写作规则
 
-适用新论文、章节撰写、润色、图表说明、投稿准备和审稿意见回复。先读取真实源文件、论文资料中的作者约定、相关局部注释及已有唯一审核状态；旧源码规则在明确迁移前仍须读取。作者最新要求和既有项目规则优先；已安装的科研写作 SKILL 继续按需加载。本指南是可分享的通用起点，不包含作者的真实论文或私人全局 AGENTS。不要求修改全局 SKILL；三方案和插件操作协议由同目录 collaboration-guide.md 统一维护。插件仍以 VSIX 安装，内置本地 MCP 供 Codex 从新会话发现工具；论文任务先调用 read_context，再使用 propose_options/rework_options。MCP 不向 AI 提供作者接收或 Git 推送工具。
+适用新论文、章节撰写、润色、图表说明、投稿准备和审稿意见回复。先读取真实源文件、论文资料中的作者约定、相关局部注释及已有唯一审核状态；旧源码规则在明确迁移前仍须读取。作者最新要求和既有项目规则优先；已安装的科研写作 SKILL 继续按需加载。本指南是可分享的通用起点，不包含作者的真实论文或私人全局 AGENTS。不要求修改全局 SKILL；三方案和插件操作协议由同目录 collaboration-guide.md 统一维护。插件仍以 VSIX 安装，内置本地 MCP 供 Codex 从新会话发现工具；论文任务先调用 read_context，再使用 propose_options/rework_options。AI 不能代替作者批准候选；request_review_decision 仅在 VS Code 请求作者确认具体项与方案，按实际回执判断接收、拒绝或取消。Git 备份仍遵循单独授权。
 
 ## 科学与修改边界
 
@@ -78,3 +78,17 @@
 日常论文修改使用内置 MCP read_context、propose_options、rework_options 和 submit_options；先按目标编号／文件获取实际状态和适用规则，直接校验保存，不重复读 CLI 帮助或要求额外预览。成功回执可连续写入，失败按返回的具体恢复动作核对，不手改 DATA 或对象文件。批量提交保留已成功项，不能重放整批；编号和候选以实际回执为准。空稿或模板起步时，保留模板并用 prepare_block 在明确章节创建外置 slot，再通过候选接口追加正文；后续 AI 内容持续通过插件追加，不直接改正文或插入标记。源码维护工具 source_review.py、review_checkpoint.py 和 backup.js 不依赖个人 SKILL，但不是日常 MCP 任务的额外步骤；作者接收与成果备份继续由对应授权入口执行。未决批注和局部注释是继续依据，不另造跟踪文件。
 
 处理此前内容的批注时，先按需读取当前保存正文、候选和相关稳定块，理解并保留原要求，再重新精确定位；旧偏移不能直接用于新文字。无法唯一定位时说明冲突并保留要求，定位后沿原编号返修为待审候选，不自动接收或关闭批注。
+
+
+## 项目术语库
+
+侧栏“当前论文术语库”打开本项目 .codex-review/terminology.json。人工使用编辑器修改并保存；AI 先用 read_terminology 读取，再以返回的 sha256 调用 write_terminology。两者维护同一个文件，不新增历史副本；人工未保存或磁盘已变化时 AI 写入会停止。terms 数组中每项使用 preferred（首选表达）、meaning（科学含义）、scope（适用范围）、source（作者约定或实际来源）和 variants（需核对的其他表达）。空词表为 {"terms":[]}。
+
+AI 撰写前通过 read_context 或 read_terminology 读取最新已保存词表；保存候选前核对完整表达的对象、操作、层级、条件和证据，并核对关联回复。不同含义不强行合并；新术语须说明必要区别与来源。作者尚未确认的表达不能冒充作者约定。词表不是科学证据，不自动替换正文、审稿人原话、精确引文、正式名称或数学符号。人工未保存时先处理编辑器里的改动，不能用磁盘旧内容覆盖。
+
+
+### 编辑器与导出工具
+
+通过 read_plugin_settings 读取设置及作用域；update_plugin_setting 携带刚读取的完整 expected 记录，只改作者要求的项。inspect_editor_environment 返回本机工具和配套扩展状态，read_ai_setup_prompt 返回内置配置说明，不自动安装或发送。审核页面使用 read_editor_review 返回的准确 target 打开、定位或更新 PDF，打开页面不隐式触发定位。
+
+投稿先调用 list_submission_files，再把明确的 files、documents 和项目外新 ZIP 路径交给 export_submission。压缩包包含干净源码与同源最终 PDF，不包含插件维护数据。status 为 source_changed 时需核对后重新导出，不当成最终交付。export_review_snapshot/restore_review_snapshot 用于私有审核备份与新目录恢复，保留作者确认；取消不算成功，不上传快照。

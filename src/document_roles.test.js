@@ -61,6 +61,20 @@ test('three fixed roles save together with same-file defaults and preserve custo
     await assert.rejects(f.ui.confirm(f.root), /项目内/);
 });
 
+test('MCP file-role changes require explicit confirmation before persistence',async()=>{
+    const f=await fixture(true,true),saved=[];
+    f.selectionHook=model=>model.selections;
+    const data=await require('./document_roles').call(f.vscode,f.root,'scan',undefined,f.execute,path.join(f.root,'profile'));
+    const spec={owner:data.owner||'arbitrary.tex',previous_owner:data.owner,previous_files:data.files,owner_sha256:require('node:crypto').createHash('sha256').update(await fs.readFile(path.join(f.root,data.owner||'arbitrary.tex'))).digest('hex'),structure:data.structure,files:data.suggested,revision:data.revision};
+    f.vscode.window.showWarningMessage=async()=> '确认保存';
+    const result=await f.ui.confirm(f.root,spec,async value=>{saved.push(value);return {saved:true};});
+    assert.equal(result.saved,true);assert.equal(saved.length,1);
+    f.vscode.window.showWarningMessage=async()=>undefined;
+    const cancelled=await f.ui.confirm(f.root,spec,async value=>{saved.push(value);return {saved:true};});
+    assert.equal(cancelled.status,'cancelled');assert.equal(saved.length,1);
+    assert.equal(await fs.readFile(f.file,'utf8'),f.text);
+});
+
 test('confirmation stores roles in profile without injecting source comments', async () => {
     const f = await fixture(true, true);
     await f.ui.confirm(f.root);

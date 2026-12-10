@@ -16,6 +16,104 @@ function fixture() {
     const pipe = process.platform === 'win32' ? '\\\\.\\pipe\\ts-registry-test-' + suffix : path.join(root, 'socket');
     return {root, pipe, journal:path.join(root, 'host-lifecycle.json')};
 }
+
+test('plugin settings retain scope and reject stale or unsaved author changes', async () => {
+    const {execute:executeControl}=require('./plugin_control');
+    const execute=(...args)=>executeControl(...args,()=>true);
+    const root=fixture().root, values=new Map(), changes=[];
+    const config={get:key=>values.get(key),inspect:key=>({globalValue:values.get(key)}),update:async(key,value,target)=>{changes.push({key,value,target});values.set(key,value);}};
+    const vscode={ConfigurationTarget:{Global:1,Workspace:2,WorkspaceFolder:3},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],textDocuments:[],getConfiguration:()=>{const snapshot=new Map(values);return {get:key=>snapshot.get(key),inspect:key=>({globalValue:snapshot.get(key)}),update:config.update};}}};
+    vscode.extensions={getExtension:id=>id==='james-yu.latex-workshop'?{isActive:true,packageJSON:{version:'fixture'}}:undefined};
+    const environment=await execute(vscode,{},root,{action:'inspect_environment'});
+    assert.equal(environment.extensions.find(row=>row.id==='james-yu.latex-workshop').version,'fixture');
+    assert.equal(environment.extensions.find(row=>row.id==='tecosaur.latex-utilities').installed,false);
+    const prompt=await execute(vscode,{},root,{action:'read_setup_prompt'});
+    assert.match(prompt.text,/TeXScholar/);assert.equal(changes.length,0);
+    const key='localLatex.translation.autoTranslate';values.set(key,true);
+    const read=async()=> (await execute(vscode,{},root,{action:'read_settings'})).settings.find(row=>row.key===key);
+    const expected=await read();
+    const result=await execute(vscode,{},root,{action:'update_setting',key,scope:'global',value:false,expected});
+    assert.equal(result.setting.value,false);assert.equal(changes[0].target,1);
+    await assert.rejects(execute(vscode,{},root,{action:'update_setting',key,scope:'global',value:true,expected}),/设置已变化/);
+    vscode.workspace.textDocuments=[{isDirty:true,uri:{fsPath:path.join(root,'.vscode','settings.json')}}];
+    await assert.rejects(execute(vscode,{},root,{action:'update_setting',key,scope:'global',value:true,expected:await read()}),/未保存/);
+    assert.equal(changes.length,1);
+});
+
+test('editor build resolves an explicit project-relative TeX path and rejects traversal before saving',async()=>{
+    const {execute}=require('./plugin_control'),root=fixture().root,file=path.join(root,'main.tex');fs.writeFileSync(file,'\\documentclass{article}\n');
+    const commands=[],doc={uri:{scheme:'file',fsPath:file},languageId:'latex',version:4,isDirty:false,getText:()=> '\\documentclass{article}\n',save:async()=>true};
+    const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],textDocuments:[doc],getWorkspaceFolder:()=>vscode.workspace.workspaceFolders[0]},
+        commands:{executeCommand:async(...args)=>commands.push(args)}};
+    const sha=crypto.createHash('sha256').update(doc.getText()).digest('hex');
+    const result=await execute(vscode,{},root,{action:'save_build',file:'main.tex',expected_version:4,expected_sha256:sha},()=>true);
+    assert.equal(result.status,'build_command_returned');assert.equal(result.file,'main.tex');assert.equal(commands[0][0],'latex-workshop.build');
+    await assert.rejects(execute(vscode,{},root,{action:'save_build',file:'../escape.tex',expected_version:4,expected_sha256:sha},()=>true),/当前项目内/);
+    assert.equal(commands.length,1);
+});
+
+test('plugin writing setup requires author confirmation and uses the existing setup owner', async () => {
+    const {activate}=require('./setup'), {openRegistry}=require('./review_host_registry');
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    const context={subscriptions:[],globalState:{get:(_key,fallback)=>fallback,update:async()=>{}},workspaceState:{get:()=>undefined}};
+    const handlers=new Map(), calls=[];
+    const config={get:(_key,fallback)=>fallback,inspect:()=>({defaultValue:null}),update:async(...args)=>calls.push(args)};
+    const vscode={ConfigurationTarget:{Global:1},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:f.root}}],getConfiguration:()=>config,
+        onDidChangeWorkspaceFolders:()=>({dispose(){}}),onDidChangeConfiguration:()=>({dispose(){}}),createFileSystemWatcher:()=>({dispose(){},onDidCreate:()=>({dispose(){}})}),findFiles:async()=>[]},
+        commands:{registerCommand:(id,fn)=>(handlers.set(id,fn),{dispose(){}}),executeCommand:async()=>undefined},extensions:{onDidChange:()=>({dispose(){}}),getExtension:()=>undefined},
+        window:{createOutputChannel:()=>({appendLine(){},show(){},dispose(){}}),showWarningMessage:async()=>undefined,showErrorMessage:m=>{throw Error(m);}}};
+    try {
+        await activate(context,vscode);
+        const {execute}=require('./plugin_control');
+        const run=()=>execute(vscode,context,f.root,{action:'manage_setup',method:'apply',full:false,force:false},()=>true);
+        assert.equal((await run()).status,'cancelled');
+        assert.equal(calls.length,0);
+        vscode.window.showWarningMessage=async()=> '确认执行';
+        const result=await run();
+        assert.equal(result.status,'completed');
+        assert(calls.length>0);
+        const {registerSetup}=require('./plugin_control');
+        let invoked;
+        registerSetup(context,async(project,operation,authority)=>({project,operation,authorized:authority()}));
+        const managed=await execute(vscode,context,f.root,{action:'manage_setup',method:'restore'},()=>true);
+        assert.equal(managed.authorized,true);assert.equal(managed.project,f.root);assert.equal(managed.operation.method,'restore');
+        assert.deepEqual(await execute(vscode,context,f.root,{action:'show_plugin_view',view:'tools'},()=>true),{status:'command_returned',view:'tools',view_container_id:'texscholarTools'});
+        const invalidView={...vscode,commands:{executeCommand:async()=>{invoked=true;}}};
+        await assert.rejects(execute(invalidView,context,f.root,{action:'show_plugin_view',view:'other'},()=>true),/视图无效/);
+        assert.equal(invoked,undefined);
+    } finally {await host.close();}
+});
+
+test('the registered MCP setup route reaches the single live setup handler for every method', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    const context={subscriptions:[],globalState:{get:(_key,fallback)=>fallback,update:async()=>{}},workspaceState:{get:()=>undefined}};
+    const calls=[],handlers=new Map(),config={get:(_key,fallback)=>fallback,inspect:()=>({defaultValue:null}),update:async(...args)=>calls.push(args)};
+    const vscode={ConfigurationTarget:{Global:1},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:f.root}}],textDocuments:[],getConfiguration:()=>config,
+        onDidChangeWorkspaceFolders:()=>({dispose(){}}),onDidChangeConfiguration:()=>({dispose(){}}),createFileSystemWatcher:()=>({dispose(){},onDidCreate:()=>({dispose(){}})}),findFiles:async()=>[]},
+        commands:{registerCommand:(id,fn)=>(handlers.set(id,fn),{dispose(){}}),executeCommand:async()=>undefined},extensions:{onDidChange:()=>({dispose(){}}),getExtension:()=>undefined},
+        window:{createOutputChannel:()=>({appendLine(){},show(){},dispose(){}}),showWarningMessage:async(...args)=>args.at(-1),showInformationMessage(){},showErrorMessage(){}}};
+    const old={discover:require('./tools').discover,configureEnvironment:require('./tools').configureEnvironment};
+    require('./tools').discover=()=>({found:{pythonPath:null,latexmkPath:null},missing:['pythonPath']});require('./tools').configureEnvironment=()=>{};
+    try {
+        await require('./setup').activate(context,vscode);
+        const received=[];host.onTransaction(async message=>{
+            assert.equal(message.plugin,true);assert.notEqual(message.management,true);
+            received.push(message.operation);
+            return message.operation.action==='manage_setup'
+                ? require('./plugin_control').execute(vscode,context,message.root,message.operation,()=>host.state(message.root)?.eligible===true)
+                : require('./plugin_control').executeCommand(vscode,context,message.root,message.operation,()=>host.state(message.root)?.eligible===true);
+        });
+        const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession\nwith HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as h:\n for method,fields in [('apply',{'full':False,'force':False}),('restore',{}),('refresh_latexmk',{}),('environment',{}),('install_extensions',{'ids':['james-yu.latex-workshop']})]:\n  result=h.plugin_operation({'action':'manage_setup','method':method,**fields});assert result['status'] in ('completed','command_returned','no_owned_recipe'),(method,result)\n assert h.plugin_operation({'action':'manage_setup','method':'apply','full':False,'force':False})['status']=='completed'";
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe],{env:{...process.env,LOCAL_LATEX_TEST_ROOT:process.env.LOCAL_LATEX_TEST_ROOT}});
+ assert.deepEqual(received.map(item=>item.method),['apply','restore','refresh_latexmk','environment','install_extensions','apply']);
+        assert.equal(received.length,6);
+    } catch (error) {
+        throw error;
+    } finally {
+        Object.assign(require('./tools'),old);
+        await host.close();
+    }
+});
 async function operation(pipe, root) {
     const socket = net.createConnection(pipe);
     await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
@@ -27,6 +125,164 @@ async function operation(pipe, root) {
     socket.write(JSON.stringify({id:1,type:'apply-review-transaction',root,state_sha:'a'.repeat(64),commit:'b'.repeat(64)})+'\n');
     return {socket,response};
 }
+
+test('Python plugin operation traverses the registered host and preserves structured failures', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    host.onTransaction(message=>{
+        assert.equal(message.plugin,true);assert.equal(message.operation.action,'read_settings');
+        return {settings:[{key:'localLatex.translation.autoTranslate',value:false}]};
+    });
+    try {
+        const script="import sys; sys.path.insert(0,sys.argv[1]); from review_host_client import HostSession; exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3]) as host:\\n result=host.plugin_operation({'action':'read_settings'})\\n assert result['settings'][0]['value'] is False\")";
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON || 'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+    } finally {await host.close();}
+});
+
+test('Python paper background reads and writes traverse the registered host with revision checks', async () => {
+    const f=fixture(), project=path.join(f.root,'paper');
+    fs.mkdirSync(project);fs.writeFileSync(path.join(project,'reply.tex'),'\\documentclass{article}\n');
+    fs.mkdirSync(path.join(f.root,'storage'));
+    const host=await openRegistry(f.pipe,f.journal);await host.join([project]);
+    host.onTransaction(async message=>{
+        assert.equal(message.plugin,true);assert.equal(message.operation.action,'paper_background');
+        const op=message.operation;
+        const script=op.method==='read'
+            ? "import json,sys;sys.path.insert(0,sys.argv[1]);from paper_background import read;print(json.dumps(read(sys.argv[2],sys.argv[3],sys.argv[4]),ensure_ascii=False))"
+            : "import json,sys;sys.path.insert(0,sys.argv[1]);from paper_background import write;print(json.dumps(write(sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5]),json.loads(sys.argv[6])),ensure_ascii=False))";
+        const args=['-X','utf8','-c',script,path.join(__dirname),path.join(f.root,'storage'),project,op.state];
+        if(op.method==='write')args.push(String(op.revision),JSON.stringify(op.entries));
+        const result=await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',args,{encoding:'utf8'});
+        return JSON.parse(result.stdout);
+    });
+    const script=[
+        'import sys;sys.path.insert(0,sys.argv[1])',
+        'from review_host_client import HostSession',
+        'with HostSession(sys.argv[2],pipe=sys.argv[3]) as h:',
+        " r=h.plugin_operation({'action':'paper_background','method':'read','state':'reply.tex'});assert r['revision']==0 and r['entries']==[]",
+        " w=h.plugin_operation({'action':'paper_background','method':'write','state':'reply.tex','revision':0,'entries':[{'kind':'background','text':'current','evidence':'author','source':''}]});assert w['revision']==1",
+        " assert h.plugin_operation({'action':'paper_background','method':'read','state':'reply.tex'})['entries'][0]['text']=='current'"
+    ].join('\n');
+    try {await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,project,f.pipe],{env:{...process.env,LOCAL_LATEX_TEST_ROOT:process.env.LOCAL_LATEX_TEST_ROOT}});}
+    finally {await host.close();}
+});
+
+test('Python editor command uses a dedicated structured message and fails closed after host generation changes', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    host.onTransaction(async message=>{
+        assert.equal(message.command,true);assert.equal(message.management,false);
+        assert.deepEqual(message.operation,{action:'read_source',file:'paper.tex'});
+        return {text:'Current buffer',version:3,dirty:true};
+    });
+    const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession;exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n result=host.editor_command({'action':'read_source','file':'paper.tex'})\\n assert result['version']==3 and result['dirty'] is True\")";
+    try {
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+    } finally {await host.close();}
+});
+
+test('Python MCP task material operations use the editor command channel without a review reservation',async()=>{
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    host.onTransaction(message=>{assert.equal(message.command,true);assert.equal(message.operation.action,'task_materials');return {status:'completed',persisted:false,materials:[]};});
+    const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession;exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as h: r=h.editor_command({'action':'task_materials','method':'list'});assert r['status']=='completed' and not r['persisted']\")";
+    try{await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);}finally{await host.close();}
+});
+
+test('pending MCP host work leaves the independently checked source writer eligible',async()=>{
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    let started,release;
+    const pendingWork=new Promise(resolve=>{started=resolve;});
+    host.onTransaction(async message=>{
+        assert.equal(message.plugin,true);
+        started();
+        await new Promise(resolve=>{release=resolve;});
+        return {status:'completed'};
+    });
+    const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession;exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3]) as h: assert h.plugin_operation({'action':'read_settings'})['status']=='completed'\")";
+    const invoke=()=>promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+    try{
+        const work=invoke();
+        await pendingWork;
+        assert.equal(host.state(f.root).eligible,true);
+        const reservation=await host.acquire(f.root);
+        await host.check(f.root,reservation.generation);
+        release();
+        await work;
+    }finally{release?.();await host.close();}
+});
+
+test('management reset excludes only its own request and returns after generation change', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    let blocked,release;
+    host.onTransaction(async message=>{
+        if (!message.management) {
+            blocked?.();
+            await new Promise(resolve=>{release=resolve;});
+            return {};
+        }
+        assert.equal(message.method,'reset');
+        assert.equal(message.management,true);
+        await assert.rejects(host.prepareProjectReset(f.root,'unknown-request'),/控制请求无效/);
+        await host.prepareProjectReset(f.root,message.request);
+        await host.completeProjectReset(f.root);
+        return {status:'completed'};
+    });
+    const script="import sys; sys.path.insert(0,sys.argv[1]); from review_host_client import HostSession; exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n result=host.management_operation('reset')\\n assert result['status']=='completed'\")";
+    const invoke=()=>promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+    let pending;
+    try {
+        await invoke();
+        const started=new Promise(resolve=>{blocked=resolve;});
+        pending=await operation(f.pipe,f.root);const response=pending.response;
+        await started;
+        await assert.rejects(invoke(),/已有宿主管理操作正在进行/);
+        release();await response;pending.socket.end();pending=undefined;
+        await invoke();
+        await host.acquire(f.root);
+    } finally {release?.();pending?.socket.destroy();await host.close();}
+});
+
+test('cancelling reset before reservation returns cancellation through both control routes', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    host.onTransaction(async ()=>({status:'cancelled'}));
+    const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession;exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n assert host.management_operation('reset')['status']=='cancelled'\\nwith HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n assert host.editor_command({'action':'reset_project'})['status']=='cancelled'\")";
+    try {
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+        assert.equal(host.state(f.root).resetting,false);
+        await host.acquire(f.root);
+    } finally {await host.close();}
+});
+
+test('editor reset command can acquire and complete its own reset reservation', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    host.onTransaction(async message=>{
+        assert.equal(message.command,true);
+        assert.equal(message.operation.action,'reset_project');
+        await host.prepareProjectReset(message.root,message.request);
+        await host.completeProjectReset(message.root);
+        return {status:'completed'};
+    });
+    const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession;exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n result=host.editor_command({'action':'reset_project'});assert result['status']=='completed'\")";
+    try {
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+        await host.acquire(f.root);
+    } finally {await host.close();}
+});
+
+test('management status can inspect uncertainty but cannot bypass multiple live hosts', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    const peer=await openRegistry(f.pipe,f.journal);await peer.join([f.root]);
+    host.onTransaction(async message=>message.command?{status:'command_received',operation:message.operation}:{status:message.method==='status'?'readable':'not_used',host:host.state(message.root)});
+    const script="import sys; sys.path.insert(0,sys.argv[1]); from review_host_client import HostSession; exec(\"\\n\".join(['with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:', ' result=host.management_operation(\\\"status\\\") if sys.argv[4]==\\\"status\\\" else host.editor_command({\\\"action\\\":\\\"open_pdf\\\",\\\"file\\\":\\\"main.pdf\\\"}); print(result)']))";
+    const invoke=method=>promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe,method]);
+    try {
+        await invoke('status');
+        await assert.rejects(invoke('recover'),/唯一且空闲/);
+        await assert.rejects(invoke('command'),/唯一且空闲/);
+        await peer.disconnect();
+        await invoke('status');
+        await assert.rejects(invoke('command'),/宿主登记有效/);
+        await assert.rejects(host.acquire(f.root),/资格已失效/);
+    } finally {await peer.close();await host.close();}
+});
 
 test('second connected host invalidates a reservation and a lost host fails closed', async () => {
     const f = fixture(), first = await openRegistry(f.pipe, f.journal);
@@ -46,6 +302,85 @@ test('second connected host invalidates a reservation and a lost host fails clos
     await assert.rejects(reopened.acquire(f.root), /资格已失效/);
     await assert.rejects(reopened.resolveStale(f.root), /不满足人工核对条件/);
     await reopened.close();
+});
+
+test('project reset reservation blocks concurrent reviews and is released only on completion', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    try {
+        await host.prepareProjectReset(f.root);
+        await assert.rejects(host.acquire(f.root),/多个宿主|资格已失效/);
+        assert.equal((await host.prepareProjectReset(f.root)).resumed,true);
+        await host.completeProjectReset(f.root);
+        await host.acquire(f.root);
+    } finally {await host.close();}
+});
+
+test('reset reservation permits only its scoped role check and keeps review writes blocked', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    const reservation=await host.prepareProjectReset(f.root);
+    host.onTransaction(async message=>{
+        assert.equal(message.resetRole,true);assert.equal(message.role_plan.kind,'profile-check');
+        await host.checkProjectReset(f.root);
+        return {checked:true};
+    });
+    const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession,HostError;exec(\"with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n assert host.check_reset_roles(sys.argv[4],{'kind':'profile-check'})['checked']\\nwith HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host:\\n try: host.check_reset_roles('wrong',{'kind':'profile-check'})\\n except HostError: pass\\n else: raise AssertionError('wrong token accepted')\\ntry:\\n with HostSession(sys.argv[2],pipe=sys.argv[3]): pass\\nexcept HostError: pass\\nelse: raise AssertionError('normal write admitted')\")";
+    try {
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe,reservation.token]);
+        assert.equal(host.state(f.root).resetting,true);
+        await host.completeProjectReset(f.root);
+        await assert.rejects(host.checkProjectReset(f.root),/资格已变化/);
+    } finally {await host.close();}
+});
+
+test('project reset reservation blocks review writes and releases cleanly on cancel or completion', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    await host.prepareProjectReset(f.root);
+    assert.equal(host.state(f.root).resetting,true);
+    assert.equal(host.state(f.root).eligible,false);
+    const root=process.platform==='win32'?fs.realpathSync(f.root).toLowerCase():fs.realpathSync(f.root);
+    assert.equal(JSON.parse(fs.readFileSync(f.journal,'utf8'))[root].unknown,true,'a host crash during reset must remain blocked after restart');
+    await assert.rejects(host.acquire(f.root),/资格已失效/);
+    assert.equal((await host.prepareProjectReset(f.root)).resumed,true,'the owning host can resume after its durable uncertain marker is written');
+    await host.cancelProjectReset(f.root);
+    assert.equal(host.state(f.root).resetting,false);
+    assert.equal(JSON.parse(fs.readFileSync(f.journal,'utf8'))[root].unknown,false,'cancelling before mutation restores the prior lifecycle state');
+    await host.acquire(f.root);
+    await host.prepareProjectReset(f.root);
+    await host.completeProjectReset(f.root);
+    assert.equal(host.state(f.root).resetting,false);
+    assert.equal(JSON.parse(fs.readFileSync(f.journal,'utf8'))[root].unknown,false,'successful reset commits a usable clean host registration');
+    await host.acquire(f.root);
+    await host.close();
+});
+
+test('an orderly close during reset keeps the project uncertain until explicit recovery', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    await host.prepareProjectReset(f.root);
+    await host.close();
+    const reopened=await openRegistry(f.pipe,f.journal);await reopened.join([f.root]);
+    assert.equal(reopened.state(f.root).uncertain,true);
+    await assert.rejects(reopened.acquire(f.root),/资格已失效/);
+    await reopened.resolveStale(f.root);
+    await reopened.acquire(f.root);
+    await reopened.close();
+});
+
+test('an interrupted project reset stays locked until host shutdown, then can be retried after recovery', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    await host.prepareProjectReset(f.root);
+    await host.close();
+    const next=await openRegistry(f.pipe,f.journal);
+    try {
+        await next.join([f.root]);
+        assert.equal(next.state(f.root).eligible,false);
+        assert.equal(next.state(f.root).uncertain,true);
+        await assert.rejects(next.prepareProjectReset(f.root),/唯一且空闲状态/);
+        await next.resolveStale(f.root);
+        assert.equal(next.state(f.root).uncertain,false);
+        await next.prepareProjectReset(f.root);
+        await next.completeProjectReset(f.root);
+        await next.acquire(f.root);
+    } finally {await next.close();}
 });
 
 test('legacy registration requires manual review once before recording a lifetime', async () => {
@@ -110,13 +445,13 @@ test('a reviewed legacy registration recovers after its independent host exits',
     await host.acquire(f.root); await host.close();
 });
 
-test('a surviving independent host blocks broker recovery until its lifetime ends', async () => {
+test('a surviving independent host blocks broker recovery until its lifetime ends', async t => {
     const f = fixture();
     const script = `const {openRegistry}=require(process.argv[1]);(async()=>{const [root,pipe,journal]=process.argv.slice(2);const h=await openRegistry(pipe,journal);h.onState(s=>{if(s.disconnected)console.log('disconnected')});await h.join([root]);console.log('ready');process.stdin.once('data',()=>process.exit(0));})().catch(e=>{console.error(e);process.exit(1)});`;
     const start = () => spawn(process.execPath, ['-e', script, require.resolve('./review_host_registry'), f.root, f.pipe, f.journal], {stdio:['pipe','pipe','pipe']});
     const line = child => new Promise((resolve, reject) => {child.stdout.once('data', data => resolve(data.toString().trim())); child.once('error', reject);});
-    const first = start(); assert.equal(await line(first), 'ready');
-    const second = start(); assert.equal(await line(second), 'ready');
+    const first = start();t.after(()=>{if(first.exitCode===null)first.kill();});assert.equal(await line(first), 'ready');
+    const second = start();t.after(()=>{if(second.exitCode===null)second.kill();});assert.equal(await line(second), 'ready');
     const lost = line(second), firstExit = new Promise(resolve => first.once('exit', resolve)); first.stdin.write('exit\n');
     assert.equal(await firstExit, 0); assert.equal(await lost, 'disconnected');
     const host = await openRegistry(f.pipe, f.journal); await host.join([f.root]);

@@ -204,6 +204,21 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
         if (!python) return {available: false, reason: '未找到 Python，无法核对连接归属。'};
         return JSON.parse(await run(python, ['-X', 'utf8', path.join(__dirname, 'mcp_clients.py'), '--storage', storage], __dirname));
     });
+    const paperBackground = dependencies.paperBackground || (async (project, action, payload) => {
+        const cfg=vscode.workspace.getConfiguration('localLatex');
+        const python=require('./tools').discover(key=>cfg.get(key)).found.pythonPath;
+        if(!python)throw new Error('请先配置 Python。');
+        const registrations=path.join(context.globalStorageUri.fsPath,'mcp-workspaces');
+        const script=`import json,sys
+sys.path.insert(0,sys.argv[1])
+from review_host_client import HostSession
+with HostSession(sys.argv[3]) as host:
+    payload=json.load(sys.stdin) if sys.argv[4]=='write' else {}
+    result=host.plugin_operation({'action':'paper_background','method':sys.argv[4],'state':sys.argv[5],**payload})
+    print(json.dumps(result,ensure_ascii=False))`;
+        const result=await run(python,['-X','utf8','-c',script,__dirname,registrations,project,action,payload.state],project,action==='write'?JSON.stringify({revision:payload.revision,entries:payload.entries}):undefined);
+        return JSON.parse(result.toString('utf8'));
+    });
     async function checkVersion(explicit = false) {
         if (!vscode.workspace.isTrusted || !(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) return {state: 'not_applicable'};
         const version = require('./mcp_version');
@@ -297,6 +312,122 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             await require('./preferences_ui').openPreferences(vscode,{personal:true,invoke});
         } catch(error) {vscode.window.showErrorMessage('个人要求未打开：'+error.message);}
     }));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.projectTerminology', async () => {
+        try {
+            if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
+            const folders=(vscode.workspace.workspaceFolders || []).filter(folder=>folder.uri.scheme==='file');
+            const folder=folders.length===1?folders[0]:await vscode.window.showWorkspaceFolderPick({placeHolder:'选择论文术语库所属项目'});
+            if (!folder) return;
+            const root=await fs.realpath(folder.uri.fsPath), directory=path.join(root,'.codex-review');
+            await fs.mkdir(directory,{recursive:true});
+            const info=await fs.lstat(directory);
+            if (!info.isDirectory()||info.isSymbolicLink()||await fs.realpath(directory)!==directory) throw new Error('术语库目录不是普通项目目录。');
+            const file=path.join(directory,'terminology.json');
+            try {
+                const handle=await fs.open(file,'wx');
+                try {await handle.writeFile(JSON.stringify({terms:[]},null,2)+'\n','utf8');} finally {await handle.close();}
+            } catch(error) {if(error.code!=='EEXIST')throw error;}
+            const target=await fs.lstat(file);
+            if (!target.isFile()||target.isSymbolicLink()) throw new Error('术语库不是普通文件。');
+            await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file)));
+        } catch(error) {vscode.window.showErrorMessage('术语库未打开：'+error.message);}
+    }));
+    async function resetProjectData(requestedRoot,prepare) {
+        let resetHeld=false, mutationStarted=false, completed=false, root;
+        try {
+            if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
+            const folders=(vscode.workspace.workspaceFolders || []).filter(folder=>folder.uri.scheme==='file');
+            const folder=requestedRoot ? folders.find(item=>require('./tools').samePath(item.uri.fsPath,requestedRoot)) : folders.length===1 ? folders[0] : (await vscode.window.showWorkspaceFolderPick({placeHolder:'选择要清空 TeXScholar 数据的论文项目'}));
+            if (!folder) {if(requestedRoot) throw new Error('项目不属于当前窗口。');return {status:'cancelled'};}
+            root=await fs.realpath(folder.uri.fsPath);const reviewDir=path.join(root,'.codex-review');
+            const items=[];
+            let reviewInfo;
+            try {reviewInfo=await fs.lstat(reviewDir);if(!reviewInfo.isDirectory()||reviewInfo.isSymbolicLink())throw new Error('项目审核目录不是普通目录；停止重置。');}
+            catch(error){if(error.code!=='ENOENT')throw error;}
+            if(reviewInfo){
+                for(const name of ['state.json','objects','terminology.json','automatic-backup.json','automatic-index','requests']){
+                    const target=path.join(reviewDir,name);let info;
+                    try{info=await fs.lstat(target);}catch(error){if(error.code==='ENOENT')continue;throw error;}
+                    if(info.isSymbolicLink()||(['objects','requests'].includes(name)?!info.isDirectory():!info.isFile()))throw new Error('项目审核数据包含链接或类型异常；未清除。');
+                    items.push({name,target,directory:['objects','requests'].includes(name)});
+                }
+            }
+            const dirty=(vscode.workspace.textDocuments||[]).some(doc=>doc.isDirty&&doc.uri.scheme==='file'&&(require('./tools').samePath(vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath||'',root)||require('./tools').samePath(doc.uri.fsPath,reviewDir)));
+            if(dirty)throw new Error('项目有未保存的编辑或审核输入；请先保存或关闭审核页。');
+            await vscode.commands.executeCommand('localLatex.checkReviewBeforeReload');
+            const preview=items.length?items.map(item=>'• '+item.target).join('\n'):'• 无项目审核状态文件';
+            const detail=`项目：${root}\n\n将清除：\n${preview}\n\n并解除该项目的背景、角色、MCP 根登记、PDF 导航索引，以及此项目在工作区存储中的草稿、暂缓项和问题导航状态。其他项目共享的背景会保留。\n不会清除个人提示词、插件配置、工具路径、Git、论文源码、PDF 或 LaTeX 构建产物。`;
+            if(await vscode.window.showWarningMessage('清空此论文项目的 TeXScholar 数据？', {modal:true,detail}, '清空项目数据')!=='清空项目数据')return {status:'cancelled'};
+            const globalStorage=context.globalStorageUri.fsPath;
+            const python=require('./tools').discover(key=>vscode.workspace.getConfiguration('localLatex').get(key)).found.pythonPath;
+            if(!python)throw new Error('请先配置 Python，再清理项目数据。');
+            const stateFile=path.join(reviewDir,'state.json');
+            let reviewOwner='.codex-review/state.json';
+            try{
+                const stateInfo=await fs.lstat(stateFile);
+                if(!stateInfo.isFile()||stateInfo.isSymbolicLink())throw new Error('审核状态文件不是普通文件；停止重置。');
+                const state=JSON.parse(await fs.readFile(stateFile,'utf8'));
+                if(typeof state.owner==='string'&&state.owner)reviewOwner=state.owner;
+            }catch(error){if(error.code!=='ENOENT')throw error;}
+            const snapshot=JSON.parse(await run(python,['-X','utf8','-c',"import sys,json; sys.path.insert(0,sys.argv[1]); from paper_background import project_reset_snapshot; print(json.dumps(project_reset_snapshot(sys.argv[2],sys.argv[3],sys.argv[4])))",__dirname,globalStorage,root,reviewOwner],root));
+            const registrationDir=path.join(globalStorage,'mcp-workspaces');
+            const registrations=[];
+            const workspaceId=context.workspaceState.get('mcpWorkspaceId');
+            try{const info=await fs.lstat(registrationDir);if(!info.isDirectory()||info.isSymbolicLink())throw new Error('MCP 根登记目录不是普通目录；项目数据未清除。');}catch(error){if(error.code!=='ENOENT')throw error;}
+            for(const name of await fs.readdir(registrationDir).catch(error=>error.code==='ENOENT'?[]:Promise.reject(error)))if(name.endsWith('.json')){
+                const file=path.join(registrationDir,name),info=await fs.lstat(file);
+                if(!info.isFile()||info.isSymbolicLink())throw new Error('MCP 根登记包含链接或类型异常；项目数据未清除。');
+                const record=JSON.parse(await fs.readFile(file,'utf8'));
+                if(!Array.isArray(record.roots))throw new Error('MCP 根登记格式异常；项目数据未清除。');
+                if(record.roots.some(item=>require('./tools').samePath(item,root))||name===workspaceId+'.json')registrations.push({file,record,text:JSON.stringify({...record,roots:record.roots.filter(item=>!require('./tools').samePath(item,root))})});
+            }
+            const inspect=async directory=>{for(const entry of await fs.readdir(directory,{withFileTypes:true})){
+                const child=path.join(directory,entry.name),childInfo=await fs.lstat(child);
+                if(childInfo.isSymbolicLink())throw new Error('审核对象中包含链接；项目数据未清除。');
+                if(childInfo.isDirectory())await inspect(child);
+                else if(!childInfo.isFile())throw new Error('审核对象中包含特殊文件；项目数据未清除。');
+            }};
+            for(const item of items){
+                const parent=await fs.realpath(reviewDir);if(parent!==reviewDir)throw new Error('审核目录路径核验失败。');
+                const info=await fs.lstat(item.target);
+                if(info.isSymbolicLink()||(item.directory?!info.isDirectory():!info.isFile()))throw new Error('待清理项目状态类型核验失败。');
+                if(item.directory)await inspect(item.target);
+                if(path.join(parent,path.basename(item.target))!==item.target)throw new Error('待清理路径不是审核目录的直接子项。');
+            }
+            const projectRoots=registrations.flatMap(item=>item.record.roots.filter(rootPath=>require('./tools').samePath(rootPath,root)));
+            const workspaceRegistration=workspaceId&&registrations.some(item=>path.basename(item.file)===workspaceId+'.json');
+            if(!projectRoots.length&&!workspaceRegistration)throw new Error('未找到包含当前论文项目的 MCP 根登记；项目所有权无法确认，已停止。');
+            const reservation=prepare ? await prepare() : await vscode.commands.executeCommand('localLatex.prepareProjectDataReset',root);resetHeld=true;mutationStarted=reservation?.resumed===true;
+            await vscode.commands.executeCommand('localLatex.suspendProjectReviewForReset',root);
+            mutationStarted=true;
+            try {
+                await run(python,['-B','-X','utf8',path.join(__dirname,'project_reset.py'),root,globalStorage,reviewOwner,String(snapshot.roles_revision),String(snapshot.background_revision)],root);
+            } catch(error) {
+                if(error.code===3 && !reservation?.resumed) {
+                    await vscode.commands.executeCommand('localLatex.cancelProjectDataReset',root);resetHeld=false;mutationStarted=false;
+                    throw new Error(error.message.replace(/^.*PROJECT_RESET_NOT_STARTED:\s*/,''));
+                }
+                throw error;
+            }
+            await vscode.commands.executeCommand('localLatex.forgetProjectPDFIndex',root);
+            await vscode.commands.executeCommand('localLatex.forgetProjectWorkspaceState',root);
+            for(const item of registrations)await write(item.file,item.text);
+            await vscode.commands.executeCommand('localLatex.resetProjectReviewMemory',root);
+            const confirmation=await vscode.commands.executeCommand('localLatex.confirmFileRoles',root,reservation.token);
+            const roles=await require('./document_roles').call(vscode,root,'scan',undefined,run,globalStorage);
+            if(roles.structure.length && (!confirmation?.saved || roles.status!=='confirmed'))
+                throw new Error('文件角色尚未确认；请完成三角色表单后重新建立项目登记。');
+            if(workspaceId&&registrations.some(item=>path.basename(item.file)===workspaceId+'.json')){
+                await register(false);
+            }
+            if(resetHeld){await vscode.commands.executeCommand('localLatex.completeProjectDataReset',root);resetHeld=false;completed=true;}
+            vscode.window.showInformationMessage('当前项目 TeXScholar 数据已清空并重新登记。全局配置与个人要求已保留。');
+            return {status:'completed',project:root};
+        }catch(error){const message=(completed?'项目数据已清空，但重新登记未完成：':mutationStarted?'项目数据清空未完成；为防止半清状态，项目写入仍锁定。先使用“恢复审核宿主”核对状态，再重试清空项目数据：':'项目数据未能完整清空：')+error.message;vscode.window.showErrorMessage(message);return {status:'failed',error:message,reset_completed:completed,mutation_started:mutationStarted};}
+        finally{if(resetHeld&&!mutationStarted)try{await vscode.commands.executeCommand('localLatex.cancelProjectDataReset',root);}catch(error){vscode.window.showErrorMessage('项目清空未启动且宿主锁释放失败：'+error.message);}}
+    }
+    require('./plugin_control').registerReset(context,(root,prepare)=>resetProjectData(root,prepare));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.resetProjectData',()=>resetProjectData()));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.paperBackground', async () => {
         try {
             if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
@@ -317,9 +448,18 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
             const roots=(vscode.workspace.workspaceFolders || []).filter(folder=>folder.uri.scheme==='file');
             const folder=roots.length===1 ? roots[0] : (await vscode.window.showQuickPick(roots.map(item=>({label:item.name,description:item.uri.fsPath,folder:item})),{title:'选择目标论文项目'}))?.folder;
             if (!folder) return;
-            const python=require('./tools').discover(key=>vscode.workspace.getConfiguration('localLatex').get(key)).found.pythonPath;
-            if (!python) throw new Error('请先配置 Python。');
-            const invoke=async(action,input)=>JSON.parse(await run(python,['-X','utf8',path.join(__dirname,'paper_background.py'),'--registrations',path.join(context.globalStorageUri.fsPath,'mcp-workspaces'),'--project',folder.uri.fsPath,action],folder.uri.fsPath,input && JSON.stringify(input)));
+            const invoke=async(action,input)=>{
+                if(action==='read' || action==='write'){
+                    const owner=(await require('./document_roles').call(vscode,folder.uri.fsPath,'scan',undefined,run,context.globalStorageUri.fsPath)).review_owner;
+                    if(!owner)throw new Error('审核状态归属不唯一，请先核对。');
+                    const result=await paperBackground(folder.uri.fsPath,action,{...input,state:input?.state||owner});
+                    if(action==='read')result.personal_prompts=JSON.parse((await run(require('./tools').discover(key=>vscode.workspace.getConfiguration('localLatex').get(key)).found.pythonPath,['-X','utf8',path.join(__dirname,'paper_background.py'),'--registrations',path.join(context.globalStorageUri.fsPath,'mcp-workspaces'),'read-personal'],folder.uri.fsPath)).toString('utf8'));
+                    return result;
+                }
+                const python=require('./tools').discover(key=>vscode.workspace.getConfiguration('localLatex').get(key)).found.pythonPath;
+                if (!python) throw new Error('请先配置 Python。');
+                return JSON.parse(await run(python,['-X','utf8',path.join(__dirname,'paper_background.py'),'--registrations',path.join(context.globalStorageUri.fsPath,'mcp-workspaces'),'--project',folder.uri.fsPath,action],folder.uri.fsPath,input && JSON.stringify(input)));
+            };
             const mode=await vscode.window.showQuickPick([{label:'导出论文背景与个人要求',id:'export'},{label:'导入资料',id:'import'}],{title:'迁移论文资料'}); if (!mode) return;
             const current=await invoke('read'); if (current.unlinked) throw new Error('当前论文资料身份尚未关联，请先核对。');
             if (mode.id==='export') {

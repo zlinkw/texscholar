@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {activate, links, blockLinks, validateTarget, jump, jumpEvidence, notifyProblem} = require('./questions');
+const {activate, links, blockLinks, validateTarget, jump, jumpEvidence, chooseQuestionAndJump, notifyProblem} = require('./questions');
 test('structured question containers preserve precise associations without source metadata comments', () => {
     const id = '8b481c85-f8fa-46bb-88eb-c303a5e25a07';
     const q = {id:'R1-Q2', file:'review.tex', quote:'Actual reviewer wording.'};
@@ -79,6 +79,34 @@ test('AI-authored explicit question markers are recognized without guessing ques
     doc.getText = () => embedded + q.quote;
     await jump(api, root, q);
     assert.equal(warnings.length, 2, 'two real original matches remain ambiguous');
+});
+
+test('standalone question jump chooses a project question and performs exact source navigation', async () => {
+    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'question-picker-'));
+    const review=path.join(root,'.codex-review');fs.mkdirSync(review);
+    const question={id:'R2-Q1',file:'review.txt',quote:'Exact reviewer request.'};
+    fs.writeFileSync(path.join(review,'state.json'),JSON.stringify({edits:{a:{questions:[question]}},blocks:{b:{questions:[question]}}}));
+    const source=path.join(root,'review.txt'),text='Reviewer 2\n'+question.quote+'\n';fs.writeFileSync(source,text);
+    let picked,selection,opened;
+    const document={getText:()=>text,positionAt:value=>value};
+    const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],getWorkspaceFolder:()=>({}) ,openTextDocument:async uri=>(opened=uri,document)},
+        Uri:{file:value=>value},Selection:class{constructor(start,end){selection={start,end};}},TextEditorRevealType:{InCenterIfOutsideViewport:1},
+        window:{showQuickPick:async rows=>(assert.equal(rows.length,1),picked=rows[0],picked),showTextDocument:async()=>({revealRange(){}})}};
+    await chooseQuestionAndJump(vscode);
+    assert.equal(opened,source);assert.equal(picked.question.id,question.id);
+    assert.deepEqual(selection,{start:text.indexOf(question.quote),end:text.indexOf(question.quote)+question.quote.length});
+});
+
+test('standalone question jump handles absent status, cancellation and changed status explicitly', async()=>{
+    const make=()=>{const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'question-picker-state-'));fs.mkdirSync(path.join(root,'.codex-review'));return root;};
+    const missing=make(),missingApi={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:missing}}]},window:{}};
+    await assert.rejects(chooseQuestionAndJump(missingApi),/ENOENT/);
+    const root=make(),stateFile=path.join(root,'.codex-review','state.json'),question={id:'Q1',file:'review.txt',quote:'Exact quote.'},raw=JSON.stringify({edits:{a:{questions:[question]}}});
+    fs.writeFileSync(stateFile,raw);const source=path.join(root,'review.txt');fs.writeFileSync(source,'Exact quote.');let opened=false;
+    const base={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}]},window:{showQuickPick:async()=>undefined}};
+    await chooseQuestionAndJump(base);assert.equal(opened,false);
+    const changing={...base,window:{showQuickPick:async()=>{fs.writeFileSync(stateFile,raw+' ');return {question};}}};
+    await assert.rejects(chooseQuestionAndJump(changing),/选择期间已变化/);
 });
 
 test('legacy hover stops before an unrelated later reviewer', async () => {

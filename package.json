@@ -2,7 +2,7 @@
   "name": "latex-writing-tools",
   "displayName": "TeXScholar · 本地论文写作与审核",
   "publisher": "local-research",
-  "version": "0.9.131",
+  "version": "0.9.132",
   "description": "本地 LaTeX 写作、逐处审核、批注返修、完整审核 PDF 与私有 GitHub 备份；自动配置，适配 Windows 11 / macOS。",
   "license": "MIT",
   "engines": {
@@ -30,6 +30,11 @@
         "command": "localLatex.openFloatingPDF",
         "title": "在双屏浮动窗口打开 PDF（与主窗口共享定位）",
         "category": "TeXScholar"
+      },
+      {
+        "command": "localLatex.openPluginSettings",
+        "title": "打开 TeXScholar 设置",
+        "category": "LaTeX 审核"
       },
       {
         "command": "localLatex.inlineTranslationSource",
@@ -386,6 +391,28 @@
         "command": "localLatex.adaptOldFeedback",
         "title": "适配旧批注",
         "category": "TeXScholar"
+      },
+      {
+        "command": "localLatex.projectTerminology",
+        "title": "当前论文术语库",
+        "category": "TeXScholar"
+      },
+      {
+        "command": "localLatex.resetProjectData",
+        "title": "清空当前项目的 TeXScholar 数据",
+        "category": "TeXScholar",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "localLatex.forgetProjectPDFIndex",
+        "title": "清除当前项目 PDF 导航索引",
+        "category": "TeXScholar"
+      },
+      {
+        "command": "localLatex.openReviewList",
+        "title": "打开论文评论与审核列表",
+        "category": "TeXScholar",
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "localLatex.reviewWorkbench",

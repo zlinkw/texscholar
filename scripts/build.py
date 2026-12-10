@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', 'menu_commands.js', 'quick_actions.js',
            'chktex_actions.js', 'chktex_messages.js', 'chktex_filter.py', 'inline_review.js', 'review_list_view.js', 'review_positions.js', 'candidate_panel.js', 'review_pdf.py', 'review_translate.py', 'tools.js',
            'setup.js', 'questions.js', 'writing.js', 'ai_setup.js', 'review_style.js', 'pdf_navigation.js', 'writing-guide.md', 'question-linking-guide.md', 'writing-presets.json',
-           'paper.code-snippets', 'document_roles.py', 'document_roles.js', 'source_review.py', 'review_facts.py', 'review_checkpoint.py', 'review_archive.py', 'auto_backup.py',
+           'paper.code-snippets', 'document_roles.py', 'document_roles.js', 'project_reset.py', 'plugin_control.js', 'terminology.py', 'source_review.py', 'review_facts.py', 'review_checkpoint.py', 'review_archive.py', 'auto_backup.py',
            'review_blocks.py', 'review_color_marks.py', 'review_excerpts.py', 'texscholar-excerpt.sty', 'review_migration.py', 'review_option_migration.py', 'review_header_migration.py', 'profile_transition_check.py', 'review_host_client.py', 'review_host_bridge.js', 'review_host_registry.js',
            'review_host_lifetime.js', 'review_host_transaction.js', 'review_host_legacy.js', 'review_host_migration.js', 'review_host_edit.js',
            'review.svg', 'review_math.js', 'bounded_select.js', 'agent_handoff.js', 'review_workbench.js', 'review_workbench_client.js', 'review_toolbar.js', 'review_workbench.css', 'collaboration-guide.md', 'mcp_server.py', 'mcp_config.py', 'mcp_setup.js', 'preferences_ui.js',

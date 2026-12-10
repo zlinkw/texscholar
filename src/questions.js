@@ -32,11 +32,13 @@ async function jump(vscode, repo, question) {
     }
     const editor = await vscode.window.showTextDocument(doc, {preview: false});
     if (hits.length !== 1) {
-        notifyProblem(vscode, '问题原文已变化或不唯一，已打开源文件但没有猜测定位。').catch(error => vscode.window.showErrorMessage(error.message)); return;
+        notifyProblem(vscode, '问题原文已变化或不唯一，已打开源文件但没有猜测定位。').catch(error => vscode.window.showErrorMessage(error.message));
+        return {status:'source_opened_without_selection',file:path.relative(repo,target).split(path.sep).join('/'),matches:hits.length};
     }
     const [start] = hits;
     editor.selection = new vscode.Selection(doc.positionAt(start), doc.positionAt(start + question.quote.length));
     editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    return {status:'located',file:path.relative(repo,target).split(path.sep).join('/'),start,end:start+question.quote.length};
 }
 async function jumpEvidence(vscode, repo, item) {
     const relative=item.file;
@@ -55,6 +57,31 @@ async function jumpEvidence(vscode, repo, item) {
     const version=doc.version, editor=await vscode.window.showTextDocument(doc,{preview:false});
     if (doc.isDirty || doc.version!==version || !(await fs.readFile(target)).equals(raw)) throw new Error('证据来源已变化，请重新核对，未猜测位置。');
     editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(end));editor.revealRange(editor.selection,vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+async function chooseQuestionAndJump(vscode) {
+    if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
+    const folders=(vscode.workspace.workspaceFolders||[]).filter(folder=>folder.uri.scheme==='file');
+    const folder=folders.length===1?folders[0]:await vscode.window.showWorkspaceFolderPick({placeHolder:'选择要跳转原始审稿意见的论文项目'});
+    if(!folder)return;
+    const repo=await fs.realpath(folder.uri.fsPath);
+    const stateFile=path.join(repo,'.codex-review','state.json');
+    const stateDirectory=path.dirname(stateFile),directoryInfo=await fs.lstat(stateDirectory);
+    if(!directoryInfo.isDirectory()||directoryInfo.isSymbolicLink())throw new Error('外置审核目录不是项目内普通目录。');
+    const info=await fs.lstat(stateFile);
+    if(!info.isFile()||info.isSymbolicLink())throw new Error('外置审核状态不是项目内普通文件。');
+    const realState=await fs.realpath(stateFile),relative=path.relative(repo,realState);
+    if(path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep))throw new Error('外置审核状态路径越出当前项目。');
+    const raw=await fs.readFile(realState),state=JSON.parse(raw.toString('utf8'));
+    if(!state||typeof state!=='object'||Array.isArray(state))throw new Error('外置审核状态格式无效。');
+    const questions=[...(Object.values(state.edits||{}).flatMap(edit=>edit.questions||[])),
+        ...(Object.values(state.blocks||{}).flatMap(block=>block.questions||[]))];
+    const unique=[...new Map(questions.map(question=>[JSON.stringify([question.id,question.file,question.quote]),question])).values()];
+    if(!unique.length)throw new Error('当前项目没有已关联的原始审稿问题。');
+    const picked=await vscode.window.showQuickPick(unique.map(question=>({label:question.id,description:question.file,detail:question.quote,question})),
+        {placeHolder:'选择要精确跳转的原始审稿问题',matchOnDescription:true,matchOnDetail:true});
+    if(!picked)return;
+    if(!(await fs.readFile(realState)).equals(raw))throw new Error('问题关联在选择期间已变化，请重新打开选择器。');
+    await jump(vscode,repo,picked.question);
 }
 function links(text) {
     return [...text.matchAll(/^[ \t]*%[ \t]*CODEX-QUESTION (\{[^\r\n]+\})[ \t]*\r?$/gm)].map(match => {
@@ -102,11 +129,12 @@ async function recordedLinks(root, document) {
 }
 function activate(context, vscode = require('vscode')) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.jumpQuestion', async spec => {
-        if (!vscode.workspace.isTrusted || !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(spec.repo)))
-            return vscode.window.showErrorMessage('请在对应的受信任论文项目内打开问题。');
         try {
+            if (!spec) return await chooseQuestionAndJump(vscode);
+            if (!spec.repo || !vscode.workspace.isTrusted || !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(spec.repo)))
+                throw new Error('请在对应的受信任论文项目内打开问题。');
             await jump(vscode, spec.repo, spec.question);
-        } catch (error) {notifyProblem(vscode, error.message).catch(problem => vscode.window.showErrorMessage(problem.message));}
+        } catch (error) {vscode.window.showErrorMessage('原始审稿问题未能定位：'+error.message);}
     }));
     context.subscriptions.push(vscode.languages.registerHoverProvider({language: 'latex', scheme: 'file'}, {
         async provideHover(document, position) {
@@ -136,4 +164,4 @@ function activate(context, vscode = require('vscode')) {
         }
     }));
 }
-module.exports = {activate, jump, jumpEvidence, links, blockLinks, validateTarget, notifyProblem};
+module.exports = {activate, jump, jumpEvidence, chooseQuestionAndJump, links, blockLinks, validateTarget, notifyProblem};

@@ -3,21 +3,74 @@
 const GROUPS = [
     {label:'审核与批注', actions:[
         ['打开审核工作台','localLatex.reviewWorkbench'],
-        ['打开论文评论','localLatex.openReviewList'],
-        ['管理论文批注','localLatex.manageReviewNotes']
+        ['打开审核列表','localLatex.openReviewList'],
+        ['管理论文批注','localLatex.manageReviewNotes'],
+        ['打开／重新定位已有 PDF','localLatex.openFloatingPDF'],
+        ['当前审核项：选择翻译来源','localLatex.inlineTranslationSource'],
+        ['当前审核项：查看关联改动','localLatex.inlineRelatedChanges'],
+        ['当前审核项：定位审核 PDF','localLatex.inlineLocatePDF'],
+        ['当前审核项：拒绝候选','localLatex.inlineReject'],
+        ['跳转所选原始审稿意见','localLatex.jumpQuestion'],
+        ['重新打开已有审核 PDF','localLatex.inlineReopenPreview'],
+        ['适配旧批注','localLatex.adaptOldFeedback'],
+        ['预览并建立审核块','localLatex.prepareReviewBlock'],
+        ['选择批注交给 Agent','localLatex.inlineAddRequests'],
+        ['恢复审核宿主登记','localLatex.resolveReviewHost'],
+        ['预览迁移审核状态','localLatex.migrateReviewState'],
+        ['恢复中断的审核迁移','localLatex.recoverReviewMigration'],
+        ['确认论文文件角色','localLatex.confirmFileRoles'],
+        ['备份已接收论文修改','localLatex.finishReview']
     ]},
     {label:'资料与设置', actions:[
         ['AI 论文助手','localLatex.startPaperTask'],
+        ['复制 AI 协作配置提示词','localLatex.copyAISetupPrompt'],
         ['当前论文背景','localLatex.paperBackground'],
+        ['当前论文术语库','localLatex.projectTerminology'],
         ['个人论文提示词','localLatex.personalPrompts'],
+        ['打开论文写作规则','localLatex.openWritingGuide'],
+        ['将规则和源文件加入 Agent','localLatex.addWritingContext'],
+        ['添加本次任务材料','localLatex.addTaskMaterial'],
+        ['管理本次任务材料','localLatex.manageTaskMaterials'],
+        ['设置文件与工具','localLatex.chooseTool'],
+        ['配置论文写作环境','localLatex.setupWriting'],
+        ['恢复插件修改的配置','localLatex.restoreWriting'],
+        ['安装推荐扩展','localLatex.installRecommended'],
+        ['保存并编译论文','localLatex.saveBuild'],
         ['检查写作环境','localLatex.checkEnvironment'],
-        ['检查插件更新','localLatex.checkForUpdates']
+        ['保存并重载 VS Code 以刷新 MCP','localLatex.reloadForMCP'],
+        ['连接 Codex MCP','localLatex.connectCodex'],
+        ['检查 MCP 运行版本','localLatex.checkMCPVersion'],
+        ['复制本次审核协作协议','localLatex.copyReviewContract'],
+        ['打开插件配置指南','localLatex.aiSetupGuide'],
+        ['打开界面使用指南','localLatex.interfaceGuide'],
+        ['检查插件更新','localLatex.checkForUpdates'],
+        ['打开 TeXScholar 设置','localLatex.openPluginSettings']
+    ]},
+    {label:'LaTeX 编辑与检查', actions:[
+        ['编译主文档','localLatex.menu.build'],
+        ['打开 PDF 预览','localLatex.menu.viewPdf'],
+        ['定位 PDF 光标位置','localLatex.menu.forwardSync'],
+        ['统计文档字数','localLatex.menu.wordcount'],
+        ['检查未引用文献','localLatex.checkUnusedCitations'],
+        ['切换源码与可视化编辑器','localLatex.toggleVisual'],
+        ['折叠写作规则和段落计划','localLatex.foldReviewComments'],
+        ['选择当前章节','localLatex.menu.selectSection'],
+        ['折叠当前章节','localLatex.menu.foldSection'],
+        ['展开当前章节','localLatex.menu.unfoldSection'],
+        ['选择当前 LaTeX 环境','localLatex.menu.selectEnvironment'],
+        ['将选区放入 LaTeX 环境','localLatex.menu.wrapEnvironment'],
+        ['重命名当前 LaTeX 环境','localLatex.menu.renameEnvironment'],
+        ['整理章节标题层级','localLatex.menu.promoteSection'],
+        ['降低章节标题层级','localLatex.menu.demoteSection'],
+        ['格式化粘贴表格或图片','localLatex.menu.formattedPaste']
     ]},
     {label:'备份与导出', actions:[
         ['导出投稿源码','localLatex.exportCleanSource'],
         ['导出私有审核快照','localLatex.exportReviewSnapshot'],
         ['恢复私有审核快照','localLatex.restoreReviewSnapshot'],
-        ['迁移论文资料','localLatex.transferPaperPreferences']
+        ['迁移论文资料','localLatex.transferPaperPreferences'],
+        ['备份论文项目','localLatex.backupProject'],
+        ['清空当前项目的 TeXScholar 数据','localLatex.resetProjectData']
     ]}
 ];
 
@@ -32,6 +85,8 @@ document.addEventListener('click',event=>{const button=event.target.closest('but
 }
 function activate(context, vscode = require('vscode')) {
     const commands = new Set(GROUPS.flatMap(group => group.actions.map(item => item[1])));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.openPluginSettings', () =>
+        vscode.commands.executeCommand('workbench.action.openSettings', '@ext:local-research.latex-writing-tools')));
     const provider = {resolveWebviewView(view) {
         view.webview.options = {enableScripts:true};
         view.webview.html = html(require('node:crypto').randomBytes(16).toString('hex'));

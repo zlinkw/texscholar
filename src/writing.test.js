@@ -203,6 +203,21 @@ test('task materials retain multiple source selections and code point evidence o
     writing.consumeMaterials(entries);assert.equal(writing.projectMaterials('/paper').length,0);
 });
 
+test('MCP task materials use the current editor version and remain in-memory',()=>{
+    const writing=require('./writing'),path=require('node:path'),root=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'mcp-material-project');
+    require('node:fs').mkdirSync(root,{recursive:true});const file=path.join(root,'main.tex');require('node:fs').writeFileSync(file,'fixture');
+    const text='Before. Selected text. After.',version=7,hash=require('node:crypto').createHash('sha256').update(text).digest('hex'),start=Array.from(text.slice(0,text.indexOf('Selected'))).length,end=Array.from(text.slice(0,text.indexOf('Selected')+'Selected text'.length)).length;
+    const doc={uri:{scheme:'file',fsPath:file},languageId:'latex',version,isDirty:false,isClosed:false,getText:()=>text,positionAt(offset){return {offset};},offsetAt(position){return position.offset;}};
+    const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],textDocuments:[doc],getWorkspaceFolder:()=>({uri:{fsPath:root}})},Range:class{constructor(start,end){this.start=start;this.end=end;}}};
+    assert.deepEqual(writing.manageMcpMaterial(vscode,root,{method:'list'}).materials,[]);
+    assert.throws(()=>writing.manageMcpMaterial(vscode,root,{method:'add',file:'main.tex',expected_editor_version:version-1,expected_editor_sha256:hash,start,end}),/已变化/);
+    const added=writing.manageMcpMaterial(vscode,root,{method:'add',file:'main.tex',expected_editor_version:version,expected_editor_sha256:hash,start,end});
+    assert.equal(added.status,'completed');assert.equal(added.persisted,false);assert.equal(added.material.quote,'Selected text');
+    const id=added.material.id;assert.equal(writing.manageMcpMaterial(vscode,root,{method:'move',id,direction:'up'}).materials[0].id,id);
+    assert.equal(writing.projectMaterials(root).length,1);
+    writing.manageMcpMaterial(vscode,root,{method:'remove',id});assert.equal(writing.projectMaterials(root).length,0);
+});
+
 test('response task instructs the actual accepted manuscript and update path', async () => {
     const {TASKS,taskRequest}=require('./mcp_setup');
     const response=TASKS.find(task=>task.id==='response');

@@ -19,7 +19,14 @@ test('schema 1 preferences migrate selected entries and explicitly replace one t
         window:{showQuickPick:async items=>picks.shift()(items),showOpenDialog:async()=>[{fsPath:input}],showSaveDialog:async()=>({fsPath:output}),
             showWarningMessage:async(message,_options,action)=>{messages.push(message);return action;},showInformationMessage:async message=>message.startsWith('资料已导出')?'查看导出文件':undefined,showErrorMessage:message=>{throw Error(message);}}};
     const state={get:()=>undefined,update:async()=>{}},context={subscriptions:[],globalStorageUri:{fsPath:storage},globalState:state,workspaceState:state};
-    await require('./mcp_setup').activate(context,vscode).ready;
+    let lastPaper;
+    const paperBackground=async(project,action,payload)=>{
+        const script="import json,sys;sys.path.insert(0,sys.argv[1]);from paper_background import read;print(json.dumps(read(sys.argv[2],sys.argv[3],sys.argv[4]),ensure_ascii=False))";
+        if(action==='read'){lastPaper=JSON.parse(cp.execFileSync(process.env.LOCAL_LATEX_PYTHON,['-B','-X','utf8','-c',script,path.join(__dirname),registrations,project,payload.state,action],{cwd:project,encoding:'utf8'}));return lastPaper;}
+        const writeScript="import json,sys;sys.path.insert(0,sys.argv[1]);from paper_background import write;data=json.load(sys.stdin);print(json.dumps(write(sys.argv[2],sys.argv[3],sys.argv[4],data['revision'],data['entries']),ensure_ascii=False))";
+        return JSON.parse(cp.execFileSync(process.env.LOCAL_LATEX_PYTHON,['-B','-X','utf8','-c',writeScript,path.join(__dirname),registrations,project,payload.state],{cwd:project,encoding:'utf8',input:JSON.stringify(payload)}));
+    };
+    await require('./mcp_setup').activate(context,vscode,{paperBackground}).ready;
     const run=handlers.get('localLatex.transferPaperPreferences');
     picks=[items=>items.find(x=>x.id==='import'),items=>items.find(x=>x.id==='personal'),items=>[items[0],items[2]],items=>items.find(x=>x.id==='merge')];
     await run();
@@ -36,6 +43,5 @@ test('schema 1 preferences migrate selected entries and explicitly replace one t
     const cli=path.join(__dirname,'paper_background.py');
     const actual=JSON.parse(cp.execFileSync(process.env.LOCAL_LATEX_PYTHON,['-B','-X','utf8',cli,'--registrations',registrations,'read-personal'],{cwd:root,encoding:'utf8'}));
     assert.deepEqual(actual.entries,[incoming[1],incoming[2]]);
-    const paper=JSON.parse(cp.execFileSync(process.env.LOCAL_LATEX_PYTHON,['-B','-X','utf8',cli,'--registrations',registrations,'--project',project,'read'],{cwd:root,encoding:'utf8'}));
-    assert.deepEqual(paper.entries,[background[0]]);
+    assert.deepEqual(lastPaper.entries,[background[0]]);
 });

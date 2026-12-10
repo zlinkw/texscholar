@@ -88,6 +88,43 @@ test('review backup and export select the intended workspace without a source ed
         await handlers.get('localLatex.exportCleanSource')();assert.equal(choices,1);assert.equal(messages.length,0);
     } finally {subscriptions.forEach(value=>value.dispose());}
 });
+test('MCP archives use explicit project and preserve dirty edits and author cancellation', async () => {
+    const parent=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'mcp-archive-'));
+    const root=path.join(parent,'paper');fs.mkdirSync(root);fs.mkdirSync(path.join(root,'.codex-review'));
+    fs.writeFileSync(path.join(root,'main.tex'),'Original sentence.\n','utf8');
+    fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');
+    const subscriptions=[],disposed=()=>({dispose(){}}),uri=file=>({scheme:'file',fsPath:file,toString:()=>file});
+    const folder={uri:uri(root)},doc={uri:uri(path.join(root,'main.tex')),isDirty:true,version:1};
+    const context={subscriptions},confirmations=[];
+    const vscode={RelativePattern:class{},Uri:{file:uri},commands:{registerCommand:()=>disposed()},
+        ProgressLocation:{Notification:15},window:{withProgress:async(_,fn)=>fn(),createOutputChannel:()=>({appendLine(){},dispose(){}}),showWarningMessage:async text=>{confirmations.push(text);return undefined;}},
+        workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[doc],getWorkspaceFolder:()=>folder,
+            getConfiguration:()=>({get:(key,fallback)=>key==='pythonPath'?PYTHON:fallback}),
+            findFiles:async()=>[doc.uri],onDidSaveTextDocument:disposed,onDidChangeWorkspaceFolders:disposed,onDidGrantWorkspaceTrust:disposed}};
+    require('./backup').activate(context,vscode);
+    const invoke=operation=>require('./plugin_control').execute(vscode,context,root,{action:'archive',...operation});
+    try {
+        await assert.rejects(invoke({method:'export_submission',destination:path.join(parent,'submission.zip'),documents:['main.tex'],files:['main.tex']}),/未保存/);
+        assert.equal(fs.existsSync(path.join(parent,'submission.zip')),false);
+        doc.isDirty=false;
+        const list=await invoke({method:'list'});assert.ok(list.files.some(item=>item.file==='main.tex'));
+        assert.ok(list.files.every(item=>!item.file.startsWith('.codex-review/')));
+        assert.equal((await invoke({method:'export_snapshot',destination:path.join(parent,'private.zip')})).status,'cancelled');
+        assert.equal((await invoke({method:'restore_snapshot',archive:path.join(parent,'private.zip'),destination:path.join(parent,'restored')})).status,'cancelled');
+        assert.equal(confirmations.length,2);assert.ok(confirmations.every(text=>text.includes(parent)));
+        assert.equal(fs.existsSync(path.join(parent,'private.zip')),false);assert.equal(fs.existsSync(path.join(parent,'restored')),false);
+        await assert.rejects(invoke({method:'export_submission',destination:path.join(parent,'submission.zip'),documents:['main.tex'],files:['../secret']}),/清单/);
+        assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),'Original sentence.\n');
+        const source='\\documentclass{article}\n\\begin{document}\nHuman and AI manuscript.\n\\end{document}\n';
+        fs.writeFileSync(doc.uri.fsPath,source,'utf8');
+        const destination=path.join(parent,'submission.zip');
+        const exported=await invoke({method:'export_submission',destination,documents:['main.tex'],files:['main.tex']});
+        assert.equal(exported.status,'completed');assert.deepEqual(exported.pdfs,['main.pdf']);
+        const members=JSON.parse(await run(PYTHON,['-X','utf8','-c','import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.read("main.pdf").startswith(b"%PDF"); print(json.dumps(z.namelist()))',destination],root));
+        assert.deepEqual(members.sort(),['main.pdf','main.tex']);
+        assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),source);
+    } finally {subscriptions.forEach(value=>value.dispose());}
+});
 async function fixture(label) {
     const parent = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,label+'-'));
     const root = path.join(parent,'paper'), remote = path.join(parent,'origin.git');

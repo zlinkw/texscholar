@@ -1,6 +1,6 @@
 """Local paper background, bound to a registered project and review owner."""
 from pathlib import Path
-from contextlib import closing
+from contextlib import contextmanager, closing
 import json
 import hashlib
 import os
@@ -63,7 +63,9 @@ def read_roles(storage, root):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_roles'").fetchone():
             local = db.execute('SELECT revision,record FROM project_roles WHERE root=?', (project,)).fetchone()
             if local:
-                return {'revision':local[0], 'record':json.loads(local[1])}
+                record = json.loads(local[1])
+                ignore_legacy = record.pop('ignore_legacy', False)
+                return {'revision':local[0], 'record':record if record.get('owner') else None, **({'ignore_legacy':True} if ignore_legacy else {})}
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_roles'").fetchone():
             return {'revision': 0, 'record': None}
         row = db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (paper,)).fetchone() if paper else None
@@ -89,13 +91,87 @@ def write_roles(storage, root, review_owner, revision, record):
             row = local or db.execute('SELECT revision,record FROM paper_roles WHERE paper_id=?', (paper,)).fetchone()
             if (row[0] if row else 0) != revision:
                 raise ValueError('文件角色已变化，请重新读取后确认；未覆盖。')
-            if row and json.loads(row[1])['owner'] != record['owner']:
+            previous = json.loads(row[1]) if row else {}
+            if previous.get('owner') and previous['owner'] != record['owner']:
                 raise ValueError('已有角色登记保留原拥有文件；不能自动搬迁。')
             # Legacy paper_roles remains the read baseline for locations without a
             # local record. A confirmation belongs only to this project root.
             db.execute('INSERT INTO project_roles(root,revision,record) VALUES(?,?,?) ON CONFLICT(root) DO UPDATE SET revision=excluded.revision,record=excluded.record',
-                       (project, revision + 1, json.dumps(record, ensure_ascii=False)))
+                       (project, revision + 1, json.dumps({**record, **({'ignore_legacy':True} if previous.get('ignore_legacy') else {})}, ensure_ascii=False)))
     return read_roles(storage, root)
+
+
+@contextmanager
+def project_reset_transaction(storage, root, review_owner, roles_revision, background_revision=-1):
+    """Hold project metadata stable while its plugin-owned files are reset."""
+    project, owner = identity(root, review_owner)
+    database = Path(storage) / 'paper-background.sqlite3'
+    if not database.exists():
+        if roles_revision != 0 or background_revision not in (-1, 0):
+            raise ValueError('论文角色或背景状态已变化；项目资料未清除。')
+    db = connect(storage)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        rows = db.execute('SELECT paper_id FROM aliases WHERE root=?', (project,)).fetchall()
+        if len({row[0] for row in rows}) > 1:
+            raise ValueError('该项目关联了多份背景资料；请先核对，未清除。')
+        if background_revision >= 0 and rows:
+            current = db.execute('SELECT revision FROM papers WHERE id=?', (rows[0][0],)).fetchone()
+            if not current or current[0] != background_revision:
+                raise ValueError('论文背景在重置期间发生变化；项目资料未清除。')
+        local = db.execute('SELECT revision FROM project_roles WHERE root=?', (project,)).fetchone()
+        legacy = db.execute('SELECT revision FROM paper_roles WHERE paper_id=?', (rows[0][0],)).fetchone() if rows else None
+        current_roles = local or legacy
+        if (current_roles[0] if current_roles else 0) != roles_revision:
+            raise ValueError('文件角色在重置期间发生变化；项目资料未清除。')
+        result = {'unlinked': bool(rows), 'shared': False}
+        yield result
+        db.execute('DELETE FROM aliases WHERE root=?', (project,))
+        db.execute('DELETE FROM project_roles WHERE root=?', (project,))
+        # One current reset marker prevents old source comments from silently
+        # registering the project again. Manuscript bytes remain untouched.
+        db.execute('INSERT INTO project_roles(root,revision,record) VALUES(?,?,?)',
+                   (project, roles_revision + 1, json.dumps({'owner':None,'files':[],'structure':[],'ignore_legacy':True})))
+        shared = False
+        if rows:
+            paper = rows[0][0]
+            shared = bool(db.execute('SELECT 1 FROM aliases WHERE paper_id=? LIMIT 1', (paper,)).fetchone())
+            if not shared:
+                db.execute('DELETE FROM paper_roles WHERE paper_id=?', (paper,))
+                db.execute('DELETE FROM papers WHERE id=?', (paper,))
+        db.commit()
+        result['shared'] = shared
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+    return result
+
+
+def reset_project(storage, root, review_owner, roles_revision, background_revision=-1):
+    """Unlink only this project's background and role registration."""
+    with project_reset_transaction(storage, root, review_owner, roles_revision, background_revision) as result:
+        pass
+    return result
+
+
+def project_reset_snapshot(storage, root, review_owner):
+    project, owner = identity(root, review_owner)
+    database = Path(storage) / 'paper-background.sqlite3'
+    if not database.exists() and not database.is_symlink():
+        return {'roles_revision':0,'background_revision':-1,'shared':False}
+    with closing(connect(storage)) as db:
+        paper=_paper_for_root(db,project)
+        aliases=db.execute('SELECT DISTINCT paper_id FROM aliases WHERE root=?',(project,)).fetchall()
+        if len(aliases)>1:
+            raise ValueError('该项目关联了多份背景资料；请先核对，未清除。')
+        alias=aliases[0] if aliases else None
+        background=db.execute('SELECT revision FROM papers WHERE id=?',(alias[0],)).fetchone() if alias else None
+        local=db.execute('SELECT revision FROM project_roles WHERE root=?',(project,)).fetchone()
+        legacy=db.execute('SELECT revision FROM paper_roles WHERE paper_id=?',(alias[0],)).fetchone() if alias else None
+        shared=bool(alias and db.execute('SELECT COUNT(*) FROM aliases WHERE paper_id=?',(alias[0],)).fetchone()[0]>1)
+    return {'roles_revision':(local or legacy)[0] if local or legacy else 0,'background_revision':background[0] if background else -1,'shared':shared}
 
 
 def read(storage, root, owner):

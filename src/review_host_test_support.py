@@ -6,8 +6,10 @@ from review_host_client import HostError
 
 
 class FakeHostSession:
-    def __init__(self, root):
+    def __init__(self, root, *, storage=None, reserve=True):
         self.root = Path(root)
+        self.storage = Path(storage) if storage else self.root
+        self.reserve = reserve
 
     def __enter__(self):
         return self
@@ -17,6 +19,21 @@ class FakeHostSession:
 
     def check(self):
         pass
+
+    def editor_command(self, operation):
+        raise HostError('Editor commands require a registered VS Code host')
+
+    def management_operation(self, method):
+        raise HostError('Editor management requires a registered VS Code host')
+
+    def plugin_operation(self, operation):
+        if operation.get('action') == 'paper_background':
+            import paper_background
+            method = paper_background.read if operation.get('method') == 'read' else paper_background.write
+            if operation.get('method') == 'read':
+                return method(self.storage, self.root, operation['state'])
+            return method(self.storage, self.root, operation['state'], operation['revision'], operation['entries'])
+        raise HostError('Plugin host operation is unavailable in this fixture')
 
     @staticmethod
     def write(path, raw):

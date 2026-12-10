@@ -598,12 +598,12 @@ function createWorkbench(vscode, context, services) {
         }
     }
     async function show(c, restore, advance = false, switchApproved = false, superseded = () => false,
-        read = advance && services.readNext ? services.readNext : services.read) {
+        read = advance && services.readNext ? services.readNext : services.read, suppressPDFFollow = false) {
         pendingCardAction = undefined;
         const request = ++showRequest;
         if (superseded()) return;
-        if (!closedScope && active && key(active) === key(c) && panel && !restore) {pendingQuestion = pendingAdaptation = undefined; panel.reveal(); sendContent(false); await services.activeChanged?.(active); return;}
-        if (!switchApproved && !await allowSwitch()) {if (active) await services.activeChanged?.(active); return;}
+        if (!closedScope && active && key(active) === key(c) && panel && !restore) {pendingQuestion = pendingAdaptation = undefined; panel.reveal(); sendContent(false); await services.activeChanged?.(active, !suppressPDFFollow); return;}
+        if (!switchApproved && !await allowSwitch()) {if (active) await services.activeChanged?.(active, !suppressPDFFollow); return;}
         pendingQuestion = pendingAdaptation = pendingSelection = undefined;
         const data = await read(c);
         if (request !== showRequest || superseded()) return;
@@ -633,7 +633,7 @@ function createWorkbench(vscode, context, services) {
             const asset=name=>panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname,'vendor','katex',name))).toString();
             panel.webview.html=html(crypto.randomBytes(16).toString('hex'),{source:panel.webview.cspSource,css:asset('katex.min.css'),script:asset('katex.min.js')});
         } else {panel.reveal(); sendContent();}
-        const selected = services.activeChanged?.(active);
+        const selected = services.activeChanged?.(active, !suppressPDFFollow);
         if (advance) Promise.resolve(selected).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
         else await selected;
     }

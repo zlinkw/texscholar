@@ -161,6 +161,65 @@ async function activate(context, vscode = require('vscode')) {
         if (discovered.missing.length) output.appendLine('未发现工具：' + discovered.missing.join('、'));
         return result;
     }
+    let setupReady=Promise.resolve();
+    const serializeSetup=action=>{
+        const next=setupReady.catch(()=>{}).then(action);
+        setupReady=next;
+        return next;
+    };
+    require('./plugin_control').registerSetup(context, async (_root, operation, hasAuthority) => {
+        await running;
+        if(!vscode.workspace.isTrusted)throw new Error('请先信任本地 LaTeX 工作区。');
+        const {method}=operation;
+        if (method==='environment') {
+            discovered=tools.discover(key=>vscode.workspace.getConfiguration('localLatex').get(key));
+            tools.configureEnvironment(discovered.found);
+            const python_version=discovered.found.pythonPath ? await tools.version(discovered.found.pythonPath) : null;
+            if(!hasAuthority())throw new Error('环境检查已完成，但宿主资格变化；请重新读取。');
+            return {status:'completed',method,platform:process.platform,tools:discovered,python_version};
+        }
+        if (method==='install_extensions') {
+            if(!Array.isArray(operation.ids)||!operation.ids.length||new Set(operation.ids).size!==operation.ids.length||operation.ids.some(id=>!RECOMMENDED.some(([known])=>known===id)))
+                throw new Error('请提供不重复且来自插件推荐列表的扩展 ID。');
+            const already_installed=operation.ids.filter(id=>!!vscode.extensions.getExtension(id));
+            const requested=operation.ids.filter(id=>!already_installed.includes(id));
+            if(!requested.length)return {status:'completed',method,installed:already_installed,requested:[]};
+            const answer=await vscode.window.showWarningMessage(`请确认安装这些推荐扩展：\n${requested.join('\n')}`,{modal:true},'确认安装');
+            if(answer!=='确认安装')return {status:'cancelled',method,installed:already_installed,requested};
+            const install_commands_returned=[];
+            for(const id of requested){
+                if(!hasAuthority())throw new Error('审核宿主资格已变化；尚未请求安装剩余扩展。');
+                await vscode.commands.executeCommand('workbench.extensions.installExtension',id);
+                install_commands_returned.push(id);
+            }
+            const installed=operation.ids.filter(id=>!!vscode.extensions.getExtension(id));
+            return {status:installed.length===operation.ids.length?'completed':'command_returned',method,installed,install_commands_returned,
+                pending:operation.ids.filter(id=>!installed.includes(id)),message:installed.length===operation.ids.length?'所选扩展现已安装。':'安装命令已返回但部分扩展尚不可见；请稍后调用 inspect_editor_environment 核对。'};
+        }
+        if(!['apply','restore','refresh_latexmk'].includes(method))throw new Error('未知写作配置操作。');
+        if(method==='apply'&&typeof operation.full!=='boolean')throw new Error('apply 必须明确 full 选项。');
+        if(method==='apply'&&typeof operation.force!=='boolean')throw new Error('apply 必须明确 force 选项。');
+        if((vscode.workspace.textDocuments||[]).some(doc=>doc.isDirty&&(/(?:^|[\\/])\.vscode[\\/]settings\.json$/i.test(doc.uri.fsPath)||doc.uri.fsPath.toLowerCase().endsWith('.code-workspace'))))
+            throw new Error('存在未保存的 VS Code 设置编辑；先保存并重新读取后再管理写作配置。');
+        const description=method==='restore'?'恢复插件此前应用且用户未修改的配置':method==='refresh_latexmk'?'刷新插件拥有的 LaTeX Workshop 编译工具与配方':'应用插件内置写作配置';
+        const answer=await vscode.window.showWarningMessage(`${description}。用户自行选择或后来修改的配置会按现有规则保留。${method==='apply'&&operation.force?' 本次明确替换插件白名单内的冲突项。':''}`,{modal:true},'确认执行');
+        if(answer!=='确认执行')return {status:'cancelled',method};
+        if(!hasAuthority())throw new Error('审核宿主资格已失效；写作配置未更改。');
+        const result=await serializeSetup(async()=>{
+            if(!hasAuthority())throw new Error('配置操作排队期间宿主资格已变化；未更改设置。');
+            if(method==='restore')return restore(vscode,context);
+            if(method==='refresh_latexmk'){
+                discovered=tools.discover(key=>vscode.workspace.getConfiguration('localLatex').get(key));
+                tools.configureEnvironment(discovered.found);
+                const saved=context.globalState.get('writingSettings',{});
+                if(!saved[':latex-workshop.latex.tools']&&!saved[':latex-workshop.latex.recipes'])return {status:'no_owned_recipe',method,message:'没有插件登记的 LaTeX Workshop 编译工具；未改写用户配置。'};
+                return apply(vscode,context,bindings(discovered.found).filter(row=>['latex-workshop.latex.tools','latex-workshop.latex.recipes'].includes(row.key)));
+            }
+            return setup(operation.full,operation.force);
+        });
+        if(!hasAuthority())throw new Error('配置操作已返回，但宿主资格变化；请重新读取实际配置。');
+        return {status:'completed',method,result};
+    });
     const command = (name, action) => context.subscriptions.push(vscode.commands.registerCommand(name, async () => {
         try {await running; return await action();} catch (error) {vscode.window.showErrorMessage(error.message);}
     }));

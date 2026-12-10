@@ -44,9 +44,24 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                 const choice = await vscode.window.showInformationMessage('新版 TeXScholar 已安装。请等待当前 AI 操作结束并保留未发送输入，再保存并重启；重启后核对 MCP 实际版本。若窗口重载曾使 Codex 界面启动失败，请完整退出 VS Code 后重开。', '保存文件，准备完整重启', '保存文件并重载 VS Code');
                 if (choice === '保存文件，准备完整重启') await vscode.commands.executeCommand('localLatex.reloadForMCP', {saveOnly: true});
                 else if (choice === '保存文件并重载 VS Code') await vscode.commands.executeCommand('localLatex.reloadForMCP');
-            } catch (error) {await vscode.window.showErrorMessage('TeXScholar 更新安装失败：' + error.message);}
+                return {status:'installed',version:release.tag_name.replace(/^v/, '')};
+            } catch (error) {await vscode.window.showErrorMessage('TeXScholar 更新安装失败：' + error.message);return {status:'failed',error:error.message};}
         })().finally(() => {installing = undefined;});
         return installing;
+    }
+    async function requestInstall(root, version) {
+        if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
+        if (!(vscode.workspace.workspaceFolders || []).some(folder => folder.uri.scheme==='file' && require('./tools').samePath(folder.uri.fsPath,root)))
+            throw new Error('指定论文项目不属于当前 VS Code 宿主。');
+        if (typeof version!=='string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('请提供检查结果中的精确版本号。');
+        const release=await fetchRelease();
+        if(release.available===false)return {status:'no_release'};
+        if(release.draft||release.prerelease||release.html_url!==RELEASES+'/tag/'+release.tag_name||release.tag_name.replace(/^v/,'')!==version)
+            return {status:'version_changed',latest:release.tag_name};
+        if(!newer(release.tag_name))return {status:'already_current',current:CURRENT};
+        const answer=await vscode.window.showWarningMessage(`请求安装 TeXScholar ${version}。安装后需要作者自行决定是否完整重启 VS Code。`,{modal:true},'下载并安装此版本');
+        if(answer!=='下载并安装此版本')return {status:'cancelled',version};
+        return install(release);
     }
     async function check(explicit = false) {
         if (running) return running;
@@ -94,6 +109,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
         return running;
     }
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkForUpdates', () => check(true)));
+    require('./plugin_control').registerUpdate(context,requestInstall);
     timer = (dependencies.setInterval || setInterval)(() => check(), HOUR);
     timer.unref?.();
     context.subscriptions.push({dispose() {(dependencies.clearInterval || clearInterval)(timer);}});

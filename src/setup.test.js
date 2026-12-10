@@ -222,3 +222,31 @@ test('tool selection keeps explicit scope and cancellation never writes a settin
     assert.equal(f.values.get(':gitPath'), process.env.LOCAL_LATEX_GIT);
     assert.deepEqual(f.writes, ['gitPath']);
 });
+
+test('MCP setup handler is registered and reports confirmed configuration, restore and environment results', async () => {
+    const f=fixture({':configurationProfile':'off'}), handlers=new Map(), confirmations=[], commands=[];
+    f.context.subscriptions=[];
+    const old={discover:tools.discover,configureEnvironment:tools.configureEnvironment};
+    const plugin=require('./plugin_control'),registerSetup=plugin.registerSetup;let setupRegistrations=0;
+    plugin.registerSetup=(...args)=>{setupRegistrations++;return registerSetup(...args);};
+    tools.discover=()=>({found:{pythonPath:null,latexmkPath:null},missing:['pythonPath']});tools.configureEnvironment=()=>{};
+    f.vscode.window={createOutputChannel:()=>({appendLine(){},show(){},dispose(){}}),showWarningMessage:async(...args)=>{confirmations.push(args);return args.at(-1);},showInformationMessage(){},showErrorMessage(){}};
+    f.vscode.commands={registerCommand:(id,fn)=>(handlers.set(id,fn),{dispose(){}}),executeCommand:async(...args)=>commands.push(args)};
+    f.vscode.extensions={onDidChange:()=>({dispose(){}}),getExtension:()=>undefined};
+    Object.assign(f.vscode.workspace,{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:'/paper'}}],findFiles:async()=>[]});
+    try {
+        const {activate}=require('./setup');await activate(f.context,f.vscode);
+        const plugin=require('./plugin_control');
+        const run=(method,fields={})=>plugin.execute(f.vscode,f.context,'/paper',{action:'manage_setup',method,...fields},()=>true);
+        const applied=await run('apply',{full:false,force:false});
+        assert.equal(applied.status,'completed');assert.equal(applied.method,'apply');assert.equal(confirmations.length,1);
+        const restored=await run('restore');assert.equal(restored.status,'completed');assert.equal(restored.method,'restore');
+        const refreshed=await run('refresh_latexmk');assert.equal(refreshed.status,'completed');
+        const environment=await run('environment');assert.equal(environment.status,'completed');assert.equal(environment.tools.missing[0],'pythonPath');
+        const installed=await run('install_extensions',{ids:['james-yu.latex-workshop']});
+        assert.equal(installed.status,'command_returned');assert.deepEqual(installed.install_commands_returned,['james-yu.latex-workshop']);
+        assert.equal(commands[0][0],'workbench.extensions.installExtension');
+        assert.equal(setupRegistrations,1,'one complete MCP handler owns environment, extension and configuration operations');
+        assert.equal(handlers.has('localLatex.setupWriting'),true);
+    } finally {tools.discover=old.discover;tools.configureEnvironment=old.configureEnvironment;plugin.registerSetup=registerSetup;}
+});

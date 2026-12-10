@@ -950,13 +950,30 @@ def formal_source(raw):
                    for line in text.splitlines(keepends=True)).encode('utf-8')
 
 
+def stable_review(repo, state, git, wait_publication, check_request=lambda: None, locked=False):
+    review = Review(repo, state, git)
+    if review.interrupted and not locked:
+        deadline = time.monotonic() + 10
+        while True:
+            check_request()
+            try:
+                with review.writer_lock():
+                    review = Review(repo, state, git)
+                break
+            except WriterBusy:
+                if not wait_publication or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+    return review
+
+
 def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
     stateless = (not source_only and not id_ and str(state).replace('\\', '/') == '.codex-review/state.json'
                  and not state_path.exists() and not state_path.is_symlink() and not state_path.parent.is_symlink())
-    review = FormalSource(repo, state, git) if source_only or stateless else Review(repo, state, git)
+    review = FormalSource(repo, state, git) if source_only or stateless else stable_review(repo, state, git, wait_publication)
     document = review.path(str(Path(document).resolve(strict=True).relative_to(review.repo)))
     parent = document.parent / '.latex-build' / 'review-diff'
     for component in (parent.parent, parent, parent / 'current'):
@@ -1122,10 +1139,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 unchanged = False
             if not unchanged:
                 raise ValueError('已有更新的 PDF 请求（选择已变化）；此旧任务未替换 PDF。')
-    def assert_current():
+    def assert_current(locked=False):
         assert_request()
         if external_excerpt_blocks and anchor_review.state_path.read_bytes() != anchor_review.raw:
-            current_anchors = Review(anchor_review.repo, anchor_review.state_rel, anchor_review.git_exe)
+            current_anchors = stable_review(anchor_review.repo, anchor_review.state_rel, anchor_review.git_exe, wait_publication, assert_request, locked)
+            current_anchors.assert_ready()
             for rel, blocks in external_excerpt_blocks.items():
                 for identity, row in blocks.items():
                     latest = current_anchors.block_row(files[rel].decode('utf-8-sig'), rel.as_posix(), identity)
@@ -1135,7 +1153,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             if isinstance(review, FormalSource):
                 changed = review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()
             elif review.state_path.read_bytes() != review.raw:
-                current = Review(review.repo, review.state_rel, review.git_exe)
+                current = stable_review(review.repo, review.state_rel, review.git_exe, wait_publication, assert_request, locked)
                 current.assert_ready()
                 current_items, _, current_conflicts = render_items(current)
                 changed = current.state['session'] != review.state['session'] or current_items != inputs['items'] or current_conflicts != inputs['conflicts']
@@ -1599,7 +1617,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             lock.__exit__(*sys.exc_info())
     try:
         with (publish_lock if publish_lock is not None else nullcontext()), publication_writer():
-            assert_current()
+            assert_current(locked=True)
             os.replace(temporary, navigation); published.append(navigation)
             os.replace(temporary_sync, sync); published.append(sync)
             os.replace(temporary_pdf, visible)

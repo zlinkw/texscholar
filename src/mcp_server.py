@@ -21,7 +21,7 @@ INSTRUCTIONS = (
     'When authorized to draft, submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
     'never overwrite formal prose before author acceptance. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
-    'Acceptance, Git checkpoint and scientific closure are separate; AI tools do not accept candidates. '
+    'Acceptance, Git checkpoint and scientific closure are separate; AI cannot approve candidates; request_review_decision only asks the author in VS Code and returns the durable decision or cancellation. '
     'Scope reads with ids/scopes/files; get_instructions core covers stable blocks and insertion boundaries; request relevant modules and reuse rules_receipt as known_rules. Do not reread CLI help or run setup for ordinary revisions. '
     'Writes validate and save by default; chain returned sha256/version, rereading only on conflicts or new input. '
     'Use plugin tools, not retired single-candidate CLI interfaces. Unrelated code/Typst tasks are outside this server. ' + WRITING_GUIDANCE
@@ -85,6 +85,35 @@ SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'respo
         'protected_terms': {'type':'array', 'items':STRING, 'description':'Only exact terms the author explicitly requires to preserve.'},
         'fact_evidence': {'type':'array', 'items':FACT_EVIDENCE}}
 TOOLS = [
+    ('read_editor_host', 'Read editor host ownership and recovery/reset status without acquiring a source writer reservation.', schema(BASE, ['project']), True),
+    ('check_plugin_updates', 'Read the latest stable TeXScholar release and compare it with the running MCP version. Does not download, install or restart.', schema(BASE, ['project']), True),
+    ('request_plugin_update_install', 'Request installation of one exact version returned by check_plugin_updates. The registered VS Code host rechecks the release and asks the author to confirm; installation does not silently restart the editor.', schema({**BASE,'version':STRING}, ['project','version']), False),
+    ('request_editor_recovery', 'Ask the author in the unique editor window to inspect and recover stale host registration. Does not bypass living owners or accept source changes.', schema(BASE, ['project']), False),
+    ('request_project_reset', 'Ask the author to confirm exact project maintenance paths before clearing project data. Preserves source and global preferences. Returns cancelled, completed or failed with partial-reset status; never assume failure means no changes.', schema(BASE, ['project']), False),
+    ('read_editor_source', 'Read the current editor buffer (including unsaved human edits) for one exact project-relative .tex file. Returns its version, dirty state and SHA-256 for a subsequent compile check; does not change focus.', schema({**BASE,'file':STRING}, ['project','file']), True),
+            ('compile_project_file', 'Save and build one explicitly read, current LaTeX editor document using the normal LaTeX Workshop command. Requires exact editor version and SHA-256; stops if the source changes before compilation. LaTeX Workshop does not expose its final success/failure result through this command, so the response reports that limitation rather than claiming a verified build.', schema({**BASE,'file':STRING,'expected_version':{'type':'integer'},'expected_sha256':STRING}, ['project','file','expected_version','expected_sha256']), False),
+    ('open_project_pdf', 'Open an existing explicitly named PDF inside the current project using the normal PDF viewer; does not compile.', schema({**BASE,'file':STRING}, ['project','file']), False),
+    ('locate_review_question_source', 'In the registered editor, open the explicitly identified original reviewer source and select its exact quote only when it has one match outside plugin metadata. Returns located or source_opened_without_selection; never guesses an ambiguous location.', schema({**BASE,'question':QUESTION}, ['project','question']), False),
+    ('inspect_editor_environment', 'Inspect actual local tool paths and missing tools, and installed companion extensions in the registered editor. Read-only; does not install or change settings.', schema(BASE, ['project']), True),
+    ('manage_task_materials', 'Read, add, reorder or remove temporary context materials in the registered VS Code window. Add requires an explicitly opened file, exact current editor version and SHA-256, and Unicode code-point offsets. Items remain in memory only and are consumed only after a successful handoff. When adding, send expected_editor_version and expected_editor_sha256 returned by read_editor_source.', schema({**BASE,'method':{'type':'string','enum':['list','add','move','remove']},'id':STRING,'direction':{'type':'string','enum':['up','down']},'file':STRING,'expected_editor_version':{'type':'integer'},'expected_editor_sha256':STRING,'start':{'type':'integer'},'end':{'type':'integer'}}, ['project','method']), False),
+    ('read_ai_setup_prompt', 'Read the current built-in AI collaboration and cross-computer setup prompt without copying to clipboard, sending a message or writing history.', schema(BASE, ['project']), True),
+    ('manage_writing_setup', 'Apply or restore the plugin’s built-in LaTeX writing configuration, refresh its owned LaTeX recipe after a tool path change, inspect its environment, or request installation of explicitly selected recommended extensions. Apply requires explicit full and force booleans. Configuration changes reuse the existing ownership and restore state and require VS Code author confirmation. Extension installation is limited to the published recommendation list; command return and actual installed state are reported separately.', schema({**BASE,'method':{'type':'string','enum':['apply','restore','refresh_latexmk','environment','install_extensions']},'full':{'type':'boolean'},'force':{'type':'boolean'},'ids':STRINGS}, ['project','method']), False),
+    ('open_plugin_view', 'Open one named TeXScholar sidebar container in the registered VS Code window without triggering a paper action: tools for general plugin functions, or reviews for the project review list.', schema({**BASE,'view':{'type':'string','enum':['tools','reviews']}}, ['project','view']), False),
+    ('export_review_snapshot', 'Request author confirmation to save a private review snapshot to a new absolute ZIP path. Contains private candidates and notes; no upload. Returns completed, source_changed or cancelled.', schema({**BASE,'destination':STRING}, ['project','destination']), False),
+    ('backup_project', 'Back up explicitly selected changed paper files through the existing Git backup flow. Shows the exact project, files and purpose for author confirmation, preserves existing staged changes, and only pushes to the configured private origin/master. Returns cancelled, no_changes or the actual commit and synchronized head.', schema({**BASE,'files':STRINGS,'purpose':STRING}, ['project','files','purpose']), False),
+    ('checkpoint_accepted_results', 'Back up accepted review results and saved/manual edits through the existing review checkpoint, using the exact review owner and purpose. Shows the review scope for author confirmation, pushes only to the configured private origin/master, and compacts finished records only after successful push. Returns cancelled, no_changes or the persisted checkpoint result.', schema({**BASE,'owner':STRING,'purpose':STRING}, ['project','owner','purpose']), False),
+    ('restore_review_snapshot', 'Request author confirmation to restore an explicit private snapshot ZIP into a new absolute directory. Never overwrites an existing project. Returns the actual restored path or cancelled.', schema({**BASE,'archive':STRING,'destination':STRING}, ['project','archive','destination']), False),
+    ('list_submission_files', 'List current exportable paper files. Review this list before explicitly selecting files for export; plugin maintenance data is excluded.', schema(BASE, ['project']), True),
+    ('export_submission', 'Compile selected documents and export clean source plus final PDFs to a new absolute ZIP path. Pass explicit files from list_submission_files. Refuses unsaved edits and never accepts candidates. Returns completed or source_changed with actual output; source_changed requires a fresh export.', schema({**BASE,'destination':STRING,'documents':STRINGS,'files':STRINGS}, ['project','destination','documents','files']), False),
+    ('request_review_decision', 'Request author confirmation in VS Code for an exact candidate acceptance or rejection. Never claims author approval from an AI flag. Returns the saved decision or cancelled; does not wait for background PDF compilation.', schema({**BASE,'decision':{'type':'string','enum':['accept','reject']},'option':{'type':'string','enum':['A','B','C']},'target':schema({'owner':STRING,'session':STRING,'id':STRING,'version':STRING},['owner','session','id','version'])}, ['project','decision','target']), False),
+    ('update_review_pdf', 'Generate or update the exact review item PDF through the editor. Waits for compilation and returns the actual PDF path, or cancelled. Does not accept candidates.', schema({**BASE,'target':schema({'owner':STRING,'session':STRING,'id':STRING,'version':STRING},['owner','session','id','version'])}, ['project','target']), False),
+    ('write_terminology', 'Replace the current project terminology after reading read_terminology. Pass its exact sha256 (null for absent). Preserves unsaved editor changes by refusing the write; stores only current terms.', schema({**BASE,'expected_sha256':{'type':['string','null']},'terms':{'type':'array','items':{'type':'object'}}}, ['project','expected_sha256','terms']), False),
+    ('read_editor_review', 'Read the registered editor review batch and exact item identities. Does not switch the active paper.', schema(BASE, ['project']), True),
+    ('open_editor_review', 'Open an exact review item without source or PDF navigation. Returns cancelled when unsaved author input prevents switching.', schema({**BASE,'target':schema({'owner':STRING,'session':STRING,'id':STRING,'version':STRING},['owner','session','id','version'])}, ['project','target']), False),
+    ('locate_review_pdf', 'Explicitly locate an exact current review item in its existing PDF. Does not compile.', schema({**BASE,'target':schema({'owner':STRING,'session':STRING,'id':STRING,'version':STRING},['owner','session','id','version'])}, ['project','target']), False),
+    ('read_plugin_settings', 'Read all plugin settings, effective values, schemas and project/global overrides from the registered VS Code host.', schema(BASE, ['project']), True),
+    ('update_plugin_setting', 'Update one plugin setting in an explicit scope. Pass the exact setting record from read_plugin_settings as expected; stale values are rejected. Existing author authorization applies.', schema({**BASE, 'key':STRING, 'scope':{'type':'string','enum':['global','workspace','folder']}, 'value':{}, 'expected':{'type':'object'}, 'remove':{'type':'boolean'}}, ['project','key','scope','expected']), False),
+    ('read_terminology', 'Read the current paper terminology before drafting. Maintain the same project JSON through the editor, preserving author changes; no history or global vocabulary. Meaning and evidence take precedence over lexical consistency.', schema(BASE, ['project']), True),
     ('get_instructions', 'Read requested rule modules; pass known_rules from an earlier receipt to omit unchanged modules. Core is always required. Specific SKILL changes require author approval.', schema(RULES), True),
     ('read_context', 'FIRST: specify ids for revisions, scopes for exact source/cursor/section, or files for full files. No ids means no implicit pending items unless files are specified. Read author requirements and instructions through their dedicated tools. Pass known_feedback only when the full prose and notes are already in context.', schema(READ, ['project']), True),
     ('list_sections', 'List exact reusable section selectors for one explicitly chosen local TeX file, including duplicate headings and context.', schema({**BASE,'file':STRING}, ['project','file']), True),
@@ -97,7 +126,7 @@ TOOLS = [
     ('read_paper_background', 'Read this paper background, optionally selecting kinds or exact sources. Filtered results are partial: reread without filters before writing. Not an authorization or scientific verification.', schema({**BASE, 'kinds':{'type':'array','items':{'type':'string','enum':['background','method','data','constraints','other']}}, 'sources':STRINGS}, ['project','state']), True),
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
     ('read_file_roles', 'Read exact registered project file roles and structure before author-confirmed changes.', schema(BASE, ['project']), True),
-    ('write_file_roles', 'Save only the complete author-confirmed file map. From read_file_roles copy owner to previous_owner, files to previous_files, and copy structure and revision unchanged. Choose owner and files only as confirmed by the author; use file_sha256[owner] as owner_sha256.', schema({**BASE, 'spec':ROLE_SPEC}, ['project','spec']), False),
+    ('write_file_roles', 'Request VS Code author confirmation of the complete proposed file-role map before saving. From read_file_roles copy owner to previous_owner, files to previous_files, and copy structure and revision unchanged. Choose owner and files only as confirmed by the author; use file_sha256[owner] as owner_sha256. Returns cancelled or the persisted role map.', schema({**BASE, 'spec':ROLE_SPEC}, ['project','spec']), False),
     ('read_personal_prompts', 'Read this VS Code profile’s personal cross-paper preferences; project is optional. Inherit general SKILL rules rather than copying them.', schema(BASE), True),
     ('write_personal_prompts', 'Update this profile only when the author explicitly requests a cross-paper preference; project is optional. Pass exact profile_id and revision, preserve other entries.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
@@ -649,6 +678,118 @@ class Server:
                 raise Conflict('请先读取并提供当前个人资料身份。')
             return {**write_personal(self.registrations.parent, args.get('profile_id'), args.get('revision'), args.get('entries')), 'plugin_version':VERSION}
         root, git = self.project(args['project'])
+        if name == 'check_plugin_updates':
+            from update_check import latest
+            release=latest()
+            if release.get('available') is False:
+                return {'status':'no_release','current':VERSION,'plugin_version':VERSION}
+            actual=release['tag_name'].removeprefix('v')
+            current=tuple(map(int,VERSION.split('.')));candidate=tuple(map(int,actual.split('.')))
+            if release.get('draft') or release.get('prerelease') or release.get('html_url')!='https://github.com/zlinkw/texscholar/releases/tag/'+release['tag_name']:
+                raise Conflict('发布元数据不属于 TeXScholar 稳定发布渠道。')
+            return {'status':'update_available' if candidate>current else 'current','current':VERSION,'latest':actual,
+                    'url':release['html_url'],'plugin_version':VERSION}
+        if name == 'request_plugin_update_install':
+            from review_host_client import HostSession, HostError
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.plugin_operation({'action':'request_plugin_update','version':args['version']}),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name == 'manage_task_materials':
+            from review_host_client import HostSession, HostError
+            operation={'action':'task_materials',**{key:args[key] for key in ('method','id','direction','file','expected_editor_version','expected_editor_sha256','start','end') if key in args}}
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.editor_command(operation),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('read_editor_source','compile_project_file','open_project_pdf','locate_review_question_source'):
+            from review_host_client import HostSession, HostError
+            operation={'action':{'read_editor_source':'read_source','compile_project_file':'save_build','open_project_pdf':'open_pdf','locate_review_question_source':'locate_question'}[name],**{key:args[key] for key in ('file','expected_version','expected_sha256','question') if key in args}}
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.editor_command(operation),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('read_editor_host','request_editor_recovery','request_project_reset'):
+            from review_host_client import HostSession, HostError
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.management_operation({'read_editor_host':'status','request_editor_recovery':'recover','request_project_reset':'reset'}[name]),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('inspect_editor_environment','read_ai_setup_prompt'):
+            from review_host_client import HostSession, HostError
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.plugin_operation({'action':'inspect_environment' if name=='inspect_editor_environment' else 'read_setup_prompt'}),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('manage_writing_setup','open_plugin_view'):
+            from review_host_client import HostSession, HostError
+            if name == 'manage_writing_setup':
+                if args.get('method') == 'apply' and any(type(args.get(key)) is not bool for key in ('full','force')):
+                    raise ToolConflict('应用写作配置需要明确 full 和 force。','invalid_setup_arguments',{'required':['full','force']})
+                operation={'action':'manage_setup',**{key:args[key] for key in ('method','full','force','ids') if key in args}}
+            else:
+                operation={'action':'show_plugin_view','view':args['view']}
+            try:
+                with HostSession(root,reserve=False) as host:
+                    response=host.editor_command(operation) if operation['action']=='show_plugin_view' else host.plugin_operation(operation)
+                    return {**response,'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('list_submission_files','export_submission','export_review_snapshot','restore_review_snapshot','backup_project','checkpoint_accepted_results'):
+            from review_host_client import HostSession, HostError
+            operation={'action':'archive','method':{'list_submission_files':'list','export_submission':'export_submission','export_review_snapshot':'export_snapshot','restore_review_snapshot':'restore_snapshot','backup_project':'backup_project','checkpoint_accepted_results':'finish_review'}[name],**{key:args[key] for key in ('destination','documents','files','archive','purpose','owner') if key in args}}
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.plugin_operation(operation),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name == 'write_terminology':
+            from terminology import read, validate
+            from review_host_client import HostSession, HostError
+            data={'terms':args.get('terms')}
+            validate(data)
+            if 'expected_sha256' not in args:
+                raise Conflict('请先读取术语库版本。')
+            try:
+                with HostSession(root,reserve=False) as host:
+                    before=read(root)
+                    if before['sha256'] != args['expected_sha256']:
+                        raise Conflict('术语库已变化，请重新读取。')
+                    result=host.plugin_operation({'action':'write_terminology','expected_sha256':before['sha256'],'text':json.dumps(data,ensure_ascii=False,indent=2)+'\n'})
+                    if result.get('status')=='cancelled':return {**result,'plugin_version':VERSION}
+                    if result.get('saved') is not True:raise Conflict('角色确认未能完成保存；请读取当前状态核对。')
+                    return {**result,'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('read_editor_review', 'open_editor_review', 'locate_review_pdf', 'update_review_pdf', 'request_review_decision'):
+            from review_host_client import HostSession, HostError
+            if name == 'request_review_decision':
+                if args.get('decision') not in ('accept','reject'):
+                    raise Conflict('审核决定必须是 accept 或 reject。')
+                operation={'action':'review','method':args['decision'],'option':args.get('option'),'target':args.get('target')}
+            else:
+                operation={'action':'review','method':{'read_editor_review':'list','open_editor_review':'open','locate_review_pdf':'locate_pdf','update_review_pdf':'update_pdf'}[name], 'target':args.get('target')}
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.plugin_operation(operation),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name in ('read_plugin_settings', 'update_plugin_setting'):
+            from review_host_client import HostSession, HostError
+            operation = {'action':'read_settings'} if name == 'read_plugin_settings' else {**{key:args[key] for key in ('key','scope','expected','value','remove') if key in args}, 'action':'update_setting'}
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.plugin_operation(operation), 'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
+        if name == 'read_terminology':
+            from terminology import read
+            return {**read(root), 'plugin_version': VERSION}
         if name == 'inspect_final_review':
             from final_review import inspect
             return {**inspect(root, self.registrations.parent, args.get('check_duplicates', True), args.get('check_integrity', True)), 'plugin_version': VERSION}
@@ -675,18 +816,39 @@ class Server:
                 result['owner_sha256'] = None
             return result
         if name == 'write_file_roles':
-            from document_roles import save as save_roles
             if not isinstance(args.get('spec'), dict):
                 raise Conflict('请先读取完整角色登记并提供作者确认的内容。')
-            return save_roles(root, args['spec'], self.registrations.parent)
+            from document_roles import validate_entries as validate_role_entries
+            from review_host_client import HostSession, HostError
+            spec=args['spec'];current=scan_roles(root,self.registrations.parent)
+            if spec.get('structure')!=current['structure'] or spec.get('previous_owner')!=current.get('owner') or spec.get('previous_files')!=current['files'] or spec.get('revision')!=current.get('revision'):
+                raise Conflict('文件角色或项目结构已变化，请重新读取后再确认；未提交作者确认。')
+            owner=spec.get('owner'); facts={entry['file']:entry for entry in current['structure']}
+            if owner not in facts or digest(relative_file(root,owner).read_bytes())!=spec.get('owner_sha256'):
+                raise Conflict('正文拥有文件已变化，请重新读取；未提交作者确认。')
+            try:validate_role_entries(spec.get('files'),facts)
+            except ValueError as error:raise Conflict(str(error)) from error
+            try:
+                with HostSession(root,reserve=False) as host:
+                    result=host.editor_command({'action':'confirm_roles','spec':spec})
+                    if result.get('status')=='cancelled':return {**result,'plugin_version':VERSION}
+                    if result.get('saved') is not True:raise Conflict('角色确认未能完成保存；请读取当前状态核对。')
+                    return {**result,'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
         if name in ('read_paper_background', 'write_paper_background'):
             state = args.get('state')
             if not isinstance(state, str) or not state:
                 raise Conflict('请明确选择当前论文的审核状态归属。')
             Review(root, state, git, initialize=state == '.codex-review/state.json' and not (root / state).exists())
-            from paper_background import read, write
+            from paper_background import read
             if name == 'read_paper_background':
-                result = read(self.registrations.parent, root, state)
+                from review_host_client import HostSession, HostError
+                try:
+                    with HostSession(root,reserve=False) as host:
+                        result=host.plugin_operation({'action':'paper_background','method':'read','state':state})
+                except HostError as error:
+                    raise Conflict(str(error)) from error
                 kinds, sources = args.get('kinds'), args.get('sources')
                 if kinds is not None or sources is not None:
                     if kinds is not None and (not isinstance(kinds, list) or any(kind not in ('background','method','data','constraints','other') for kind in kinds)) or sources is not None and (not isinstance(sources, list) or any(not isinstance(source, str) for source in sources)):
@@ -696,7 +858,12 @@ class Server:
                     result['revision'] = None
                     result['write_notice'] = '筛选结果不完整；写入前必须无筛选读取并保留其他条目。'
                 return {**result, 'plugin_version': VERSION}
-            return {**write(self.registrations.parent, root, state, args.get('revision'), args.get('entries')), 'plugin_version': VERSION}
+            from review_host_client import HostSession, HostError
+            try:
+                with HostSession(root,reserve=False) as host:
+                    return {**host.plugin_operation({'action':'paper_background','method':'write','state':state,'revision':args.get('revision'),'entries':args.get('entries')}),'plugin_version':VERSION}
+            except HostError as error:
+                raise Conflict(str(error)) from error
         if name in ('migrate_state', 'recover_migration'):
             from review_migration import preview as migration_preview, apply as migration_apply, recovery_preview, recover as migration_recover
             from source_review import writer_lock_at
@@ -787,6 +954,8 @@ class Server:
             verify_read(review)
             packet = {'owner': state, 'sha256': digest(review.raw), 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references, **ordered_materials(args, result, references),
                       **(rule_packet(rules) if 'modules' in args or 'known_rules' in args else {})}
+            from terminology import read as read_terminology
+            packet['terminology'] = read_terminology(root)
             return packet
         if name == 'read_feedback':
             if 'notes' in args and 'ids' in args:
