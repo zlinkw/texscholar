@@ -528,6 +528,9 @@ class Review:
         self._raw_sources = {}
         self._source_digests = {}
         self._block_indexes = {}
+        from chapter_index import ChapterIndex
+        self.chapter_index = ChapterIndex()
+        self._chapter_witnesses = set()
         self._mapped_blocks = {}
         self._editor_witnesses = {}
         self._block_changes = {}
@@ -791,6 +794,47 @@ class Review:
             self.timings['locate_s'] += time.perf_counter() - started
 
     def block_row(self, text, file, block_id):
+        if self.sidecar and file not in self.chapter_index.files:
+            self.load_chapter_index(file, text)
+        indexed = self.chapter_index.files.get(file)
+        block = self.state.get('blocks', {}).get(block_id)
+        signature = digest(json.dumps(block, sort_keys=True, ensure_ascii=False).encode('utf-8')) if block and block.get('external') else None
+        if indexed and indexed['revision'] == self.source_digest(text) and signature:
+            cached = indexed['blocks'].get(block_id)
+            if cached and cached['signature'] == signature and cached['row'] is not None:
+                return dict(cached['row'])
+        row = self._block_row(text, file, block_id)
+        if indexed and indexed['revision'] == self.source_digest(text) and signature:
+            self.chapter_index.remember_block(file, block_id, row['start'], row['end'], dict(row), signature)
+        return row
+
+    def load_chapter_index(self, file, text, structural=False):
+        revision = self.source_digest(text)
+        key = (file, revision, structural)
+        if key in self._chapter_witnesses:
+            return
+        self._chapter_witnesses.add(key)
+        from review_host_client import HostError, HostSession
+        try:
+            with HostSession(self.repo, reserve=False) as host:
+                witness = host.plugin_operation({'action':'review', 'method':'chapter_index', 'file':file,
+                                                 **({'structural_only':True} if structural else {})})
+        except (HostError, OSError):
+            return
+        if (not isinstance(witness, dict) or witness.get('session') != self.state.get('session') or
+                (not structural and witness.get('state_revision') != digest(self.raw)) or witness.get('file') != file):
+            return
+        entry = witness.get('entry')
+        if (not isinstance(entry, dict) or entry.get('revision') != revision or entry.get('length') != len(text) or
+                not isinstance(entry.get('headings'), list) or not isinstance(entry.get('includes'), list) or
+                not isinstance(entry.get('blocks'), dict) or type(entry.get('documentclass')) is not bool):
+            return
+        # The live host returned a packet prepared by the background index for
+        # these exact source and state revisions.  Missing entries take the old
+        # full verification path; they are never inferred from an offset.
+        self.chapter_index.files[file] = {**entry, 'newlines':[at for at,char in enumerate(text) if char == '\n']}
+
+    def _block_row(self, text, file, block_id):
         from review_blocks import index, index_target
         mapped = self._mapped_blocks.get((file, block_id))
         if mapped and mapped[0] == text:
@@ -3354,6 +3398,39 @@ class Review:
         self._read_cache = None
         return result
 
+    def chapter_packet(self, state_revision):
+        """Prepare current chapter metadata outside the review writer."""
+        self.assert_ready()
+        if state_revision != digest(self.raw):
+            raise Conflict('审核状态已变化；章节索引未发布。')
+        from document_roles import EXCLUDE
+        names = []
+        for directory, folders, files in os.walk(self.repo, followlinks=False):
+            folders[:] = sorted(name for name in folders if name not in EXCLUDE and
+                                not Path(directory, name).is_symlink() and not Path(directory, name).is_junction())
+            names.extend(Path(directory, name).relative_to(self.repo).as_posix() for name in sorted(files)
+                         if Path(name).suffix.lower() == '.tex' and not Path(directory, name).is_symlink() and
+                         not Path(directory, name).is_junction())
+        for file in names:
+            text = self.read(file)
+            self.load_chapter_index(file, text, structural=True)
+            self.chapter_index.update(file, text)
+            for block_id, block in self.state.get('blocks', {}).items():
+                if block.get('external') and block.get('file') == file:
+                    try:
+                        self.block_row(text, file, block_id)
+                    except (Conflict, ValueError):
+                        # The existing resolver reports this item as a conflict;
+                        # a chapter index must never manufacture its location.
+                        continue
+        if self.state_path.read_bytes() != self.raw or any(self.path(file).read_bytes() != raw for file, raw in self.original.items()):
+            raise Conflict('读取期间文件或审核状态变化；章节索引未发布。')
+        return {'session':self.state.get('session'), 'state_revision':state_revision,
+                'roots':{root:self.chapter_index.occurrences(root) for root in names
+                         if self.chapter_index.files[root]['documentclass']},
+                'files':{file:{key:value for key,value in entry.items() if key != 'newlines'}
+                         for file,entry in self.chapter_index.files.items()}}
+
     def trim_history(self):
         """Keep twenty finished decisions plus state still needed by active work."""
         if not self.state or self.interrupted:
@@ -3576,6 +3653,7 @@ def main():
     p = sub.add_parser('decide-batch', help='UTF-8 JSON {items:[{id,version,option}]} in explicit insertion order')
     p.add_argument('--return-cards', action='store_true', help='Return a fresh post-commit card packet')
     p.add_argument('--saved-backup', action='store_true', help='The editor backs up saved files independently of the legacy accepted projection')
+    p.add_argument('--durable-receipt', action='store_true', help='Emit the durable decision before preparing the requested card packet')
     p = sub.add_parser('review-batch', help='Reject or delete exact selected review items')
     p.add_argument('--return-cards', action='store_true')
     p = sub.add_parser('relocate', help='Repair only the exact location; preserve candidate versions and annotations')
@@ -3584,6 +3662,7 @@ def main():
     sub.add_parser("status")
     p = sub.add_parser("cards", help="Read pending UI cards with shared live-source text; no PDF or writes")
     p.add_argument('--reuse-diffs', action='store_true', help='Read immutable item versions from JSON stdin and omit their unchanged diffs')
+    sub.add_parser('chapter-index', help='Read current versioned chapter and block metadata outside the review writer')
     sub.add_parser('trim-history', help='Keep twenty finished decisions and state needed by active work')
     p = sub.add_parser('feedback-context', help='Read open notes with their exact original/candidate generation; no writes')
     p.add_argument('--id', dest='ids', action='append')
@@ -3603,6 +3682,8 @@ def main():
     p.add_argument("--id", required=True)
     p.add_argument("--code", help="Retired window-launch option; use original-file review cards")
     args = parser.parse_args()
+    if getattr(args, 'durable_receipt', False) and not (args.apply and args.return_cards):
+        raise Conflict('Durable receipt requires an applied batch and a post-commit card packet')
     if args.command in ('migrate-state', 'recover-migration'):
         from review_migration import preview as migration_preview, apply as migration_apply, recovery_preview, recover as migration_recover
         root = Path(args.repo).resolve(strict=True)
@@ -3618,6 +3699,19 @@ def main():
         return
     initialize = args.command == 'begin' and args.state.replace('\\', '/') == '.codex-review/state.json'
     r = Review(args.repo, args.state, args.git, initialize=initialize)
+    prepared_chapters = None
+    if args.apply and args.command in ('feedback', 'feedback-batch') and r.sidecar:
+        import io
+        incoming = sys.stdin.read()
+        spec = json.loads(incoming)
+        sys.stdin = io.StringIO(incoming)
+        items = spec.get('items') if isinstance(spec, dict) else None
+        identities = ([spec.get('id')] if isinstance(spec, dict) and args.command == 'feedback' else
+                      [item.get('id') for item in items if isinstance(item, dict)] if isinstance(items, list) else [])
+        files = {r.state['edits'][id_]['file'] for id_ in identities if isinstance(id_, str) and id_ in r.state['edits']}
+        for file in files:
+            r.load_chapter_index(file, r.read(file))
+        prepared_chapters = (r.raw, r.chapter_index, r._chapter_witnesses)
     # Prepare decisions and their new objects in memory. The writer protects
     # object publication against cleanup as well as the exact source transaction.
     decision = args.command in ('decide', 'decide-batch')
@@ -3626,6 +3720,8 @@ def main():
     with lock:
         if args.apply:
             r = Review(args.repo, args.state, args.git, initialize=initialize)
+            if prepared_chapters and prepared_chapters[0] == r.raw:
+                r.chapter_index, r._chapter_witnesses = prepared_chapters[1:]
             if optimistic and r.storage == 'files':
                 r._prepared_snapshots = {}
         started = time.perf_counter()
@@ -3633,6 +3729,15 @@ def main():
             result = dispatch(r, args)
         if args.command != 'status':
             result['timings'] = {**r.timings, **result.get('timings', {}), 'operation_s': time.perf_counter() - started}
+    if getattr(args, 'durable_receipt', False):
+        items = []
+        for id_ in result['accepted']:
+            edit = r.state['edits'][id_]
+            fact = {'version':edit['versions'][-1], 'option':edit['accepted_option']} if edit.get('versions') else edit['accepted_fact']
+            items.append({'id':id_, 'version':fact['version'], 'option':fact['option']})
+        print(json.dumps({'type':'durable', 'applied':result['applied'], 'session':r.state['session'],
+                          'base_state':result['expected_sha256'], 'items':items,
+                          'saved_sources':result.get('saved_sources', {})}, ensure_ascii=False), flush=True)
     # Rendering cards is read-only. Do not keep the source writer while preparing
     # the UI receipt; the next exact acceptance or PDF publication can proceed.
     reuse = result.pop('_return_cards', None)
@@ -3679,6 +3784,8 @@ def dispatch(r, args):
         result = r.status()
     elif args.command == "cards":
         result = r.cards(json.loads(sys.stdin.read()) if args.reuse_diffs else None)
+    elif args.command == 'chapter-index':
+        result = r.chapter_packet(json.loads(sys.stdin.read())['state_revision'])
     elif args.command == 'feedback-context':
         result = r.feedback_context(args.ids)
     elif args.command == "inspect":

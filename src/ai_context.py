@@ -78,9 +78,10 @@ def section_headings(text):
     return headings
 
 
-def section_span(text, heading, left='', right='', include_subsections=True):
+def section_span(text, heading, left='', right='', include_subsections=True, chapter_index=None, file=''):
     """Exact literal heading command; nested titles, comments and verbatim are preserved."""
-    headings = section_headings(text)
+    indexed = chapter_index.update(file, text) if chapter_index is not None else None
+    headings = [(row['start'], row['level']) for row in indexed['headings']] if indexed else section_headings(text)
     available = [{'section': text[at:heading_end(text, at)], 'start': at} for at, _ in headings]
     try:
         start, selected_end = locate(text, heading, left, right)
@@ -91,18 +92,24 @@ def section_span(text, heading, left='', right='', include_subsections=True):
     if heading_end(heading, 0) != len(heading):
         raise Conflict('section must contain exactly one complete heading command')
     level = next(level for at, level in headings if at == start)
+    if indexed:
+        row = next(row for row in indexed['headings'] if row['start'] == start)
+        end = row['end']
+        if not include_subsections:
+            end = next((at for at, _ in headings if selected_end <= at < end), end)
+        return start, end
     from reference_context import commands
     document_end = next((at for token, at, end in commands(text) if at >= selected_end and token == r'\end' and re.match(r'\s*\{document\}', text[end:])), len(text))
     end = next((at for at, other in headings if selected_end <= at < document_end and (other <= level or not include_subsections)), document_end)
     return start, end
 
 
-def source_scope(text, spec):
+def source_scope(text, spec, chapter_index=None):
     if ('quote' in spec) == ('section' in spec):
         raise Conflict('Each scope needs exactly one quote or section selector')
     if 'section' in spec:
         try:
-            start, end = section_span(text, spec['section'], spec.get('left', ''), spec.get('right', ''), spec.get('include_subsections', True))
+            start, end = section_span(text, spec['section'], spec.get('left', ''), spec.get('right', ''), spec.get('include_subsections', True), chapter_index, spec['file'])
         except SectionSelectionConflict as error:
             error.file = spec['file']
             raise
@@ -183,14 +190,16 @@ def comment_context(texts, spans, roles):
     return categories
 
 
-def section_catalog(text):
+def section_catalog(text, chapter_index=None, file=''):
     """Expose exact, disambiguated selectors for active headings."""
     before, state = '', ''
     if BEGIN in text or END in text:
         before, state, _ = split_state(text)
         text = body(text)
     result = []
-    for at, level in section_headings(text):
+    indexed = chapter_index.update(file, text) if chapter_index is not None else None
+    headings = [(row['start'], row['level']) for row in indexed['headings']] if indexed else section_headings(text)
+    for at, level in headings:
         end = heading_end(text, at)
         heading = text[at:end]
         width = 120

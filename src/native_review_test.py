@@ -1862,6 +1862,70 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertTrue(result['changed'])
         self.assertEqual(r.state['blocks'][block['block_id']]['locator']['conflict'], 'ambiguous')
 
+    def test_chapter_block_cache_requires_exact_file_revision_and_registration(self):
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        text = 'Same paragraph.\nSame paragraph.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r=review(); updated, block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':16,'end':32,
+                                                    'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review();identity=block['block_id']
+        r.chapter_index.update('main.tex',text)
+        row=r.block_row(text,'main.tex',identity)
+        with patch.object(r,'_block_row',side_effect=AssertionError('should use validated index')):
+            self.assertEqual(r.block_row(text,'main.tex',identity),row)
+        r.state['blocks'][identity]['locator']['conflict']='changed registration'
+        with patch.object(r,'_block_row',side_effect=Conflict('new registration checked')):
+            with self.assertRaisesRegex(Conflict,'new registration checked'):
+                r.block_row(text,'main.tex',identity)
+        with patch.object(r,'_block_row',side_effect=Conflict('new source checked')):
+            with self.assertRaisesRegex(Conflict,'new source checked'):
+                r.block_row('Prefix.\n'+text,'main.tex',identity)
+
+    def test_chapter_packet_uses_current_state_and_registered_block(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        text='\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nText.\n\\end{document}\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r=review();start=text.index('Text.');end=start+len('Text.\n')
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,
+                                       'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review()
+        packet=r.chapter_packet(digest(r.raw));entry=packet['files']['main.tex']
+        self.assertEqual(entry['revision'],r.source_digest(text))
+        self.assertEqual(entry['blocks'][block['block_id']]['section_start'],text.index('\\section{Intro}'))
+        self.assertIn('main.tex',packet['roots'])
+        with self.assertRaisesRegex(Conflict,'审核状态已变化'):
+            r.chapter_packet('0'*64)
+
+    def test_batch_durable_receipt_precedes_cards_after_persistence(self):
+        import io
+        import source_review
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review=lambda: Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');start=text.index('The model');end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review()
+        updated,item=r.propose_options({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+            'before':'strong','options':[{'label':'A','after':'reliable','reason':'test'}],'fewer_options_reason':'one'})
+        r.persist(updated,digest(r.raw));r=review();version=r.state['edits'][item['id']]['versions'][-1]
+        before=digest(r.raw);output=io.StringIO()
+        spec={'items':[{'id':item['id'],'version':version,'option':'A'}]}
+        argv=['source_review.py','--project',str(self.root),'--state','.codex-review/state.json','--git','missing-git',
+              '--apply','--expect',before,'decide-batch','--return-cards','--saved-backup','--durable-receipt']
+        def cards(current,*args):
+            receipt=json.loads(output.getvalue().splitlines()[0])
+            self.assertEqual(receipt['items'],spec['items']);self.assertEqual(receipt['base_state'],before)
+            saved=review();self.assertFalse(saved.state.get('transaction'))
+            self.assertEqual(saved.state['edits'][item['id']]['status'],'accepted')
+            self.assertIn('reliable',saved.read('main.tex'))
+            return {}
+        with patch.object(sys,'argv',argv),patch.object(sys,'stdin',io.StringIO(json.dumps(spec))),patch.object(sys,'stdout',output),patch.object(Review,'cards',cards):
+            source_review.main()
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0])['type'],'durable')
+
     def test_cards_use_witness_for_nonoverlapping_edit_without_document_diff(self):
         from unittest.mock import patch
         self.install_sidecar(dict(self.review().state, schema=3))

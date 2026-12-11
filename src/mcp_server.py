@@ -362,6 +362,8 @@ def initial_source_context(root, roles, args):
     """Reading a selected new-paper passage never requires initializing review state."""
     if args.get('ids'):
         raise Conflict('No initialized batch; existing review IDs cannot be inferred')
+    from chapter_index import ChapterIndex
+    index = ChapterIndex()
     texts, originals, spans, selections = {}, {}, {}, []
     def read(file):
         if file not in texts:
@@ -369,7 +371,7 @@ def initial_source_context(root, roles, args):
             texts[file] = body(originals[file].decode('utf-8-sig'))
         return texts[file]
     for spec in args.get('scopes', []):
-        selected, surrounding = source_scope(read(spec['file']), spec)
+        selected, surrounding = source_scope(read(spec['file']), spec, index)
         spans.setdefault(spec['file'], []).append(surrounding)
         selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1], 'text':read(spec['file'])[selected[0]:selected[1]]})
     for file in args.get('files', []):
@@ -417,7 +419,7 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                 texts[file] = review.read(file)
         return texts[file]
     for spec in scopes or []:
-        selected, surrounding = source_scope(read(spec['file']), spec)
+        selected, surrounding = source_scope(read(spec['file']), spec, review.chapter_index)
         selections.append({'file': spec['file'], 'start': selected[0], 'end': selected[1], 'text':read(spec['file'])[selected[0]:selected[1]]})
         spans.setdefault(spec['file'], []).append(surrounding)
     targets = selected_ids(review, ids if ids is not None else [] if scopes is not None and files is None else None, files)
@@ -809,10 +811,11 @@ class Server:
             return {**read_usages(root, args.get('kind'), args.get('key'), args.get('files')), 'plugin_version':VERSION}
         if name == 'list_sections':
             from ai_context import section_catalog
+            from chapter_index import ChapterIndex
             from reference_context import source_path
             path = source_path(root, args.get('file'), {'.tex'})
             raw = path.read_bytes()
-            sections = section_catalog(raw.decode('utf-8-sig'))
+            sections = section_catalog(raw.decode('utf-8-sig'), ChapterIndex(), args['file'])
             sections = [{**item, 'selector': {'file': args['file'], **{key: item[key] for key in ('section', 'left', 'right')},
                                                'include_subsections': True}} for item in sections]
             if path.read_bytes() != raw:

@@ -1809,6 +1809,71 @@ test('batch selections survive page reconstruction and remove only accepted iden
     await receive({type:'ready',instance:'five'}); assert.deepEqual(messages.findLast(m=>m.type==='content').batchItems,[]);
 });
 
+test('durable batch receipt precedes deferred refresh and failures release the refresh', async () => {
+    for (const succeed of [true,false]) {
+        let receive,resolve,reject;const messages=[], c={repo:'/batch',owner:'state',id:'1',version:'v1'};
+        const data={id:'1',version:'v1',original:'Old',source_match:true,edit:{file:'m',kind:'manuscript',versions:['v1'],requests:[]},options:[{label:'A',after:'New'}]};
+        const records=new Map([['1',{c,data}]]), gate=new Promise((yes,no)=>{resolve=yes;reject=no;});
+        const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{showErrorMessage(){},createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
+        const services={session:()=> 's',read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',version:'v1',...data.edit}],acceptPending:()=>false,acceptBatch:()=>gate};
+        const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'page'});
+        await receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'s',items:[{id:'1',version:'v1',option:'A'}]});
+        const start=messages.length;view.sync(records,c);view.sync(records,c);
+        assert(!messages.slice(start).some(m=>m.type==='questionRows'));
+        if (succeed) {view.decisionsCompleted([{...c,option:'A'}],'s');resolve({accepted:['1']});}
+        else reject(Error('fixture failure'));
+        await new Promise(done=>setImmediate(done));
+        const emitted=messages.slice(start), refresh=emitted.findIndex(m=>m.type==='questionRows');assert(refresh>=0);
+        if (succeed) assert(emitted.findIndex(m=>m.type==='batchAccepted')<refresh);
+        else assert(!emitted.some(m=>m.type==='batchAccepted'));
+    }
+});
+
+test('an old batch cannot replay deferred records into a new session with reused identities', async () => {
+    let receive,resolve,session='old';const messages=[],c={repo:'/batch',owner:'state',id:'1',version:'v1'};
+    const make=original=>({id:'1',version:'v1',original,source_match:true,edit:{file:'m',kind:'manuscript',versions:['v1'],requests:[]},options:[{label:'A',after:'New'}]});
+    const old=make('old session'),current=make('new session');const gate=new Promise(yes=>resolve=yes);
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
+    const services={session:()=>session,read:async()=>old,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',version:'v1',...old.edit}],acceptPending:()=>false,acceptBatch:()=>gate};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data:old}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session,items:[{id:'1',version:'v1',option:'A'}]});
+    view.sync(new Map([['1',{c,data:old}]]),c);session='new';view.sync(new Map([['1',{c,data:current}]]),c);
+    const before=messages.length;view.decisionsCompleted([{...c,option:'A'}],'old');resolve({accepted:['1']});await new Promise(done=>setImmediate(done));
+    assert(!messages.slice(before).some(m=>m.type==='batchAccepted'));
+    await receive({type:'ready',instance:'next'});assert.equal(messages.findLast(m=>m.type==='content').data.original,'new session');
+});
+
+test('deferred automatic synchronization does not authorize a later AI version', async () => {
+    let receive,reject;const messages=[],c={repo:'/batch',owner:'state',id:'1',version:'v1'};
+    const make=version=>({id:'1',version,original:'Original '+version,source_match:true,edit:{file:'m',kind:'manuscript',versions:[version],requests:[]},options:[{label:'A',after:'New'}]});
+    const data=make('v1'),gate=new Promise((_yes,no)=>reject=no);
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{showErrorMessage(){},createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
+    const services={session:()=> 's',read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',version:'v1',...data.edit}],acceptPending:()=>false,acceptBatch:()=>gate};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'s',items:[{id:'1',version:'v1',option:'A'}]});
+    await receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:true,state:{drafts:{A:'Keep candidate'},note:'Keep note'}});
+    const packet=version=>new Map([['1',{c:{...c,version},data:make(version)}]]);
+    view.sync(packet('v2'),c,new Set(['1']));view.sync(packet('v3'),c);reject(Error('fixture failure'));await new Promise(done=>setImmediate(done));
+    assert.equal(view.active.version,'v1');assert(messages.some(m=>m.type==='conflict'&&m.message.includes('未保存编辑仍保留')));
+    await receive({type:'ready',instance:'next'});const resume=messages.findLast(m=>m.type==='content').resume;
+    assert.equal(resume.drafts.A,'Keep candidate');assert.equal(resume.note,'Keep note');
+});
+
+test('deferred synchronization retains its marker for the same exact version', async () => {
+    let receive,reject;const messages=[],c={repo:'/batch',owner:'state',id:'1',version:'v1'};
+    const make=version=>({id:'1',version,original:'Original '+version,source_match:true,edit:{file:'m',kind:'manuscript',versions:[version],requests:[]},options:[{label:'A',after:'New'}]});
+    const data=make('v1'),gate=new Promise((_yes,no)=>reject=no);
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{showErrorMessage(){},createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(structuredClone(m))}})}};
+    const services={session:()=> 's',read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[{id:'1',version:'v1',...data.edit}],acceptPending:()=>false,acceptBatch:()=>gate};
+    const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    await receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'s',items:[{id:'1',version:'v1',option:'A'}]});
+    await receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,state:{drafts:{A:'Keep draft'}}});
+    const packet=()=>new Map([['1',{c:{...c,version:'v2'},data:make('v2') }]]);
+    view.sync(packet(),c,new Set(['1']));view.sync(packet(),c);reject(Error('fixture failure'));await new Promise(done=>setImmediate(done));
+    assert.equal(view.active.version,'v2');const resume=messages.findLast(m=>m.type==='content').resume;
+    assert.equal(resume.drafts.A,'Keep draft');assert(resume.candidateDraftStale);
+});
+
 test('batch acceptance advances to the next question only when the current question is exhausted', async () => {
     for (const retain of [true,false]) {
         let receive, view; const values={}, messages=[], session='s';

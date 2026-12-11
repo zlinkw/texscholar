@@ -176,6 +176,25 @@ function createWorkbench(vscode, context, services) {
     let questionPosition = '';
     let ready = false, closedScope = false, client, uiState, notice, reading, handoffRetry, restoredDraft, pendingQuestion, pendingAdaptation;
     let batchScope, batchItems = [], pendingSelection;
+    const deliveredDecisions = new Set();
+    const pendingBatches = new Set();
+    let deferredSync;
+    function releaseBatch(token) {
+        if (!pendingBatches.delete(token)) return;
+        if (deferredSync && ![...pendingBatches].some(batch=>batch.scope===deferredSync.scopeKey)) {
+            const deferred=deferredSync;deferredSync=undefined;
+            if (active && selectionScope(active,services.session(active))===deferred.scopeKey)
+                sync(deferred.records,deferred.scope,deferred.synchronized);
+        }
+    }
+    function postBatchAccepted(items, c, session) {
+        if (!panel || active?.repo!==c.repo || active.owner!==c.owner || services.session(active)!==session) return;
+        const scope=selectionScope(c,session), unseen=items.filter(item=>
+            !deliveredDecisions.has(JSON.stringify([scope,item.id,item.version,item.option])));
+        if (!unseen.length) return;
+        for(const item of unseen) deliveredDecisions.add(JSON.stringify([scope,item.id,item.version,item.option]));
+        post({type:'batchAccepted',items:unseen,session,repo:c.repo,owner:c.owner});
+    }
     const selectionScope = (c, session) => JSON.stringify([c.repo, c.owner, session]);
     let appearanceWork = Promise.resolve(), draftWork = Promise.resolve();
     const observedDraftSessions = new Map();
@@ -349,7 +368,7 @@ function createWorkbench(vscode, context, services) {
     function packet() {
         const toolbar = toolbarCatalog.read(services.toolbar?.());
         const session = services.session?.(active), scope = selectionScope(active, session);
-        if (batchScope !== scope) {batchScope = scope; batchItems = [];}
+        if (batchScope !== scope) {batchScope = scope; batchItems = []; deliveredDecisions.clear();}
         if (noteSelectionScope !== scope) {noteSelectionScope = scope; noteItems = [];}
         const {file, kind, block_id, scope_policy, location: originalLocation, display_location, versions, generation, requests, questions, previous_feedback, freshness, deps} = loaded.edit;
         const location = display_location || originalLocation;
@@ -612,7 +631,7 @@ function createWorkbench(vscode, context, services) {
         if (session && context.workspaceState) await updateDrafts(c, session);
         if (request !== showRequest || superseded() || session && services.session(c) !== session) return;
         const scope = selectionScope(c, session);
-        if (batchScope !== scope) {batchScope = scope; batchItems = [];}
+        if (batchScope !== scope) {batchScope = scope; batchItems = []; deliveredDecisions.clear();}
         const wasPhase=phaseOnly; phaseOnly=false;
         active = {...c}; loaded = data; closedScope=false; dirty = noteDirty = false; hasPending = false; sourceSelection = undefined;
         paragraphVisible.clear(); questionVisible.clear(); questionView=''; translationEpoch++;
@@ -640,6 +659,16 @@ function createWorkbench(vscode, context, services) {
     function sync(records, scope, synchronized = new Set()) {
         if (!active || active.repo !== scope.repo || active.owner !== scope.owner) return;
         lastRecords = records;
+        const scopeKey=pendingBatches.size ? selectionScope(scope,services.session(scope)) : undefined;
+        if (scopeKey && [...pendingBatches].some(batch=>batch.scope===scopeKey)) {
+            const previous=deferredSync?.scopeKey===scopeKey ? deferredSync : undefined;
+            const prior=[...(previous?.synchronized || [])].filter(id=>{
+                const before=previous.records.get(id)?.c, after=records.get(id)?.c;
+                return before && after && before.repo===after.repo && before.owner===after.owner && before.version===after.version;
+            });
+            deferredSync={records,scope,scopeKey,synchronized:new Set([...prior,...synchronized])};
+            return;
+        }
         if (phaseOnly) {sendPhases(); return;}
         const next = records.get(active.id);
         post({type: 'directory', directory: directory()});
@@ -1104,13 +1133,18 @@ function createWorkbench(vscode, context, services) {
                     const rows=questionTable(c), ids=message.questionKey==='__unbound__' ? new Set(directory().filter(item=>!rows.some(row=>row.entries.some(entry=>entry.id===item.id))).map(item=>item.id)) : new Set(rows.find(row=>row.key===message.questionKey)?.entries.map(entry=>entry.id) || []);
                     if (!message.questionKey || items.some(item=>!ids.has(item.id))) throw new Error('问题范围已变化，请重新选择；未接收任何项。');
                 }
-                const operation=services.acceptBatch(items.map(i=>({...c,...i,repo:c.repo,owner:c.owner})),session);
+                const token={scope:selectionScope(c,session),items:items.map(({id,version,option})=>({id,version,option}))};
+                pendingBatches.add(token);
+                let operation;
+                try {operation=services.acceptBatch(items.map(i=>({...c,...i,repo:c.repo,owner:c.owner})),session);}
+                catch(error) {releaseBatch(token);throw error;}
                 post({type:'result',message:`${items.length} 项批量待接收。`});
                 void operation.then(result=>{const completed=items.filter(item=>result.accepted.includes(item.id));
                     if(batchScope===selectionScope(c,session))batchItems=batchItems.filter(selected=>!completed.some(item=>item.id===selected.id && item.version===selected.version));
-                    if(panel && active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)post({type:'batchAccepted',items:completed,session,repo:c.repo,owner:c.owner});
+                    postBatchAccepted(completed,c,session);
                 }).catch(error=>{if(error.cancelled)return;if(error.batchConflicts && active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)
                     post({type:'batchConflicts',conflicts:error.batchConflicts,message:'预检未通过，未接收任何项。'});else vscode.window.showErrorMessage(error.decisionUnknown ? '批量接收结果未知，请点击“核对刚才这批”，不要重复接收：'+error.message : '批量未接收：'+error.message);});
+                void operation.finally(()=>releaseBatch(token)).catch(()=>{});
             } catch(error) {if(error.locateDraft)void vscode.window.showWarningMessage(error.message,'定位').then(choice=>{if(choice==='定位')error.locateDraft();});post({type:'result',error:true,message:error.message});}
             finally {post({type:'busy',action:false});}
             return;
@@ -1474,7 +1508,7 @@ function createWorkbench(vscode, context, services) {
                 catch(error) {if (error.batchConflicts) return post({type:'batchConflicts',conflicts:error.batchConflicts,message:'预检未通过，未接收任何项。'});throw error;}
                 const completed=items.filter(item=>accepted.accepted.includes(item.id));
                 if (batchScope === selectionScope(c, session)) batchItems = batchItems.filter(selected => !completed.some(item => item.id === selected.id && item.version === selected.version));
-                if (panel === operationPanel) post({type:'batchAccepted', items:completed, session, repo:c.repo, owner:c.owner});
+                if (panel === operationPanel) postBatchAccepted(completed,c,session);
                 if (accepted?.refresh_error) return post({type:'unavailable', transaction:true, message:'接收已保存，但刷新审核页失败；请重新读取状态，勿重复接收：' + accepted.refresh_error});
                 if (request !== showRequest) return;
                 try {
@@ -1599,8 +1633,9 @@ function createWorkbench(vscode, context, services) {
             if (!items.length) return;
             const c=items[0];
             if (batchScope===selectionScope(c,session)) batchItems=batchItems.filter(selected=>!items.some(item=>item.id===selected.id && item.version===selected.version));
-            if (active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)
-                post({type:'batchAccepted',items,session,repo:c.repo,owner:c.owner});
+            postBatchAccepted(items,c,session);
+            for (const token of [...pendingBatches]) if (token.scope===selectionScope(c,session) && token.items.length===items.length &&
+                token.items.every(expected=>items.some(item=>item.id===expected.id && item.version===expected.version && item.option===expected.option))) releaseBatch(token);
         },
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
         advanceAfter,

@@ -136,18 +136,34 @@ async function applyTransaction(vscode, registry, root, generation, expectedStat
             try {fs.writeFileSync(fd, item.after); fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
         }
     }
+    // Validate the entire batch before starting any editor writes.
     for (const item of files) {
         await registry.check(root, generation);
         checkInputs();
         if (sha(fs.readFileSync(statePath)) !== expectedState || !fs.readFileSync(item.file).equals(item.current))
             throw new Error('事务期间正文或状态已变化：' + item.relative);
         const document = item.document;
-        const before = item.currentText, after = item.afterText;
-        if (document.isDirty || document.getText() !== before) throw new Error('编辑器正文已变化：' + item.relative);
-        if (item.current.equals(item.after)) continue;
+        if (document.isDirty || document.version !== item.version || document.getText() !== item.currentText)
+            throw new Error('编辑器正文已变化：' + item.relative);
+    }
+    const outcomes = await Promise.allSettled(files.filter(item => !item.current.equals(item.after)).map(async item => {
         await registry.check(root, generation);
-        await applyHostEdit(vscode, document, {version:item.version,text:before}, after, authority);
+        checkInputs();
+        if (sha(fs.readFileSync(statePath)) !== expectedState || !fs.readFileSync(item.file).equals(item.current))
+            throw new Error('事务期间正文或状态已变化：' + item.relative);
+        await applyHostEdit(vscode, item.document, {version:item.version,text:item.currentText}, item.afterText, authority);
         if (!fs.readFileSync(item.file).equals(item.after)) throw new Error('保存后的正文与事务不一致：' + item.relative);
+    }));
+    const failure = outcomes.find(outcome => outcome.status === 'rejected');
+    if (failure) {
+        const status = files.map(item => {
+            try {
+                const raw = fs.readFileSync(item.file);
+                return item.relative + '：' + (raw.equals(item.after) ? '目标字节已保存' : raw.equals(item.before) ? '仍为原字节' : '内容已变化');
+            } catch (error) {return item.relative + '：无法读取（' + error.message + '）';}
+        });
+        const message = failure.reason instanceof Error ? failure.reason.message : String(failure.reason);
+        throw new Error(message + '；请核对事务恢复：' + status.join('；'), {cause:failure.reason});
     }
     await registry.check(root, generation);
     checkInputs();

@@ -2391,6 +2391,36 @@ class MCP(unittest.TestCase):
             with self.assertRaises(SectionSelectionConflict):
                 section_span(text, r'\section{Ignored}')
 
+    def test_chapter_index_tracks_current_files_and_include_occurrences(self):
+        from chapter_index import ChapterIndex
+        from ai_context import section_span
+        index = ChapterIndex()
+        main = ('\\documentclass{article}\n\\begin{document}\n'
+                '% \\input{ignored}\n\\newcommand{\\example}{\\input{ignored}}\n'
+                '\\input{one}\n\\import{parts/}{two}\n\\input{one}\n\\end{document}\n')
+        one = '\\section{Same}\nFirst 😀.\n\\subsection{Child}\nChild.\n\\section{Same}\nLast.\n'
+        two = '\\section{Other}\nText.\n'
+        index.update('main.tex', main)
+        first = index.update('one.tex', one)
+        index.update('parts/two.tex', two)
+        self.assertIs(index.update('one.tex', one), first)
+        tree = index.occurrences('main.tex')
+        self.assertEqual([row['file'] for row in tree['occurrences']], ['main.tex', 'one.tex', 'parts/two.tex', 'one.tex'])
+        self.assertEqual([row['occurrence'] for row in tree['occurrences']], [[], [0], [1], [2]])
+        self.assertEqual(tree['unresolved'], [])
+        start = one.index('First')
+        index.remember_block('one.tex', 'block-1', start, start + len('First 😀.'))
+        self.assertEqual(index.files['one.tex']['blocks']['block-1']['section_start'], 0)
+        self.assertEqual(index.line_at('one.tex', start), 2)
+        self.assertEqual(section_span(one, r'\section{Same}', right='\nLast.\n', chapter_index=index, file='one.tex'),
+                         section_span(one, r'\section{Same}', right='\nLast.\n'))
+        changed = '\\section{Renamed}\n' + one
+        index.update('one.tex', changed)
+        self.assertEqual(index.files['one.tex']['blocks'], {})
+        self.assertEqual(index.files['one.tex']['headings'][0]['section'], r'\section{Renamed}')
+        index.remove_missing({'main.tex', 'one.tex'})
+        self.assertEqual(index.occurrences('main.tex')['unresolved'][0]['ref'], 'parts/two')
+
     def test_material_scopes_and_duplicate_section_reach_read_context_exactly(self):
         from ai_context import section_catalog
         text = ('\\section{Same}\nFirst 😀.\n\\subsection{Child}\nChild text.\n'

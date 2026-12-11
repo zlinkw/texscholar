@@ -33,6 +33,79 @@ function resourceFixture(names, relative = 'texscholar-excerpt.sty') {
     return {...f, commit, state};
 }
 
+function editorFiles(f, save) {
+    const documents = new Map();
+    f.vscode.EndOfLine = {LF:1, CRLF:2};
+    f.vscode.Range = class {constructor(start,end) {this.start=start;this.end=end;}};
+    f.vscode.WorkspaceEdit = class {replace(uri,_range,value) {this.uri=uri;this.text=value;}};
+    f.vscode.workspace.openTextDocument = async uri => {
+        if (!documents.has(uri.fsPath)) {
+            let text=fs.readFileSync(uri.fsPath,'utf8');
+            const doc={uri,version:1,isDirty:false,isClosed:false,eol:1,getText:()=>text,positionAt:n=>n,
+                async save() {return save(doc, text);},
+                replace(value) {text=value;this.version++;this.isDirty=true;}};
+            documents.set(uri.fsPath,doc);
+        }
+        return documents.get(uri.fsPath);
+    };
+    f.vscode.workspace.applyEdit = async edit => {documents.get(edit.uri.fsPath).replace(edit.text);return true;};
+    return documents;
+}
+
+test('independent files enter their saves concurrently and all finish before success', async () => {
+    const f=fixture(['first.tex','second.tex']);
+    let release, secondEntered;
+    const gate=new Promise(resolve=>{release=resolve;}), entered=new Promise(resolve=>{secondEntered=resolve;});
+    editorFiles(f,async (doc,text)=>{
+        if (path.basename(doc.uri.fsPath)==='first.tex') await gate;
+        else secondEntered();
+        fs.writeFileSync(doc.uri.fsPath,text,'utf8');doc.isDirty=false;return true;
+    });
+    let complete=false;
+    const operation=applyTransaction(f.vscode,f.registry,f.root,1,sha(f.state),f.commit).then(result=>{complete=true;return result;});
+    await entered;
+    assert.equal(complete,false);
+    assert.equal(fs.readFileSync(path.join(f.root,'first.tex'),'utf8'),'Old.\n');
+    release();
+    assert.deepEqual((await operation).files,['first.tex','second.tex']);
+    for (const name of ['first.tex','second.tex']) assert.equal(fs.readFileSync(path.join(f.root,name),'utf8'),'New.\n');
+});
+
+test('a failed save waits for its sibling and retains the recoverable intent', async () => {
+    const f=fixture(['first.tex','second.tex']);
+    let release, secondEntered;
+    const gate=new Promise(resolve=>{release=resolve;}), entered=new Promise(resolve=>{secondEntered=resolve;});
+    editorFiles(f,async (doc,text)=>{
+        if (path.basename(doc.uri.fsPath)==='first.tex') return false;
+        secondEntered();await gate;
+        fs.writeFileSync(doc.uri.fsPath,text,'utf8');doc.isDirty=false;return true;
+    });
+    let complete=false;
+    const operation=applyTransaction(f.vscode,f.registry,f.root,1,sha(f.state),f.commit).finally(()=>{complete=true;});
+    await entered;
+    assert.equal(complete,false);
+    release();
+    await assert.rejects(operation,/编辑器保存失败/);
+    assert.deepEqual(fs.readFileSync(path.join(f.root,'.codex-review','state.json')),f.state);
+    assert.equal(fs.readFileSync(path.join(f.root,'second.tex'),'utf8'),'New.\n');
+});
+
+test('two changes already merged into one physical file are saved once', async () => {
+    const f=fixture(['paper.tex']), file=path.join(f.root,'paper.tex');
+    const before='First.\nSecond.\n', after='A longer first sentence.\nRevised second.\n';
+    fs.writeFileSync(file,before,'utf8');
+    const object=Buffer.from(JSON.stringify({files:{'0-old':Buffer.from(before).toString('base64'),
+                                                     '0-new':Buffer.from(after).toString('base64')}}));
+    const commit=sha(object),state=Buffer.from(JSON.stringify({schema:3,transaction:{commit,files:['paper.tex'],owner:false}}));
+    fs.writeFileSync(path.join(f.root,'.codex-review','objects',commit+'.json'),object);
+    fs.writeFileSync(path.join(f.root,'.codex-review','state.json'),state);
+    let saves=0;
+    editorFiles(f,async (doc,text)=>{saves++;fs.writeFileSync(doc.uri.fsPath,text,'utf8');doc.isDirty=false;return true;});
+    await applyTransaction(f.vscode,f.registry,f.root,1,sha(state),commit);
+    assert.equal(saves,1);
+    assert.equal(fs.readFileSync(file,'utf8'),after);
+});
+
 test('excerpt support is created once under host authority and recoverable', async () => {
     const f = resourceFixture([]), file = path.join(f.root,'texscholar-excerpt.sty');
     await applyTransaction(f.vscode,f.registry,f.root,1,sha(f.state),f.commit);

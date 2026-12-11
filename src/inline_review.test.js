@@ -56,6 +56,40 @@ test('saved editor changes expose Unicode block positions through the host witne
     for(const item of f.context.subscriptions)item.dispose();
 });
 
+test('chapter index witness binds source and state, and stale state exposes structure only', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false}); await f.ui.ready;
+    const hash=text=>require('node:crypto').createHash('sha256').update(text,'utf8').digest('hex');
+    const entry={revision:hash(f.original),length:Array.from(f.original).length,headings:[],includes:[],blocks:{b:{signature:'proof'}}};
+    f.cardsTransform=packet=>({...packet,sha256:hash('{}'),chapter_index:{'paper.tex':entry}});
+    f.indexHook=()=>({'paper.tex':entry});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const get=structural_only=>require('./plugin_control').execute(f.vscode,f.context,f.root,
+        {action:'review',method:'chapter_index',file:'paper.tex',structural_only},()=>true);
+    assert.deepEqual((await get(false)).entry,entry);
+    fs.writeFileSync(path.join(f.root,'.codex-review','state.json'),'{"changed":true}','utf8');
+    assert.equal(await get(false),null);
+    assert.deepEqual((await get(true)).entry.blocks,{});
+    f.document.isDirty=true;assert.equal(await get(true),null);f.document.isDirty=false;
+    fs.writeFileSync(f.file,f.original+' external','utf8');assert.equal(await get(true),null);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('chapter index reuses an unchanged packet and refreshes after a source save', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const scope={repo:f.root,owner:'.codex-review/state.json'};
+    f.indexHook=()=>({});
+    await f.ui.refresh(scope);
+    await waitUntil(()=>f.backendCalls.some(call=>call.args.includes('chapter-index')));
+    await new Promise(resolve=>setImmediate(resolve));
+    const count=()=>f.backendCalls.filter(call=>call.args.includes('chapter-index')).length;
+    const initial=count();await f.ui.refresh(scope);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(count(),initial);
+    f.value+='\nNew saved text.\n';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
+    await waitUntil(()=>count()>initial);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
 test('editor range tracking retains duplicate identity, undo and boundary conflicts without a log',()=>{
     const {trackChanges,mapRange}=require('./review_positions');
     const text='Same.\nSame.\n';let tracker={base:text,text,blocks:{a:{start:0,end:6},b:{start:6,end:12}}};
@@ -118,7 +152,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
     const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [], acceptedStatus = {show() {}, hide() {}, dispose() {}}, queueStatus = {show() {}, hide() {}, dispose() {}};
     let statusItems=0;
-    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, documentChanged, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, finalHook, statusSession = 'batch';
+    let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, documentChanged, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, indexHook, inspectHook, pdfHook, batchPDFHook, rolesHook, migrationHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, finalHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
     const start = Array.from(original.slice(0, original.indexOf('First'))).length;
     const data = {version: 'v1', edit, original: 'First sentence.', candidate: 'Better sentence.', options: [
@@ -161,7 +195,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             }}},
     };
     const allCards = {'1': data};
-    const backend = async (_, args, cwd, input) => {
+    const backend = async (_, args, cwd, input, _env, onReceipt) => {
         backendCalls.push({args, input, cwd});
         if (args.includes('trim-history')) return JSON.stringify(trimHistory ? await trimHistory(args) : {changed:false});
         if (finalHook && args.some(x=>String(x).endsWith('paper_background.py') || String(x).endsWith('final_review.py'))) return JSON.stringify(await finalHook(args));
@@ -178,6 +212,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             if (cardsHook) await cardsHook();
             return snapshot;
         }
+        if (args.includes('chapter-index')) return JSON.stringify({session:'batch',state_revision:input.state_revision,files:indexHook ? await indexHook() : {}});
         if (args.includes('inspect')) return JSON.stringify(inspectHook ? await inspectHook(cwd,args) : allCards[args[args.indexOf('--id') + 1]]);
         if (args.includes('feedback')) {const request={...input,id:'note-'+(edit.requests.length+1),version:input.version,status:'open'}; edit.requests.push(request); return JSON.stringify({card: data, request, owner_text: 'fixture owner'});}
         if (args.at(-1)==='status') {const result=JSON.stringify({session:statusSession,sha256:'fixture',edits:Object.fromEntries(Object.entries(allCards).map(([id,item])=>[id,item.edit]))}); if (statusHook) await statusHook(); return result;}
@@ -194,7 +229,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
                 known_feedback: [{id: '1', version: 'v1', fingerprint: 'first-receipt'}, {id: 'other', version: 'v9', fingerprint: 'other-receipt'}]});
         }
         if (args.includes('decide-batch')) {
-            if(batchHook) return JSON.stringify(await batchHook(args,input));
+            if(batchHook) return JSON.stringify(await batchHook(args,input,onReceipt));
             for(const item of input.items) {
                 if(decideHook) await decideHook();
                 const target=allCards[item.id] || data;target.edit.status='accepted';
@@ -228,7 +263,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
     const reveal=ui.reviewList.reveal;
     ui.reviewList.reveal=async(item,options)=>{if(revealHook)await revealHook(item,provider);assert(provider.getParent(item));reveals.push({item,options});return reveal(item,options);};
     return {root, file, original, editor, document, vscode, context, data, edit, allCards, calls, notices, backendCalls, handlers, packets, trees, listPackets, reveals, acceptedStatus, ui,
-        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set finalHook(fn) {finalHook = fn;}, set statusSession(value) {statusSession = value;},
+        get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set indexHook(fn) {indexHook = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set finalHook(fn) {finalHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
         edited: changes=>documentChanged({document,contentChanges:changes}), changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
@@ -1377,6 +1412,60 @@ test('batch preflight reuses only immutable display data and still sends exact d
     await f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'B'}]});
     assert(!f.backendCalls.slice(again).some(call => call.args.includes('decide-batch')));
     assert.equal(f.edit.status,'pending');
+});
+
+test('a durable batch receipt reaches the workbench while the card packet is still held', async () => {
+    const f=hostFixture();await f.ui.ready;
+    const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'reply.tex'))).digest('hex');
+    f.data.sha256=digest;f.cardsTransform=packet=>({...packet,sha256:digest});
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    let release, returned;const gate=new Promise(resolve=>{release=resolve;}), done=new Promise(resolve=>{returned=resolve;});
+    f.batchHook=async (_args,input,onReceipt)=>{
+        f.edit.status='accepted';
+        onReceipt({type:'durable',applied:true,session:'batch',base_state:digest,items:input.items,saved_sources:{}});
+        await gate;returned();return {accepted:['1']};
+    };
+    await f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'B'}]});
+    await waitUntil(()=>f.packets.some(packet=>packet.type==='batchAccepted'));
+    assert.equal(f.packets.filter(packet=>packet.type==='batchAccepted').length,1);
+    release();await done;await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.packets.filter(packet=>packet.type==='batchAccepted').length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a failed batch without a durable receipt is never announced as accepted', async () => {
+    const f=hostFixture();await f.ui.ready;
+    const c=f.rows()[0].children[0].command.arguments[0];await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    f.batchHook=async()=>{throw Error('save failed before receipt');};
+    await f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'B'}]});
+    await waitUntil(()=>f.notices.some(message=>message.includes('save failed before receipt')));
+    assert(!f.packets.some(packet=>packet.type==='batchAccepted'));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a note requested after durable receipt waits for the card packet then saves', async () => {
+    const f=hostFixture();await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);
+    const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'reply.tex'))).digest('hex');
+    for(const data of Object.values(f.allCards))data.sha256=digest;
+    f.cardsTransform=packet=>({...packet,sha256:digest});await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget), c=rows.find(row=>row.reviewTarget.id==='2').reviewTarget;
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    let release;const gate=new Promise(resolve=>{release=resolve;});
+    f.batchHook=async (_args,input,onReceipt)=>{
+        f.allCards['1'].edit.status='accepted';onReceipt({type:'durable',applied:true,session:'batch',base_state:digest,items:input.items});
+        await gate;return {accepted:['1']};
+    };
+    await f.receive({type:'acceptBatch',instance:'page',id:'2',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'A'}]});
+    await waitUntil(()=>f.packets.some(packet=>packet.type==='batchAccepted'));
+    const note=f.receive({type:'note',instance:'page',id:'2',version:'v1',side:'original',text:'After receipt'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('feedback')).length,0);
+    release();await note;
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('feedback')).length,1);
+    assert(f.packets.some(packet=>packet.type==='noteSaved'));
+    for(const item of f.context.subscriptions)item.dispose();
 });
 
 test('batch uses owner-verified current records while retaining buffer and session guards', async () => {

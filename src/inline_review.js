@@ -103,15 +103,26 @@ function questionRows(state, checked = {}, locations = new Map()) {
     });
 }
 
-function run(command, args, cwd, input, extraEnv) {
+function run(command, args, cwd, input, extraEnv, onReceipt) {
     return new Promise((resolve, reject) => {
         const env = require('./tools').environment(extraEnv);
         const child = cp.spawn(command, args, {cwd, env, windowsHide: true, shell: false});
         const out = [], err = [];
-        child.stdout.on('data', data => out.push(data));
+        let first = Buffer.alloc(0), receiptSeen = false, protocolError;
+        child.stdout.on('data', data => {
+            if (!onReceipt || receiptSeen || protocolError) {out.push(data);return;}
+            first=Buffer.concat([first,data]);
+            const end=first.indexOf(10);
+            if (end<0) return;
+            try {onReceipt(JSON.parse(first.subarray(0,end).toString('utf8')));receiptSeen=true;}
+            catch(error) {protocolError=error;}
+            out.push(first.subarray(end+1)); first=Buffer.alloc(0);
+        });
         child.stderr.on('data', data => err.push(data));
         child.on('error', reject);
         child.on('close', code => {
+            if (protocolError) return reject(protocolError);
+            if (onReceipt && !receiptSeen && code===0) return reject(new Error('审核工具缺少持久化回执；请核对事务状态。'));
             if (code === 0) return resolve(Buffer.concat(out).toString('utf8'));
             const error = new Error(Buffer.concat(err).toString('utf8').trim() || `审核工具退出码：${code}`);
             error.exitCode = code; reject(error);
@@ -284,10 +295,11 @@ function createInlineReview(vscode, context, execute = run) {
     const acceptedPDFPreparations = new Set();
     let affectedPDFScope, affectedPDFs = [];
     const uncertainBatches = new Map();
+    const durablePending = new Set();
     const uncertaintyKey = c => JSON.stringify([c.repo,c.owner,c.session]);
     const previewChoices = new Map(), workbenchPDFStatus = new Map(), pdfIntents = new Map();
     const previewRuns = new Map();
-    let latestReviewState, latestReviewScope, questionLocations = new Map();
+    let latestReviewState, latestReviewScope, chapterRun, chapterPending, chapterCache, chapterGeneration=0, questionLocations = new Map();
     const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
     const pdfKey = (c, session, id = c.id) => JSON.stringify([c.repo, c.owner, session, id]);
     const pdfNavigation = (c, session) => session && (pdfMetadata.get(pdfKey(c, session)) || context.workspaceState?.get('reviewPDFMeta', {})[pdfKey(c, session)]);
@@ -322,7 +334,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (!vscode.workspace.isTrusted) throw new Error('请在受信任的论文工作区使用原文审核。');
         if (!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(c.repo))) throw new Error('请先打开该论文文件夹。');
     }
-    async function backend(c, args, input, expect) {
+    async function backend(c, args, input, expect, onReceipt) {
         trusted(c);
         const cfg = config(), argv = ['-X', 'utf8', path.join(__dirname, 'source_review.py'), '--project', c.repo,
             '--state', c.owner, '--git', cfg.get('gitPath', 'git')];
@@ -332,7 +344,7 @@ function createInlineReview(vscode, context, execute = run) {
         const started = performance.now();
         const finishWriter = expect && !args.includes('sync-saved') ? require('./backup').reviewWriter(c.repo) : undefined;
         let raw;
-        try {raw = await execute(cfg.get('pythonPath', 'python'), [...argv, ...args], c.repo, input);}
+        try {raw = await execute(cfg.get('pythonPath', 'python'), [...argv, ...args], c.repo, input, undefined, onReceipt);}
         finally {finishWriter?.();}
         const processMs = performance.now() - started, parseStarted = performance.now();
         const result = JSON.parse(raw);
@@ -642,7 +654,36 @@ function createInlineReview(vscode, context, execute = run) {
         return watchedScope && (sameFile(file, path.join(watchedScope.repo, watchedScope.owner))
             || [...reviewFiles].some(p => sameFile(file, p)));
     }
+    function scheduleChapterIndex(c, state) {
+        if (!state || c.owner!=='.codex-review/state.json') return;
+        const key=JSON.stringify([c.repo,c.owner,state.session,state.sha256,chapterGeneration,
+            Object.entries(state.sources || {}).map(([file,text])=>[file,crypto.createHash('sha256').update(text,'utf8').digest('hex')])]);
+        const publish=index=>{state.chapter_index=index.files;state.chapter_roots=index.roots;};
+        if (chapterCache?.key===key) {publish(chapterCache.index);return;}
+        if (chapterRun) {chapterPending={c,state};return;}
+        chapterRun=backend(c,['chapter-index'],{state_revision:state.sha256}).then(index=>{
+            if (index.session===state.session && index.state_revision===state.sha256) {
+                chapterCache={key,index};
+                if (latestReviewState===state && latestReviewScope?.owner===c.owner && sameFile(latestReviewScope.repo,c.repo)) publish(index);
+            }
+        }).catch(error=>{
+            if (latestReviewState!==state || /章节索引未发布/.test(error.message) || busy && /Interrupted transaction/.test(error.message)) return;
+            diagnostics?.appendLine(JSON.stringify({stage:'chapter_index',error:error.message}));
+            vscode.window.showWarningMessage('章节索引更新失败，继续使用原有定位：'+error.message);
+        }).finally(()=>{
+            chapterRun=undefined;
+            const pending=chapterPending;chapterPending=undefined;
+            if (pending && latestReviewState===pending.state) scheduleChapterIndex(pending.c,pending.state);
+        });
+    }
     async function requestRefresh(file) {
+        if (path.extname(file).toLowerCase()==='.tex') chapterGeneration++;
+        if (watchedScope && latestReviewState && latestReviewScope?.owner===watchedScope.owner &&
+            !busy && sameFile(latestReviewScope.repo,watchedScope.repo) && path.extname(file).toLowerCase()==='.tex') {
+            const relative=path.relative(watchedScope.repo,file);
+            if (relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))
+                scheduleChapterIndex(watchedScope,latestReviewState);
+        }
         if (relevantFile(file)) {
             changedFiles.add(file);
             if (!sameFile(file,path.join(watchedScope.repo,watchedScope.owner))) {
@@ -938,7 +979,12 @@ function createInlineReview(vscode, context, execute = run) {
             documents.set(data.edit.file, await vscode.workspace.openTextDocument(uri(c, data.edit.file)));
         if (writeEpoch!==epoch || watchedScope!==scope) return stale();
         watchEvidence(c, state);
+        const previousIndex = latestReviewScope && sameFile(latestReviewScope.repo,c.repo) && latestReviewScope.owner===c.owner &&
+            latestReviewState?.session===state.session ? latestReviewState.chapter_index : undefined;
+        if (previousIndex) state.chapter_index = Object.fromEntries(Object.entries(previousIndex).map(([file,entry])=>
+            [file,latestReviewState.sha256===state.sha256 ? entry : {...entry,blocks:{}}]));
         latestReviewState = state; latestReviewScope = {repo:c.repo, owner:c.owner}; questionLocations = new Map();
+        scheduleChapterIndex(c,state);
         for (const [rel,base] of Object.entries(state.source_mirrors || {})) {
             const file=path.join(c.repo,rel), previous=editorPositions.get(file);
             if (previous?.base === base && previous.text !== base && batch === state.session) continue;
@@ -1305,11 +1351,25 @@ function createInlineReview(vscode, context, execute = run) {
             if (verifyScope) verifyScope();
             workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
         };
-        let result;
+        let result, durable, notified=false;
         const attempt = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
         const attemptKey=uncertaintyKey(attempt); uncertainBatches.set(attemptKey,attempt);
-        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards', '--saved-backup'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c), expected_sources:Object.fromEntries([...sourceBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')])), ...(questionBytes.size ? {expected_question_sources:Object.fromEntries([...questionBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]))} : {})}, state.sha256), revalidate);}
+        const onDurable = receipt => {
+            if (durable || receipt?.type!=='durable' || receipt.applied!==true || receipt.session!==session ||
+                receipt.base_state!==state.sha256 || !Array.isArray(receipt.items) || receipt.items.length!==items.length ||
+                new Set(receipt.items.map(item=>item.id)).size!==items.length ||
+                !items.every(item=>receipt.items.some(saved=>saved.id===item.id && saved.version===item.version && saved.option===item.option)))
+                throw new Error('持久化回执与审核批次不一致；请核对事务状态。');
+            durable=receipt;
+            durablePending.add(attemptKey);
+            rememberDecisions(items,session);
+            acceptedNotice(c,session,items.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
+            notified=true;
+        };
+        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards', '--saved-backup', '--durable-receipt'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c), expected_sources:Object.fromEntries([...sourceBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')])), ...(questionBytes.size ? {expected_question_sources:Object.fromEntries([...questionBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]))} : {})}, state.sha256, onDurable), revalidate);}
         catch (error) {
+            if (durable) result={accepted:durable.items.map(item=>item.id),saved_sources:durable.saved_sources,cards_error:error.message};
+            else {
             if (error.decisionNotStarted) {uncertainBatches.delete(attemptKey);throw error;}
             let detail;
             try {detail=JSON.parse(error.message);} catch {error.decisionUnknown=true;throw error;}
@@ -1318,12 +1378,16 @@ function createInlineReview(vscode, context, execute = run) {
             if (error.exitCode!==2 || typeof detail.error!=='string' || !detail.error.startsWith('Batch preflight failed; no decisions saved: ') ||
                 !Array.isArray(detail.conflicts) || !detail.conflicts.length || detail.conflicts.some(row=>!row || !items.some(item=>item.id===row.id) || typeof row.error!=='string' || row.other && !items.some(item=>item.id===row.other))) {error.decisionUnknown=true;throw error;}
             uncertainBatches.delete(attemptKey);error.batchConflicts=detail.conflicts;throw error;
+            }
         }
         uncertainBatches.delete(attemptKey);
+        durablePending.delete(attemptKey);
         const completed=items.filter(item=>result.accepted.includes(item.id));
         const jobs=completed.map(item=>({c:item,navigation:pdfNavigation(item,session)})).filter(job=>job.navigation);
-        rememberDecisions(completed,session);
-        acceptedNotice(c,session,completed.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
+        if (!notified) {
+            rememberDecisions(completed,session);
+            acceptedNotice(c,session,completed.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
+        }
         rememberAcceptedPDFs(c,session,jobs);
         scheduleBackup(c);
         releaseWrite?.(result,state);
@@ -2024,7 +2088,11 @@ function createInlineReview(vscode, context, execute = run) {
             await refresh(c);
             return readCurrent(c,false);
         }),
-        note: (c, selected, text) => exclusive(() => saveNote(c, selected, text)),
+        note: async (c, selected, text) => {
+            if (durablePending.has(uncertaintyKey({...c,session:batch})))
+                await waitForIdle();
+            return exclusive(() => saveNote(c, selected, text));
+        },
         batchNote: (c, items, session, text, purpose) => exclusive(async () => {
             const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
             if (state.session !== session) throw new Error('审核批次已变化，请重新选择。');
@@ -3082,6 +3150,25 @@ function createInlineReview(vscode, context, execute = run) {
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
     require('./plugin_control').registerReview(context,async (root,operation)=>{
+        if (operation.method==='chapter_index') {
+            if (!activeScope || !sameFile(activeScope.repo,root) || activeScope.owner!=='.codex-review/state.json' ||
+                !latestReviewState || latestReviewState.session!==batch) return null;
+            const rel=operation.file, state=latestReviewState, scope=activeScope;
+            const entry=typeof rel==='string' && state.chapter_index?.[rel];
+            if (!entry) return null;
+            const file=require('./review_host_transaction').regular(require('node:fs').realpathSync(root),rel,'.tex');
+            const doc=vscode.workspace.textDocuments.find(d=>d.uri.scheme==='file' && sameFile(d.uri.fsPath,file)) ||
+                await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+            if (doc.isDirty || crypto.createHash('sha256').update(doc.getText(),'utf8').digest('hex')!==entry.revision) return null;
+            const version=doc.version;
+            const [raw,owner]=await Promise.all([fs.readFile(file),fs.readFile(path.join(root,scope.owner))]);
+            if (activeScope!==scope || latestReviewState!==state || batch!==state.session || doc.isDirty || doc.version!==version ||
+                raw.toString('utf8').replace(/^\uFEFF/,'')!==doc.getText() ||
+                (!operation.structural_only && crypto.createHash('sha256').update(owner).digest('hex')!==state.sha256) ||
+                crypto.createHash('sha256').update(doc.getText(),'utf8').digest('hex')!==entry.revision) return null;
+            return {session:batch,state_revision:state.sha256,file:rel,
+                entry:operation.structural_only ? {...entry,blocks:{}} : entry};
+        }
         if (operation.method==='mapped_positions') {
             if (!activeScope || !sameFile(activeScope.repo,root) || activeScope.owner!=='.codex-review/state.json' ||
                 !latestReviewState || latestReviewState.session!==batch) return null;

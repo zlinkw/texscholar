@@ -1071,6 +1071,15 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     normalized_files = {rel: (formal_source(raw) if source_only else (raw.decode('utf-8-sig') if review.sidecar else body(raw.decode('utf-8-sig'))).encode('utf-8')) if rel.suffix.lower() == '.tex' else raw
                         for rel, raw in files.items()}
     render_scope = source_graph(relative, files)
+    from chapter_index import ChapterIndex
+    chapters = review.chapter_index if isinstance(review, Review) else ChapterIndex()
+    for rel in render_scope:
+        source = files[rel].decode('utf-8-sig')
+        chapters.update(rel.as_posix(), source if review.sidecar else body(source))
+    # Keep the conservative existing graph as well: dynamic TeX can use files
+    # that cannot be represented as a resolved literal include occurrence.
+    occurrences = chapters.occurrences(relative.as_posix())
+    render_scope |= {Path(row['file']) for row in occurrences['occurrences']}
     anchor_review = review
     external_excerpt_blocks = {}
     excerpt_files = set()
@@ -1553,7 +1562,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         content = tex.read_bytes().decode('utf-8')
         original = files[rel].decode('utf-8-sig')
         source_for_offsets = original if review.sidecar else body(original)
-        anchors = {edit['id']: source_for_offsets.count('\n', 0, edit['live_start']) + 1 for edit in grouped.get(rel, [])}
+        if rel.as_posix() not in chapters.files:
+            chapters.update(rel.as_posix(), source_for_offsets)
+        anchors = {edit['id']: chapters.line_at(rel.as_posix(), edit['live_start']) for edit in grouped.get(rel, [])}
         reverse[str(tex)] = {'file': str(review.repo / rel), **reverse_source_map(original, content, anchors, review.sidecar)}
         review_lines, active_id, active_option = {}, None, None
         for line, row in enumerate(content.splitlines(), 1):
