@@ -142,6 +142,8 @@ def prepare(text, start, end, kind, block_id=None):
 def changes(before, after):
     if before == after:
         return []
+    if before and after.startswith(before) and after.find(before, 1) < 0:
+        return [(len(before), len(before), after[len(before):])]
     def unique(text, part):
         at = text.find(part)
         return at >= 0 and text.find(part, at + 1) < 0
@@ -157,6 +159,14 @@ def changes(before, after):
 
 def map_block(before, current, start, end, change_fn=changes):
     """Map enclosing boundaries, allowing edits inside but not across the block."""
+    if (before and len(current) > len(before) and current.startswith(before)
+            and not (before.endswith('\r') and current[len(before)] == '\n')
+            and 0 <= start < end <= len(before)
+            and all(not (0 < pos < len(before) and before[pos-1:pos+1] == '\r\n') for pos in (start, end))):
+        old = before.replace('\r\n', '\n')
+        new = current.replace('\r\n', '\n')
+        if new.startswith(old) and new.find(old, 1) < 0:
+            return start, end
     def normalized(text):
         offsets, chars, at = [0], [], 0
         while at < len(text):

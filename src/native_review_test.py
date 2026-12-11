@@ -1958,6 +1958,37 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         with self.assertRaisesRegex(ValueError,'边界'):
             map_block(old,'Replacement.\n',start,end)
 
+    def test_strict_unique_append_preserves_exact_block_and_slot_boundaries(self):
+        from unittest.mock import patch
+        from review_blocks import changes, map_block, map_span
+        old = '前😀\r\nSecond.\r\n'; current = old + 'Tail.\r\n'
+        start, end = old.index('Second'), len(old)
+        with patch('review_blocks.SequenceMatcher', side_effect=AssertionError('unexpected full diff')):
+            self.assertEqual(changes(old, current), [(len(old), len(old), 'Tail.\r\n')])
+            self.assertEqual(map_block(old, current, start, end), (start, end))
+            self.assertEqual(map_block(old, current, len(old), len(old)), (len(old), len(current)))
+            self.assertEqual(map_block('prefixab', 'prefixabab', 6, 6), (6, 8))
+            self.assertEqual(map_span(old, current, start, end), (start, end))
+            with self.assertRaisesRegex(ValueError, '重叠'):
+                map_span(old, current, len(old), len(old))
+        with self.assertRaises(ValueError):
+            map_block(old, current, old.index('\n'), end)
+
+    def test_append_with_repeated_or_normalized_overlapping_source_uses_existing_diff(self):
+        from difflib import SequenceMatcher
+        from unittest.mock import patch
+        from review_blocks import changes, map_block
+        with patch('review_blocks.SequenceMatcher', wraps=SequenceMatcher) as matcher:
+            changes('abab', 'ababab')
+            self.assertTrue(matcher.called)
+        with patch('review_blocks.SequenceMatcher', wraps=SequenceMatcher) as matcher:
+            with self.assertRaisesRegex(ValueError, '边界'):
+                map_block('a\r\na', 'a\r\na\na\na', 0, 1)
+            self.assertTrue(matcher.called)
+        with patch('review_blocks.SequenceMatcher', wraps=SequenceMatcher) as matcher:
+            changes('abcdef', 'abcXdef')
+            self.assertTrue(matcher.called)
+
     def test_block_sync_preserves_nonoverlapping_edits_and_versions(self):
         sidecar = self.root / '.codex-review' / 'state.json'
         self.install_sidecar(dict(self.review().state, schema=3))
