@@ -529,6 +529,7 @@ class Review:
         self._source_digests = {}
         self._block_indexes = {}
         self._mapped_blocks = {}
+        self._editor_witnesses = {}
         self._block_changes = {}
         self.migration_entries = None
         if self.state:
@@ -846,6 +847,19 @@ class Review:
         else:
             mirror = self.state.get('source_mirrors', {}).get(file)
             if mirror is not None and selector.get('source') == self.source_digest(mirror):
+                # Empty insertion points retain map_block's existing ambiguity rules.
+                witness = self.editor_witness(file, mirror, text) if selector['start'] != selector['end'] else None
+                entry = witness.get('blocks', {}).get(block_id) if witness else None
+                if entry is not None and entry.get('base') == {'start':selector['start'], 'end':selector['end']}:
+                    span = entry.get('current')
+                    if span is None:
+                        raise ValueError('编辑跨越审核块边界；请重新关联。')
+                    if (type(span.get('start')) is not int or type(span.get('end')) is not int or
+                            not 0 <= span['start'] <= span['end'] <= len(text) or
+                            mirror[selector['start']:selector['end']] != selector['quote']):
+                        raise Conflict('编辑器范围见证与审核基准不一致。')
+                    return {'id':block_id, 'kind':block['kind'], 'start':span['start'], 'end':span['end'],
+                            'marker_start':span['start'], 'marker_end':span['end'], 'parent':None}
                 from review_blocks import map_block
                 start, end = map_block(mirror, text, selector['start'], selector['end'], self.block_changes)
                 return {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
@@ -877,6 +891,22 @@ class Review:
             _, start, end = hits[0]
         return {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
                 'marker_start': start, 'marker_end': end, 'parent': None}
+
+    def editor_witness(self, file, mirror, text):
+        key = (file, self.source_digest(mirror), self.source_digest(text))
+        if key not in self._editor_witnesses:
+            from review_host_client import HostError, HostSession
+            try:
+                with HostSession(self.repo, reserve=False) as host:
+                    result = host.plugin_operation({'action':'review', 'method':'mapped_positions', 'file':file})
+            except (HostError, OSError):
+                result = None
+            if not isinstance(result, dict) or result.get('session') != self.state.get('session') or \
+                    result.get('state_revision') != digest(self.raw) or result.get('base_revision') != key[1] or \
+                    result.get('source_revision') != key[2] or not isinstance(result.get('blocks'), dict):
+                result = None
+            self._editor_witnesses[key] = result
+        return self._editor_witnesses[key]
 
     def locate_excerpt_block(self, file, text, block_id):
         """Resolve excerpt sources through the same sidecar locator as review items."""
@@ -1347,21 +1377,15 @@ class Review:
             previous = mirrors.get(rel)
             if previous == current:
                 continue
-            mapped = (positions or {}).get(rel)
-            if mapped is not None:
-                if not isinstance(mapped, dict) or previous is None or mapped.get('base_revision') != self.source_digest(previous) or not isinstance(mapped.get('blocks'), dict):
-                    raise Conflict('编辑器定位基准已变化；请重新同步。')
+            supplied = (positions or {}).get(rel)
+            if supplied is not None and (not isinstance(supplied, dict) or previous is None or
+                    supplied.get('base_revision') != self.source_digest(previous) or not isinstance(supplied.get('blocks'), dict)):
+                raise Conflict('编辑器定位基准已变化；请重新同步。')
             for block_id, block in self.state.get('blocks', {}).items():
                 if block.get('file') != rel or not block.get('external'):
                     continue
                 try:
-                    span = mapped['blocks'].get(block_id) if mapped else None
-                    if span is not None and block['locator'].get('source') == mapped['base_revision']:
-                        if not isinstance(span, dict) or type(span.get('start')) is not int or type(span.get('end')) is not int or not 0 <= span['start'] <= span['end'] <= len(current):
-                            raise Conflict('编辑器定位范围无效。')
-                        row = {'id':block_id, 'kind':block['kind'], 'start':span['start'], 'end':span['end']}
-                    else:
-                        row = self.external_block(current, rel, block_id)
+                    row = self.external_block(current, rel, block_id)
                 except ValueError as error:
                     block['locator']['conflict'] = str(error)
                 else:
@@ -1991,7 +2015,11 @@ class Review:
                 raise Conflict("File is outside the registered round")
             if spec.get("kind") not in ("manuscript", "response"):
                 raise Conflict("kind must be manuscript or response")
-            before, left, right = spec["before"], spec.get("left", ""), spec.get("right", "")
+            if 'before' in spec and not isinstance(spec['before'], str):
+                raise FieldConflict('spec.before', 'Provide before as a string')
+            before, left, right = spec.get("before"), spec.get("left", ""), spec.get("right", "")
+            if before is None and (not self.sidecar or not isinstance(spec.get('block_id'), str) or not isinstance(spec.get('source_revision'), str)):
+                raise FieldConflict('spec.before', 'Provide before, or a registered block_id and the source_revision read for drafting')
             original = before
             deferred = spec.get("deferred", self.storage == "files")
             if type(deferred) is not bool:
@@ -1999,6 +2027,8 @@ class Review:
             if self.storage == 'files' and not deferred:
                 raise Conflict("新候选必须 deferred=true；接收后才替换正文。旧记录仍可读取。")
         text = self.read(rel)
+        if 'source_revision' in spec and spec['source_revision'] != self.source_digest(text):
+            raise Conflict('正文版本已变化；请重新读取后拟写候选。')
         if manual_anchor is not None:
             if not self.sidecar or not rework or not deferred or manual_anchor.get('block_id') != edit.get('block_id'):
                 raise Conflict('人工更新需要当前待审项的固定块。')
@@ -2038,8 +2068,12 @@ class Review:
             from review_blocks import kind_matches
             if not kind_matches(block['kind'], row['kind']):
                 raise Conflict('审核块类型已变化：' + block_id)
-            a, b = locate(text[row['start']:row['end']], before, left, right)
-            a, b = a + row['start'], b + row['start']
+            if before is None:
+                before = original = text[row['start']:row['end']]
+                a, b = row['start'], row['end']
+            else:
+                a, b = locate(text[row['start']:row['end']], before, left, right)
+                a, b = a + row['start'], b + row['start']
         else:
             a, b = locate(text, before, left, right)
         from document_roles import block_span, BEGIN as ROLE_BEGIN, END as ROLE_END
@@ -3772,6 +3806,18 @@ def dispatch(r, args):
                 if digest(raw) != expected:
                     raise DecisionSourceChanged('相关文件已变化：' + rel + '；未接收任何项。')
                 r.original[rel] = raw
+            expected_questions = spec.get('expected_question_sources', {})
+            if not isinstance(expected_questions, dict) or any(not isinstance(rel, str) or not isinstance(value, str) or
+                    not re.fullmatch(r'[a-f0-9]{64}', value) for rel, value in expected_questions.items()):
+                raise Conflict('Invalid expected question source digests')
+            for rel, expected in expected_questions.items():
+                try:
+                    raw = r.question_source(rel)
+                except FileNotFoundError as error:
+                    raise DecisionSourceChanged('无法核实关联问题文件：' + rel + '；未接收任何项。') from error
+                if digest(raw) != expected or rel in r.original and r.original[rel] != raw:
+                    raise DecisionSourceChanged('关联问题文件已变化：' + rel + '；未接收任何项。')
+                r.question_original[rel] = raw
             updated, result = r.decide([i['id'] for i in items], [],
                                       {i['id']: i['version'] for i in items}, {i['id']: i['option'] for i in items}, args.saved_backup)
         else:

@@ -274,6 +274,60 @@ class MCP(unittest.TestCase):
             self.assertEqual(failure.exception.code,'terminology_conflict')
             self.assertEqual(review().raw,original)
 
+    def test_registered_block_proposals_use_read_source_version(self):
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); a = text.index('The model'); b = text.index('\n', a) + 1
+        updated, block = r.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':a, 'end':b,
+                                          'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw)); r = review()
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
+        opts = [{'label':'A', 'after':'The model is reliable.', 'reason':'test'}]
+        spec = {'file':'main.tex', 'kind':'manuscript', 'block_id':block['block_id'],
+                'source_revision':r.source_digest(text), 'options':opts, 'fewer_options_reason':'one'}
+        args = {**base, 'expected_sha256':digest(r.raw), 'spec':spec}
+        for bad in ({**spec, 'source_revision':'old'}, {**spec, 'block_id':'missing'},
+                    {**spec, 'before':'incorrect'}, {k:v for k,v in spec.items() if k != 'source_revision'}):
+            with self.assertRaises((Conflict, ValueError)):
+                server.call('propose_options', {**args, 'spec':bad})
+            self.assertEqual(review().raw, r.raw)
+        saved = server.call('propose_options', args)
+        self.assertEqual(review().inspect(saved['id'])['original'], text[a:b])
+        revised = [{**opts[0], 'after':'The model is compact.'}]
+        rework = {'operation':'rework_options', 'id':saved['id'], 'version':saved['version'],
+                  'spec':{'options':revised, 'fewer_options_reason':'one'}}
+        result = server.call('submit_options', {**base, 'expected_sha256':saved['sha256'], 'operations':[rework]})
+        self.assertTrue(result['complete'])
+        with self.assertRaises(Conflict):
+            server.call('rework_options', {**base, 'expected_sha256':result['sha256'], **{k:v for k,v in rework.items() if k != 'operation'}})
+        source = self.root / 'main.tex'; source.write_bytes(source.read_bytes() + b'\n')
+        with self.assertRaises(Conflict):
+            server.call('propose_options', {**args, 'expected_sha256':result['sha256']})
+
+    def test_registered_slot_and_mixed_batch_keep_receipts(self):
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
+        def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
+        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n', start) + 1
+        updated, block = r.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
+                                          'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw)); r = review(); point = text.index('\\end{document}')
+        updated, slot = r.prepare_block({'file':'main.tex', 'kind':'slot', 'start':point, 'end':point,
+                                         'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw)); r = review()
+        opts = [{'label':'A', 'after':'A new sentence.', 'reason':'test'}]
+        common = {'file':'main.tex', 'kind':'manuscript', 'options':opts, 'fewer_options_reason':'one'}
+        operations = [
+            {'operation':'propose_options', 'spec':{**common, 'block_id':slot['block_id'], 'source_revision':r.source_digest(text)}},
+            {'operation':'propose_options', 'spec':{**common, 'block_id':block['block_id'], 'before':'The model is strong and fast.'}},
+            {'operation':'propose_options', 'spec':{**common, 'block_id':'missing', 'source_revision':r.source_digest(text)}},
+        ]
+        result = self.server().call('submit_options', {'project':str(self.root), 'state':'.codex-review/state.json',
+                                   'expected_sha256':digest(r.raw), 'operations':operations})
+        self.assertFalse(result['complete']); self.assertEqual(result['failed_index'], 2)
+        self.assertEqual(len(result['results']), 2)
+        self.assertEqual(review().inspect(result['results'][0]['id'])['original'], '')
+        self.assertEqual(review().inspect(result['results'][1]['id'])['original'], 'The model is strong and fast.')
+
     def test_batch_writer_timeout_keeps_prior_saved_result_without_replay(self):
         from contextlib import contextmanager
         from types import SimpleNamespace

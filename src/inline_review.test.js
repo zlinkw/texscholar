@@ -20,12 +20,12 @@ test('mapRange tracks edits before and inside a block and rejects boundary cross
     assert.deepEqual(mapRange(10, 10, [{rangeOffset:10,rangeLength:0,text:'insert'}]), {start:10,end:16});
 });
 
-test('saved editor changes keep their baseline and send current Unicode block positions', async t => {
+test('saved editor changes expose Unicode block positions through the host witness', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false}); await f.ui.ready;
     const base=f.original, start=base.indexOf('First'), end=base.length;
     const hash=text=>require('node:crypto').createHash('sha256').update(text,'utf8').digest('hex');
-    f.cardsTransform=packet=>({...packet,source_mirrors:{'paper.tex':base},rounds:[{files:['paper.tex']}],blocks:{b:{external:true,file:'paper.tex',kind:'paragraph',locator:{source:hash(base),start:Array.from(base.slice(0,start)).length,end:Array.from(base).length}}}});
+    f.cardsTransform=packet=>({...packet,sha256:hash('{}'),source_mirrors:{'paper.tex':base},rounds:[{files:['paper.tex']}],blocks:{b:{external:true,file:'paper.tex',kind:'paragraph',locator:{source:hash(base),start:Array.from(base.slice(0,start)).length,end:Array.from(base).length}}}});
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const prefix='% 作者😀\n'; f.document.isDirty=true; f.value=prefix+f.value;
     await f.edited([{rangeOffset:0,rangeLength:0,text:prefix}]);
@@ -36,9 +36,23 @@ test('saved editor changes keep their baseline and send current Unicode block po
     f.syncHook=async(_,input)=>{resolve(input);return {changed:false,items:[],conflicts:[]};};
     fs.writeFileSync(f.file,f.value,'utf8'); f.document.isDirty=false;
     await f.edited([]); await f.saved();t.mock.timers.tick(0);
+    const witness=await require('./plugin_control').execute(f.vscode,f.context,f.root,{action:'review',method:'mapped_positions',file:'paper.tex'},()=>true);
+    assert.equal(witness.base_revision,hash(base)); assert.equal(witness.source_revision,hash(f.value));
+    assert.deepEqual(witness.blocks.b,{base:{start:Array.from(base.slice(0,start)).length,end:Array.from(base).length},
+        current:{start:Array.from((prefix+base).slice(0,prefix.length+start)).length,end:Array.from(f.value).length}});
     const input=await synced;
     assert.equal(input.sources['paper.tex'],hash(f.value));
-    assert.deepEqual(input.positions['paper.tex'],{base_revision:hash(base),blocks:{b:{start:Array.from((prefix+base).slice(0,prefix.length+start)).length,end:Array.from(f.value).length}}});
+    assert.equal(input.positions,undefined);
+    const operation={action:'review',method:'mapped_positions',file:'paper.tex'};
+    const getWitness=()=>require('./plugin_control').execute(f.vscode,f.context,f.root,operation,()=>true);
+    f.document.isDirty=true;
+    assert.equal(await getWitness(),null);
+    f.document.isDirty=false;
+    fs.writeFileSync(f.file,f.value+'external','utf8');
+    assert.equal(await getWitness(),null);
+    fs.writeFileSync(f.file,f.value,'utf8');
+    f.value+='missed event';
+    assert.equal(await getWitness(),null);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -1561,6 +1575,93 @@ test('completed synchronization does not block the first batch acceptance while 
         assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1,JSON.stringify(f.notices));
         assert(!f.notices.some(n=>n.includes('本次操作未执行')));
     } finally {release();await decision;for(const item of f.context.subscriptions)item.dispose();}
+});
+
+for (const change of ['none','source','question','owner','dirty']) test(`batch reuses only current complete card evidence (${change})`, async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const owner=path.join(f.root,'.codex-review/state.json'),question=path.join(f.root,'question.tex');
+    fs.writeFileSync(question,'review question','utf8');
+    f.edit.questions=[{id:'Q1',file:'question.tex',quote:'review question'}];
+    const hash=()=>require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex');
+    f.cardsTransform=packet=>({...packet,sha256:hash(),excerpt_sources:{},acceptance_sources:{'paper.tex':packet.sources['paper.tex']},stage_sources:{'question.tex':'review question'}});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(item=>item.reviewTarget);f.select([row]);
+    if(change==='source')fs.writeFileSync(f.file,f.value+' external','utf8');
+    if(change==='question')fs.writeFileSync(question,'changed question','utf8');
+    if(change==='owner')fs.writeFileSync(owner,'{"changed":true}','utf8');
+    if(change==='dirty')f.document.isDirty=true;
+    f.batchHook=async()=>{throw Error('stop after preflight');};
+    const start=f.backendCalls.length;await f.handlers.get('localLatex.reviewCheckedAccept')();
+    await waitUntil(()=>f.backendCalls.slice(start).some(call=>call.args.includes('decide-batch')) || f.notices.length>0);
+    const calls=f.backendCalls.slice(start),decision=calls.findIndex(call=>call.args.includes('decide-batch'));
+    const fresh=calls.findIndex(call=>call.args.includes('cards'));
+    if(change==='none') {
+        assert(decision>=0 && (fresh<0 || decision<fresh));
+        assert.equal(calls[decision].input.expected_question_sources['question.tex'],require('node:crypto').createHash('sha256').update('review question').digest('hex'));
+    }
+    else assert(fresh>=0 || change==='dirty' && f.notices.some(n=>n.includes('未保存')));
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+for (const change of ['unrelated-dirty','related-dirty','related-stale','dependency-question']) test(`batch guards only related question sources (${change})`, async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const owner=path.join(f.root,'.codex-review/state.json'),question=path.join(f.root,'question.md'),other=path.join(f.root,'other-question.txt');
+    fs.writeFileSync(question,'related question','utf8');fs.writeFileSync(other,'independent question','utf8');
+    f.edit.questions=[{id:'Q1',file:'question.md',quote:'related question'}];
+    if(change==='dependency-question') {
+        f.allCards['2']=structuredClone(f.data);f.allCards['2'].edit.status='accepted';
+        f.edit.questions=[];f.edit.deps=['2'];
+    }
+    const hash=()=>require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex');
+    f.cardsTransform=packet=>({...packet,sha256:hash(),excerpt_sources:{},acceptance_sources:{'paper.tex':packet.sources['paper.tex']},
+        acceptance_dependencies:{'2':true},stage_sources:{'question.md':fs.readFileSync(question,'utf8'),'other-question.txt':'independent question'}});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(item=>item.reviewTarget);f.select([row]);
+    if(change.endsWith('dirty')) {
+        const file=change==='related-dirty'?question:other;
+        f.vscode.workspace.textDocuments.push({uri:{scheme:'file',fsPath:file},isDirty:true,getText:()=>fs.readFileSync(file,'utf8')+' unsaved'});
+    } else if(change==='related-stale') fs.writeFileSync(question,'changed question','utf8');
+    let decisions=0;f.batchHook=async(_,input)=>{decisions++;f.edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    await f.handlers.get('localLatex.reviewCheckedAccept')();
+    await waitUntil(()=>decisions || f.notices.some(message=>/未保存|已变化/.test(message)));
+    if(change==='unrelated-dirty' || change==='dependency-question') {
+        assert.equal(decisions,1);
+        const input=f.backendCalls.findLast(call=>call.args.includes('decide-batch')).input;
+        assert.equal(input.expected_question_sources['question.md'],require('node:crypto').createHash('sha256').update('related question').digest('hex'));
+        assert.equal(input.expected_question_sources['other-question.txt'],undefined);
+        assert.equal(input.expected_sources['question.md'],undefined);
+    } else {assert.equal(decisions,0);assert.equal(f.edit.status,'pending');}
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('a question already missing from the card packet remains reviewable', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const owner=path.join(f.root,'.codex-review/state.json');
+    f.edit.questions=[{id:'Q1',file:'missing.md',quote:'unavailable question'}];
+    f.cardsTransform=packet=>({...packet,sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex'),
+        excerpt_sources:{},acceptance_sources:{'paper.tex':packet.sources['paper.tex']},stage_sources:{}});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(item=>item.reviewTarget);f.select([row]);
+    let done=false;f.batchHook=async(_,input)=>{done=true;f.edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    await f.handlers.get('localLatex.reviewCheckedAccept')();await waitUntil(()=>done || f.notices.length);
+    assert(done);const input=f.backendCalls.findLast(call=>call.args.includes('decide-batch')).input;
+    assert.equal(input.expected_question_sources,undefined);
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('one file can be both a manuscript and a question CAS source', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const owner=path.join(f.root,'.codex-review/state.json');
+    f.edit.questions=[{id:'Q1',file:'paper.tex',quote:'First'}];
+    f.cardsTransform=packet=>({...packet,sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex'),
+        excerpt_sources:{},acceptance_sources:{'paper.tex':packet.sources['paper.tex']},stage_sources:{'paper.tex':packet.sources['paper.tex']}});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const row=f.rows()[0].children.find(item=>item.reviewTarget);f.select([row]);
+    let done=false;f.batchHook=async(_,input)=>{done=true;f.edit.status='accepted';return {accepted:input.items.map(item=>item.id)};};
+    await f.handlers.get('localLatex.reviewCheckedAccept')();await waitUntil(()=>done || f.notices.length);
+    assert(done);const input=f.backendCalls.findLast(call=>call.args.includes('decide-batch')).input;
+    assert.equal(input.expected_sources['paper.tex'],input.expected_question_sources['paper.tex']);
+    f.context.subscriptions.forEach(item=>item.dispose());
 });
 
 for(const firstEntry of ['list','directory']) test(`two batches queued during sync proceed before its refresh (${firstEntry})`,async t=>{

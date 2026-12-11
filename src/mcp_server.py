@@ -83,7 +83,7 @@ FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change
     'end':{'type':'integer'}, 'quote':STRING, 'source_revision':STRING},
     ['option','change_index','kind','change_old','change_new','file','start','end','quote','source_revision'])
 SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'response']},
-        'block_id': STRING,
+        'block_id': STRING, 'source_revision': STRING,
         'review_scope': {'type':'string', 'enum':['group'], 'description':'Only for an author-requested exact group: all selected paragraphs/list are one decision; otherwise omit. Complete standard lists are recognized automatically.'},
         'intent': schema({'goal': STRING, 'preserve': STRING}, ['goal', 'preserve']),
         'before': STRING, 'left': STRING, 'right': STRING, 'location': {**STRING, 'description': '默认中文的简短位置标题；仅保留必要符号、编号和专有名词英文。'}, 'location_zh': STRING,
@@ -158,8 +158,8 @@ TOOLS = [
     ('sync_block', 'Preview reconciliation of an author-edited block. Apply only on explicit author request with the same source revision and candidate version; conflicts never replace source.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'source_revision': STRING},
             ['project', 'state', 'expected_sha256', 'id', 'version', 'source_revision']), False),
-    ('propose_options', 'Before saving, follow read_context.writing_guidance for every option. Validate and save ONE location with ranked A/B/C in one call. apply defaults true; no mandatory preview call. Chain returned sha256 for the next write. Formal prose unchanged.',
-     schema({**WRITE, 'spec': schema(SPEC, ['file', 'kind', 'before', 'options'])}, ['project', 'state', 'expected_sha256', 'spec']), False),
+    ('propose_options', 'Before saving, follow read_context.writing_guidance for every option. For a whole registered block, provide block_id and the source_revision read for drafting to omit before; otherwise provide exact before. Validate and save ONE location with ranked A/B/C in one call. apply defaults true; no mandatory preview call. Chain returned sha256 for the next write. Formal prose unchanged.',
+     schema({**WRITE, 'spec': schema(SPEC, ['file', 'kind', 'options'])}, ['project', 'state', 'expected_sha256', 'spec']), False),
     ('rework_options', 'Before saving, follow read_context.writing_guidance for every option. Replace pending A/B/C under SAME ID/version. External-state reviews preserve notes unless explicitly discarded; older embedded-state reviews retain their existing default. resolve_requests supports selective handling. Failure preserves state. No acceptance. Chain returned sha256/version.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'spec': schema(SPEC, ['options'])}, ['project', 'state', 'expected_sha256', 'id', 'version', 'spec']), False),
     ('relocate_options', 'Repair exact pending location only. Preserve ID/version/options/notes/decisions. Inspect with read_context first; before must equal the immutable live excerpt.',
@@ -1012,9 +1012,11 @@ class Server:
             if not isinstance(args.get('spec'), dict):
                 raise FieldConflict('spec', 'spec must be a candidate object')
             if name == 'propose_options':
-                for key in ('file', 'kind', 'before'):
+                for key in ('file', 'kind'):
                     if not isinstance(args['spec'].get(key), str):
                         raise FieldConflict('spec.' + key, 'Provide ' + key + ' as a string')
+                if 'before' in args['spec'] and not isinstance(args['spec']['before'], str):
+                    raise FieldConflict('spec.before', 'Provide before as a string')
             spec = expand_questions(args['spec'], args.get('question_pool', {}), 'spec.')
             links = expand_questions({key: args[key] for key in ('questions', 'question_refs') if key in args},
                                      args.get('question_pool', {}), '')

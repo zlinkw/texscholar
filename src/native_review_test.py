@@ -1835,6 +1835,9 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             blocks.append(block['block_id']);r.persist(updated,digest(r.raw));r=review()
         current='Author paragraph.\nSame paragraph.\n';(self.root/'main.tex').write_bytes(current.encode('utf-8'))
         positions={'main.tex':{'base_revision':r.source_digest(text),'blocks':{blocks[0]:{'start':0,'end':18},blocks[1]:{'start':18,'end':34}}}}
+        r._editor_witnesses[('main.tex', r.source_digest(text), r.source_digest(current))] = {'blocks':{
+            blocks[0]:{'base':{'start':0,'end':16}, 'current':{'start':0,'end':18}},
+            blocks[1]:{'base':{'start':16,'end':32}, 'current':{'start':18,'end':34}}}}
         updated,result=r.sync_saved({'main.tex':r.source_digest(current)},positions);self.assertEqual(result['conflicts'],[])
         r.persist(updated,digest(r.raw));r=review()
         self.assertEqual(r.state['blocks'][blocks[0]]['locator']['quote'],'Author paragraph.\n')
@@ -1842,6 +1845,121 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         (self.root/'main.tex').write_bytes((current+'Tail.\n').encode('utf-8'));r=review()
         with self.assertRaisesRegex(Conflict,'基准'):
             r.sync_saved({'main.tex':r.source_digest(r.read('main.tex'))},positions)
+
+    def test_untrusted_positions_cannot_choose_duplicate_block(self):
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        text = 'Same paragraph.\nSame paragraph.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r = review(); updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':16,'end':32,
+                                                        'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw)); current = 'New text.\n' + text
+        (self.root/'main.tex').write_bytes(current.encode('utf-8')); r = review()
+        forged = {'main.tex':{'base_revision':r.source_digest(text), 'blocks':{block['block_id']:{'start':10,'end':26}}}}
+        with patch.object(Review, 'editor_witness', return_value=None), patch('review_blocks.map_block', side_effect=ValueError('ambiguous')):
+            updated, result = r.sync_saved({'main.tex':r.source_digest(current)}, forged)
+        self.assertTrue(result['changed'])
+        self.assertEqual(r.state['blocks'][block['block_id']]['locator']['conflict'], 'ambiguous')
+
+    def test_cards_use_witness_for_nonoverlapping_edit_without_document_diff(self):
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        text = 'Same paragraph.\nSame paragraph.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r = review(); updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':16,'end':32,
+                                                        'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw)); r = review()
+        updated, item = r.propose_options({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+            'before':'Same paragraph.','options':[{'label':'A','after':'Revised paragraph.','reason':'test'}], 'fewer_options_reason':'one'})
+        r.persist(updated,digest(r.raw)); current = 'Prefix.\n' + text
+        (self.root/'main.tex').write_bytes(current.encode('utf-8')); r = review()
+        witness = {'blocks':{block['block_id']:{'base':{'start':16,'end':32},'current':{'start':24,'end':40}}}}
+        with patch.object(Review,'editor_witness',return_value=witness), patch('review_blocks.map_block',side_effect=AssertionError('whole source diff')):
+            packet = r.cards()
+        card = packet['cards'][item['id']]
+        self.assertTrue(card['source_match'])
+        self.assertEqual(card['source']['start'],24)
+
+    def test_decide_batch_cli_checks_question_sources_separately(self):
+        import hashlib
+        import io
+        import source_review
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review=lambda: Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');start=text.index('The model');end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review()
+        updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'strong','after':'reliable'})
+        r.persist(updated,digest(r.raw));r=review();version=r.state['edits'][item['id']]['versions'][-1]
+        question=self.root/'review.md';question.write_text('Original reviewer question','utf-8')
+        hash_bytes=lambda raw:hashlib.sha256(raw).hexdigest()
+        question_digest=hash_bytes(question.read_bytes());source_digest=hash_bytes((self.root/'main.tex').read_bytes())
+        spec={'items':[{'id':item['id'],'version':version,'option':'A'}], 'expected_sources':{'main.tex':source_digest},
+              'expected_question_sources':{'review.md':question_digest,'main.tex':source_digest}}
+        env=os.environ.copy();env['PYTHONPATH']=os.pathsep.join([str(Path(__file__).resolve().parent.parent/'scripts/test-support'),str(Path(__file__).resolve().parent)])
+        cmd=[sys.executable,'-B','-X','utf8',str(Path(__file__).resolve().parent/'source_review.py'),'--project',str(self.root),
+             '--state','.codex-review/state.json','--git','missing-git','--apply','--expect',digest(r.raw),'decide-batch','--saved-backup']
+        before=(self.root/'main.tex').read_bytes();question.write_text('Changed reviewer question','utf-8')
+        stale=subprocess.run(cmd,input=json.dumps(spec).encode('utf8'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
+        self.assertEqual(stale.returncode,2);self.assertIn('decision_source_changed_before_start',stale.stderr.decode('utf8'))
+        self.assertEqual((self.root/'main.tex').read_bytes(),before);self.assertEqual(review().state['edits'][item['id']]['status'],'pending')
+        question.write_text('Original reviewer question','utf-8')
+        original=Review.question_source; changed=False
+        def change_after_read(instance, rel):
+            nonlocal changed
+            raw=original(instance,rel)
+            if rel=='review.md' and not changed:
+                changed=True;question.write_text('Changed after preflight','utf-8')
+            return raw
+        with patch.object(sys,'argv',cmd[4:]), patch.object(sys,'stdin',io.StringIO(json.dumps(spec))), \
+                patch.object(sys,'stdout',io.StringIO()), patch.object(Review,'question_source',change_after_read):
+            with self.assertRaisesRegex(Conflict,'reviewer-question source modification'):
+                source_review.main()
+        self.assertEqual((self.root/'main.tex').read_bytes(),before);self.assertEqual(review().state['edits'][item['id']]['status'],'pending')
+        question.write_text('Original reviewer question','utf-8')
+        accepted=subprocess.run(cmd,input=json.dumps(spec).encode('utf8'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
+        self.assertEqual(accepted.returncode,0,accepted.stderr.decode('utf8'));self.assertEqual(json.loads(accepted.stdout)['accepted'],[item['id']])
+        self.assertIn(b'reliable',(self.root/'main.tex').read_bytes());self.assertEqual(question.read_text(encoding='utf8'),'Original reviewer question')
+
+    def test_empty_locator_keeps_existing_mapping_with_editor_witness(self):
+        from unittest.mock import patch
+        from review_blocks import map_block
+        self.install_sidecar(dict(self.review().state, schema=3))
+        r = Review(self.root, '.codex-review/state.json', 'missing-git')
+        old = 'prefixab'; current = 'prefixabab'
+        r.state.setdefault('source_mirrors', {})['main.tex'] = old
+        r.state.setdefault('blocks', {})
+        for pos in (6, len(old)):
+            with self.subTest(position=pos):
+                r.state['blocks']['slot'] = {'file':'main.tex', 'kind':'paragraph', 'external':True,
+                    'locator':{'start':pos, 'end':pos, 'quote':'', 'source':r.source_digest(old)}}
+                witness = {'blocks':{'slot':{'base':{'start':pos,'end':pos},'current':{'start':pos,'end':pos}}}}
+                with patch.object(Review, 'editor_witness', return_value=witness):
+                    row = r.external_block(current, 'main.tex', 'slot')
+                self.assertEqual((row['start'], row['end']), map_block(old, current, pos, pos))
+        self.assertEqual(map_block(old, current, 6, 6), (6, 8))
+
+    def test_cards_use_witness_after_nonoverlapping_deletion(self):
+        from unittest.mock import patch
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        text = 'Header.\nSame paragraph.\nSame paragraph.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r = review(); updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':24,'end':40,
+                                                        'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw)); r = review()
+        updated, item = r.propose_options({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+            'before':'Same paragraph.','options':[{'label':'A','after':'Revised paragraph.','reason':'test'}], 'fewer_options_reason':'one'})
+        r.persist(updated,digest(r.raw)); current = text[len('Header.\n'):]
+        (self.root/'main.tex').write_bytes(current.encode('utf-8')); r = review()
+        witness = {'blocks':{block['block_id']:{'base':{'start':24,'end':40},'current':{'start':16,'end':32}}}}
+        with patch.object(Review,'editor_witness',return_value=witness), patch('review_blocks.map_block',side_effect=AssertionError('whole source diff')):
+            packet = r.cards()
+        self.assertTrue(packet['cards'][item['id']]['source_match'])
+        self.assertEqual(packet['cards'][item['id']]['source']['start'],16)
 
     def test_block_mapping_reuses_exact_document_diff_for_duplicate_blocks(self):
         from unittest.mock import patch
