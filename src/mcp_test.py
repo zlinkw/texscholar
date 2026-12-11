@@ -1361,13 +1361,22 @@ class MCP(unittest.TestCase):
     def test_writing_skill_guidance_is_available_without_modules_or_local_skill_dependency(self):
         server = self.server()
         initialized = server.message({'jsonrpc':'2.0','id':1,'method':'initialize','params':{}})['result']
-        self.assertIn('sci-paper-writing', initialized['instructions'])
         result = server.call('read_context', {'project':str(self.root), 'state':'reply.tex'})
-        self.assertIn('sci-paper-writing', result['writing_guidance'])
-        self.assertIn('when available', result['writing_guidance'])
+        guidance = result['writing_guidance']
+        self.assertIn(guidance, initialized['instructions'])
+        for requirement in ('sci-paper-writing', 'when available', 'draft, check against the applicable skill, correct, then submit',
+                            'including the nonpreferred options', 'actual author comments', 'confirmed manuscript conventions',
+                            'adjacent paragraphs', 'unsupported scientific claims', 'one review pass'):
+            self.assertIn(requirement, guidance)
         self.assertNotIn('protocol', result)
+        tools = server.message({'jsonrpc':'2.0','id':2,'method':'tools/list'})['result']['tools']
+        descriptions = {tool['name']:tool['description'] for tool in tools}
+        for name in ('propose_options', 'rework_options', 'submit_options'):
+            self.assertIn('read_context.writing_guidance', descriptions[name])
+        self.assertIn('one pass across all changed locations and their options', descriptions['submit_options'])
         core = server.call('get_instructions', {})
         self.assertIn('sci-paper-writing', core['protocol'])
+        self.assertIn('read_context.writing_guidance', core['protocol'])
         self.assertIn('讨论、规则诊断', core['protocol'])
         self.assertEqual(server.call('get_instructions', {'known_rules':core['rules_receipt']})['protocol'], '')
 

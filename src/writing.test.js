@@ -276,13 +276,16 @@ test('task choices retain exact selection, project identity and distinct instruc
     const packet = await taskRequest(polish.goal, polish.roots, false, undefined, polish.readRequest, polish.taskKind);
     assert(packet.includes('read_context') && packet.includes('expected_plugin_version') && packet.includes('"quote":"原文"'));
     assert(packet.includes('sci-paper-writing') && packet.includes('rules_receipt') && packet.includes('读取不授权修改正文'));
+    assert.match(packet, /候选保存前按 read_context 返回的 writing_guidance/);
     const slim = await taskRequest('明确目标', ['/paper'], false, undefined, polish.readRequest, 'polish', {personal_prompts:{entries:['私人哨兵']},entries:[{text:'历史迁移哨兵'}]}, {files:[{file:'无关哨兵.tex'}]});
     assert(slim.includes('明确目标') && slim.includes('"quote":"原文"') && slim.includes('read_personal_prompts'));
     assert(!slim.includes('私人哨兵') && !slim.includes('历史迁移哨兵') && !slim.includes('无关哨兵.tex'));
     picks = ['discuss','later'];
     const discuss = await chooseTask(context, vscode, readRoles);
     assert.notEqual(discuss.goal, polish.goal);
-    assert((await taskRequest(discuss.goal, discuss.roots, false, undefined, undefined, discuss.taskKind)).includes('不自动创建候选'));
+    const discussionPacket = await taskRequest(discuss.goal, discuss.roots, false, undefined, undefined, discuss.taskKind);
+    assert.match(discussionPacket, /不自动创建候选/);
+    assert.doesNotMatch(discussionPacket, /候选保存前/);
     const pickTask = vscode.window.showQuickPick;
     vscode.window.showQuickPick = async (choices, options) => options?.title === '选择用于起稿的正文文件' ? choices[0] : pickTask(choices, options);
     picks = ['new-paper'];
@@ -290,7 +293,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     assert.deepEqual(newPaper.readRequest, {project:'/paper',ids:[],files:['main.tex']});
     assert.match(preview,/保留模板结构/);assert.doesNotMatch(preview,/prepare_block|kind=slot/);
     const newPacket = await taskRequest(newPaper.goal,newPaper.roots,false,undefined,newPaper.readRequest,newPaper.taskKind);
-    for (const text of ['prepare_block','kind=slot','before=""','propose_options/submit_options','不自动接收','模板导言区','unsupported','人工保存','章节安排']) assert(newPacket.includes(text),text);
+    for (const text of ['prepare_block','kind=slot','before=""','propose_options/submit_options','writing_guidance','不自动接收','模板导言区','unsupported','人工保存','章节安排']) assert(newPacket.includes(text),text);
     vscode.window.showQuickPick = async (choices, options) => options?.title === '选择用于起稿的正文文件' ? undefined : pickTask(choices, options);
     picks = ['new-paper'];assert.equal(await chooseTask(context,vscode,readRoles),undefined);
     vscode.window.showQuickPick = pickTask;

@@ -955,6 +955,7 @@ test('assistant response command selects exact problem and routes blocked and up
     let attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
     let text=fs.readFileSync(attachment,'utf8');
     assert.match(text,/准备回复候选/); assert.match(text,/每次撰写或返修先调用 read_review_question/); assert.match(text,/Precise reviewer question/); assert.match(text,/"ids":\["1"\]/);
+    assert.match(text,/候选保存前按 read_context 返回的 writing_guidance/);
     f.edit.status='accepted'; ready=true;
     await f.handlers.get('localLatex.prepareResponseFromAssistant')(f.root);
     attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath; text=fs.readFileSync(attachment,'utf8');
@@ -1020,7 +1021,7 @@ test('selected discussion and revision handoffs preserve purpose and do not writ
     await f.ui.addRequests(current,[row],'batch');
     let text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
     assert.match(text,/意见用途：discussion/); assert.match(text,/讨论或规则诊断只在其范围内处理，不自动改写/);
-    assert.match(text,/sci-paper-writing/); assert.match(text,/"id":"n","version":"v1"/);
+    assert.match(text,/sci-paper-writing/); assert.match(text,/候选保存前按 read_context 返回的 writing_guidance/); assert.match(text,/"id":"n","version":"v1"/);
     note.purpose='revision'; await f.ui.addRequests(current,[row],'batch');
     text=fs.readFileSync(f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath,'utf8');
     assert.match(text,/意见用途：revision/); assert.match(text,/获授权返修且确认位置后按原编号/);

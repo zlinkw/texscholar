@@ -26,7 +26,7 @@ function preferenceText(entry) {
     return [labels[entry.kind || entry.category],entry.text,entry.evidence && evidence[entry.evidence],entry.source && '来源：'+entry.source,entry.scope && '范围：'+entry.scope,entry.enabled===false && '已停用'].filter(Boolean).join(' · ');
 }
 async function taskRequest(goal, roots, setup, connection, readRequest, taskKind, materialOrder) {
-    const rules = setup ? await require('./ai_setup').buildPrompt() : ['discuss', 'selection'].includes(taskKind) ? '仅分析或提供上下文，不自动创建候选或修改正文。' : '按适用规则提交候选，作者决定是否接收。';
+    const rules = setup ? await require('./ai_setup').buildPrompt() : ['discuss', 'selection'].includes(taskKind) ? '仅分析或提供上下文，不自动创建候选或修改正文。' : '候选保存前按 read_context 返回的 writing_guidance 核对并修正候选，作者决定是否接收。';
     return ['# TeXScholar AI 论文任务', '', '插件版本：' + require('../package.json').version,
         '首次 read_context 传 expected_plugin_version 为上方版本；按返回提示区分重新准备旧附件与重启旧 MCP 服务，不混用另一版本 CLI。旧服务缺少版本信息时先核对活动连接。', '', '本次任务：', goal.trim(), '', '当前工作区：', ...roots, '',
         '先使用 texscholar MCP read_context 核对实际项目，用 read_file_roles 和 get_instructions 按需读取文件角色与协议。直接聊天的自然语言要求也按局部、个人跨论文或本论文范围理解；混合意图分别处理，范围不清且影响长期保存时询问。仅讨论不自动改稿或长期资料。修改全局 SKILL 须作者明确确认具体方案；不自动发送或接收候选。',

@@ -86,7 +86,7 @@ async function buildPrompt() {
         JSON.stringify(metadata.contributes.keybindings, null, 2),
         '',
         '## 插件维护的任务级协作规则（不要修改全局 SKILL）',
-        '以 read_context 返回的当前协议和 MCP 工具参数为准，不复制成本机绝对路径或旧版固定目录。每个位置一个编号，一次通过 propose_options/rework_options 校验并保存排序的 A/B/C；成功后复用返回的 sha256/version，不重复全量读取或切换 CLI。',
+        '以 read_context 返回的当前协议和 MCP 工具参数为准，不复制成本机绝对路径或旧版固定目录。按 writing_guidance 核对并修正实际候选后，单项用 propose_options/rework_options，多项用 submit_options 保存排序的 A/B/C。每个位置一个编号，成功后复用返回的 sha256/version，不重复全量读取或切换 CLI。',
         await fs.readFile(path.join(__dirname, 'collaboration-guide.md'), 'utf8'),
         guide,
         '',

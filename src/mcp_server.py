@@ -13,12 +13,21 @@ from ai_context import paragraph_context, source_scope, comment_context, Section
 
 HERE = Path(__file__).resolve().parent
 VERSION = json.loads((HERE.parent / 'package.json').read_text(encoding='utf-8'))['version']
-WRITING_GUIDANCE = ('For LaTeX manuscript, author reply or candidate rework, use the current environment’s installed sci-paper-writing skill and its applicable sections when available; '
-                    'otherwise continue with the existing protocol. Plugin modules and rules_receipt cover the tool protocol, not the local writing rules.')
+WRITING_GUIDANCE = (
+    'For LaTeX manuscript, author reply or candidate rework, read the applicable sections of the current environment’s installed sci-paper-writing skill when available. '
+    'Plugin modules and rules_receipt cover the tool protocol, not the local writing rules. '
+    'When authorized to draft or rework candidates, draft, check against the applicable skill, correct, then submit. '
+    'Before saving, review the exact text of every A/B/C option being submitted at each changed location, including the nonpreferred options. '
+    'Use the actual author comments for the task, confirmed manuscript conventions, and the adjacent paragraphs, equations or evidence needed to verify what each option says. '
+    'Check that qualifiers and the objects being compared are accurate across each full statement and that the wording fits its context. '
+    'Fix violations before submission and leave unsupported scientific claims unresolved instead of presenting them as conclusions. '
+    'For a batch of candidate changes, make one review pass covering all changed locations and all their options before calling submit_options. '
+    'The current writing AI performs this review. If the skill is unavailable, say so and use the confirmed project requirements and existing protocol.'
+)
 INSTRUCTIONS = (
     'TeXScholar manages local LaTeX manuscript and reviewer-response drafting/revision. '
     'First call read_context; use author-confirmed file_roles, never guess filenames or overwrite templates. For a blank or template-only start, preserve the template, create an external slot with prepare_block at the selected safe position, then append full text as a before-empty proposal through propose_options/submit_options; continue all AI drafting through plugin tools. '
-    'When authorized to draft, submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
+    'When authorized to draft, follow the pre-submission writing guidance below and submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
     'never overwrite formal prose before author acceptance. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
     'Acceptance, Git checkpoint and scientific closure are separate; AI cannot approve candidates; request_review_decision only asks the author in VS Code and returns the durable decision or cancellation. '
@@ -149,9 +158,9 @@ TOOLS = [
     ('sync_block', 'Preview reconciliation of an author-edited block. Apply only on explicit author request with the same source revision and candidate version; conflicts never replace source.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'source_revision': STRING},
             ['project', 'state', 'expected_sha256', 'id', 'version', 'source_revision']), False),
-    ('propose_options', 'Validate and save ONE location with ranked A/B/C in one call. apply defaults true; no mandatory preview call. Chain returned sha256 for the next write. Formal prose unchanged.',
+    ('propose_options', 'Before saving, follow read_context.writing_guidance for every option. Validate and save ONE location with ranked A/B/C in one call. apply defaults true; no mandatory preview call. Chain returned sha256 for the next write. Formal prose unchanged.',
      schema({**WRITE, 'spec': schema(SPEC, ['file', 'kind', 'before', 'options'])}, ['project', 'state', 'expected_sha256', 'spec']), False),
-    ('rework_options', 'Replace pending A/B/C under SAME ID/version. External-state reviews preserve notes unless explicitly discarded; older embedded-state reviews retain their existing default. resolve_requests supports selective handling. Failure preserves state. No acceptance. Chain returned sha256/version.',
+    ('rework_options', 'Before saving, follow read_context.writing_guidance for every option. Replace pending A/B/C under SAME ID/version. External-state reviews preserve notes unless explicitly discarded; older embedded-state reviews retain their existing default. resolve_requests supports selective handling. Failure preserves state. No acceptance. Chain returned sha256/version.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'spec': schema(SPEC, ['options'])}, ['project', 'state', 'expected_sha256', 'id', 'version', 'spec']), False),
     ('relocate_options', 'Repair exact pending location only. Preserve ID/version/options/notes/decisions. Inspect with read_context first; before must equal the immutable live excerpt.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'spec': schema({'before': STRING, 'left': STRING, 'right': STRING}, ['before'])}, ['project', 'state', 'expected_sha256', 'id', 'version', 'spec']), False),
@@ -160,7 +169,7 @@ TOOLS = [
     ('link_questions', 'Append/deduplicate exact verified original reviewer quotes or explicit question_pool references. Explicit replace only. No other changes; never auto-pair.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'questions': {'type': 'array', 'items': QUESTION}, 'question_refs': STRINGS, 'replace': {'type': 'boolean', 'default': False}},
             ['project', 'state', 'expected_sha256', 'id', 'version']), False),
-    ('submit_options', 'Save explicit propose/rework/link_questions operations in order, chaining state receipts. Shared question_pool avoids repeating quotes; each operation names question_refs explicitly. Stops at first failure; earlier successes remain saved. Never replay successes. No acceptance.',
+    ('submit_options', 'Before saving candidate changes, follow read_context.writing_guidance in one pass across all changed locations and their options. Save explicit propose/rework/link_questions operations in order, chaining state receipts. Shared question_pool avoids repeating quotes; each operation names question_refs explicitly. Stops at first failure; earlier successes remain saved. Never replay successes. No acceptance.',
      schema({**BASE, 'question_pool': POOL, 'expected_sha256': STRING, 'operations': {'type': 'array', 'minItems': 1, 'items': schema({
          'operation': {'type': 'string', 'enum': ['propose_options', 'rework_options', 'link_questions']},
          'id': STRING, 'version': STRING, 'spec': schema(SPEC, ['options']),
