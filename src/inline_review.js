@@ -249,7 +249,7 @@ function createInlineReview(vscode, context, execute = run) {
     function signalIdle() {if (!busy) for (const resolve of idleWaiters.splice(0)) resolve();}
     async function waitForIdle() {while(busy) {
         const syncing=syncWait;
-        if (syncing) {if (!await syncing) throw new Error('正文同步未完成；本次未接收。');}
+        if (syncing) {if (!await syncing.promise) throw new Error('正文同步未完成；本次未接收。');}
         else await new Promise(resolve=>idleWaiters.push(resolve));
     }}
     let selectedSourceEditor = vscode.window.activeTextEditor;
@@ -809,7 +809,8 @@ function createInlineReview(vscode, context, execute = run) {
                         if (busy) {for (const file of files) changedFiles.add(file); break;}
                         busy = true;
                         let finishSyncWait, syncCompleted = false;
-                        syncWait = new Promise(resolve => {finishSyncWait = resolve;});
+                        const promise = new Promise(resolve => {finishSyncWait = resolve;});
+                        syncWait = {scope, session, promise};
                         syncInFlight=true;publishSyncStatus();
                         const coordinatingScope = {...scope};
                         workbench.coordinating(coordinatingScope, true);
@@ -1507,6 +1508,15 @@ function createInlineReview(vscode, context, execute = run) {
         const release = () => {if (held) {held = false;busy = false;signalIdle();void flushRefresh();}};
         try {return await action(release);} finally {if (held) {busy = false;signalIdle(); await flushRefresh();}}
     }
+    async function noteExclusive(c, action) {
+        if (busy && syncWait && syncWait.scope === watchedScope && syncWait.session === batch &&
+            sameFile(c.repo, syncWait.scope.repo) && c.owner === syncWait.scope.owner) {
+            const {session, scope, promise} = syncWait;
+            if (!await promise) throw new Error('正文同步未完成；批注未保存，草稿已保留。');
+            if (batch !== session || watchedScope !== scope) throw new Error('审核批次或项目已变化；批注未保存，草稿已保留。');
+        }
+        return exclusive(action);
+    }
     let acceptanceWindow, acceptanceTail = Promise.resolve(), acceptanceJobs = 0;
     const acceptanceIntents = new Map();
     const waitingAcceptances = new Set();
@@ -1777,7 +1787,7 @@ function createInlineReview(vscode, context, execute = run) {
             pendingBatch = true;
             vscode.window.showInformationMessage('正在等待正文同步完成，将重新核对所选项后接收。');
             try {
-                if (!await syncWait) throw new Error('正文同步未完成；未接收，请核对状态后重试。');
+                if (!await syncWait.promise) throw new Error('正文同步未完成；未接收，请核对状态后重试。');
             } finally {pendingBatch = false;}
         }
         return exclusive(action);
@@ -1985,7 +1995,7 @@ function createInlineReview(vscode, context, execute = run) {
             await refresh(c);
             return readCurrent(c,false);
         }),
-        note: (c, selected, text) => exclusive(() => saveNote(c, selected, text)),
+        note: (c, selected, text) => noteExclusive(c, () => saveNote(c, selected, text)),
         batchNote: (c, items, session, text, purpose) => exclusive(async () => {
             const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
             if (state.session !== session) throw new Error('审核批次已变化，请重新选择。');

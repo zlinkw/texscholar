@@ -2401,6 +2401,66 @@ test('a finished sync refresh cannot make a later batch writer look like synchro
     assert.equal(writes,1,'the rejected click must not execute after the refresh');
 });
 
+for (const outcome of ['saved', 'stale', 'sync-failed']) test(`note waits for its in-flight source sync: ${outcome}`, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children[0].reviewTarget;
+    await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    let begin,release;const started=new Promise(r=>begin=r),gate=new Promise(r=>release=r);
+    f.syncHook=async()=>{begin();await gate;if(outcome==='sync-failed')throw Error('fixture sync failure');return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');f.data.source.text=f.value;
+    await f.saved();t.mock.timers.tick(0);await started;
+    const pending=f.receive({type:'note',instance:'page',id:c.id,version:c.version,side:'original',text:'Keep this note'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('feedback')).length,0);
+    if(outcome==='stale')f.edit.versions.push('v2');
+    release();await pending;
+    const writes=f.backendCalls.filter(call=>call.args.includes('feedback'));
+    if(outcome==='saved') {
+        assert.equal(writes.length,1);assert.equal(writes[0].input.id,c.id);assert.equal(writes[0].input.version,c.version);
+        assert.equal(writes[0].input.quote,f.data.original);assert.equal(f.edit.requests[0].text,'Keep this note');
+        assert(f.packets.some(packet=>packet.type==='noteSaved'));
+    } else {
+        assert.equal(writes.length,0);assert.equal(f.edit.requests.length,0);
+        assert(f.packets.some(packet=>packet.type==='result' && packet.error));
+    }
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('note does not wait for a sync from an earlier batch of the same project', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const scope={repo:f.root,owner:'.codex-review/state.json'};await f.ui.refresh(scope);
+    const c=f.rows()[0].children[0].reviewTarget;await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    let begin,release;const started=new Promise(r=>begin=r),gate=new Promise(r=>release=r);
+    f.syncHook=async()=>{begin();await gate;return {changed:false,items:[],conflicts:[]};};
+    f.value=f.original+' Saved.';fs.writeFileSync(f.file,f.value,'utf8');f.data.source.text=f.value;
+    await f.saved();t.mock.timers.tick(0);await started;
+    try {
+        f.cardsTransform=packet=>({...packet,session:'next-batch'});
+        await f.ui.refresh(scope);
+        await f.receive({type:'note',instance:'page',id:c.id,version:c.version,side:'original',text:'Next batch note'});
+        assert.equal(f.backendCalls.filter(call=>call.args.includes('feedback')).length,0);
+        assert(f.packets.some(packet=>packet.type==='result' && packet.error && packet.message.includes('本次操作未执行')));
+    } finally {release();await waitUntil(()=>f.packets.some(packet=>packet.type==='coordinating' && packet.busy===false));for(const item of f.context.subscriptions)item.dispose();}
+});
+
+test('note does not wait through a different active review write', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget);f.select(rows);
+    const c=rows[0].reviewTarget;await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
+    let begin,release;const started=new Promise(r=>begin=r),gate=new Promise(r=>release=r);
+    f.batchHook=async()=>{begin();await gate;return {accepted:[]};};
+    const batch=f.handlers.get('localLatex.reviewCheckedAccept')();await started;
+    try {
+        await f.receive({type:'note',instance:'page',id:c.id,version:c.version,side:'original',text:'Do not write'});
+        assert.equal(f.backendCalls.filter(call=>call.args.includes('feedback')).length,0);
+        assert(f.packets.some(packet=>packet.type==='result' && packet.error && packet.message.includes('本次操作未执行')));
+    } finally {release();await batch;for(const item of f.context.subscriptions)item.dispose();}
+});
+
 test('finishing a sync refresh does not release a concurrent batch write lock', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
