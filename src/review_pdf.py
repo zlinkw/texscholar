@@ -25,7 +25,8 @@ from review_excerpts import resolve as resolve_excerpts
 ASSETS = {'.tex', '.bib', '.cls', '.sty', '.bst', '.bbx', '.cbx', '.cfg', '.def', '.fd',
           '.map', '.enc', '.tfm', '.otf', '.ttf', '.pdf', '.png', '.jpg', '.jpeg', '.eps', '.svg', '.ps'}
 EXCLUDED = {'.git', '.codex-review', '.latex-build', 'clean_dir', 'node_modules'}
-DIFF_OPTIONS = ('--encoding=utf8', '--no-del', '--math-markup=3', '--graphics-markup=0', '--config', 'MINWORDSBLOCK=0')
+# Mark displayed equations as units so latexdiff cannot split a command from its argument.
+DIFF_OPTIONS = ('--encoding=utf8', '--no-del', '--math-markup=whole', '--graphics-markup=0', '--config', 'MINWORDSBLOCK=0')
 # Standard argument-free text containers, not indivisible mathematical/float units.
 PROSE_CONTAINERS = {'abstract', 'quote', 'quotation'}
 HEADING_COMMANDS = {'\\' + name + star for name in

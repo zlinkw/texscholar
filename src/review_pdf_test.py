@@ -2053,6 +2053,28 @@ Unique ending context.
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertEqual(result['shown_ids'], ['1'])
 
+    def test_review_pdf_keeps_accent_arguments_intact_in_display_math(self):
+        main = self.root / 'main.tex'
+        before = r'L=\frac{1}{K}\sum_{k=1}^{K}\left\|P_c^k-\operatorname{sg}(\bar{P}_c)\right\|_1,'
+        after = (r'L=\frac1K\sum_{k=1}^K' + '\n'
+                 + r'\big\langle |P_{c,v}^k-\operatorname{sg}(\bar P_{c,v})|\big\rangle_v.')
+        main.write_text('\n'.join((r'\documentclass{article}', r'\usepackage{amsmath}', r'\begin{document}',
+                                  r'\begin{equation}', before, r'\label{eq:accent}', r'\end{equation}',
+                                  'Unchanged text after the equation.', r'\end{document}')), encoding='utf-8')
+        self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': before, 'after': after})
+        saved_source = main.read_bytes()
+        state_path = self.root / 'reply.tex'
+        saved_state = state_path.read_bytes()
+        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        self.assertEqual(result['shown_ids'], ['1'])
+        self.assertTrue(PdfReader(result['pdf']).pages)
+        derived = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
+        self.assertIn(r'\bar{P}_c', derived)
+        self.assertIn(r'\bar P_{c,v}', derived)
+        self.assertEqual(main.read_bytes(), saved_source)
+        self.assertEqual(state_path.read_bytes(), saved_state)
+
     def test_equation_numbers_and_unchanged_sections_are_not_duplicated(self):
         main = self.root / 'main.tex'
         main.write_text('\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n'
