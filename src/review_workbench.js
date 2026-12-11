@@ -1148,6 +1148,7 @@ function createWorkbench(vscode, context, services) {
             if (message.type === 'copy') {await services.copy(); return post({type: 'result', message: '已复制三方案规则，不修改 SKILL。'});}
             if (client !== undefined && message.instance !== client || message.repo !== undefined && message.repo !== active.repo || message.owner !== undefined && message.owner !== active.owner || message.version !== active.version || message.id !== active.id) throw new Error('当前项已更新，旧操作已停止；请核对新版。');
             const c = {...active};
+            if (['note','editNote'].includes(message.type) && message.session !== undefined && message.session !== services.session?.(c)) throw new Error('审核批次已变化；批注未保存，草稿已保留。');
             if (message.type === 'recoverReview') {
                 if (dirty || noteDirty) throw new Error('审核页有未保存草稿，请先保存或明确放弃。');
                 await services.recoverReview(c);return post({type:'result',message:'已重新读取审核状态。'});

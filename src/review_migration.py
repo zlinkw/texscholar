@@ -163,7 +163,7 @@ def prepare(review, approved):
         owner_final = prefix + ''.join(lines) + owner_body[len(prefix):]
         marked[review.state_rel] = owner_final
         projection = review.state.get('auto_backup_projection', review.state['accepted'])
-        if not review.state.get('auto_backup_projection_error') and all(review.contents(projection, name) == text for name, text in texts.items()):
+        if not review.state.get('auto_backup_projection_error') and not review.state.get('auto_backup_projection_frozen') and all(review.contents(projection, name) == text for name, text in texts.items()):
             review.state['auto_backup_projection'] = review.snapshot_files({name: marked[name].encode('utf-8') for name in texts})
         target_state = copy.deepcopy(review.state)
         encoded = {}

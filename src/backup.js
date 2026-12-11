@@ -111,7 +111,7 @@ async function automaticBackup(root, owner, options, report = () => {}, execute 
                 ['-X','utf8',path.join(__dirname,'auto_backup.py'),'--project',root,'--git',options.git || 'git','saved-status'],root));
             return state.commit ? JSON.stringify({commit:state.commit,parent:state.job.parent,token:state.job.token}) : undefined;
         } : undefined;
-        return JSON.parse(await (operation === 'saved-status' || independent ? invoke() : metadata(invoke, operation === 'saved-local' || operation === 'saved-update', recover, operation === 'saved-update')));
+        return JSON.parse(await (operation === 'saved-status' || independent ? invoke() : metadata(invoke, operation === 'saved-local' || operation === 'saved-update', recover, operation === 'saved-local' || operation === 'saved-update')));
     };
     const notify = value => {value = {...value, elapsed_ms:performance.now()-started}; report(value);};
     const compactFinished = async (remoteVerified = false) => {

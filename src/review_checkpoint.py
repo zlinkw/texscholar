@@ -165,7 +165,7 @@ def compact_automatic(r):
         if not edit.get('accepted_fact'):
             edit.pop('anchor', None)
         edit['checkpoint'] = commit
-        if r.state.get('auto_backup_items', {}).get(id_) == version:
+        if not r.state.get('auto_backup_projection_frozen') and r.state.get('auto_backup_items', {}).get(id_) == version:
             r.state['auto_backup_items'].pop(id_)
         (r.state.get('option_migration_manifest') or {}).pop(id_, None)
     if 'option_migration_manifest' in r.state and not r.state['option_migration_manifest']:
@@ -269,6 +269,7 @@ def compact(r):
     r.state['auto_backup_items'] = {}
     r.state.pop('auto_backup_job', None)
     r.state.pop('auto_backup_projection_error', None)
+    r.state.pop('auto_backup_projection_frozen', None)
     del r.state['pending_backup']
     return {}, {'checkpoint': commit, 'removed_ids': sorted(removed), 'dependency_ids': sorted(minimal),
                 'pending_ids': [id_ for id_, e in edits.items() if e['status'] in PENDING]}

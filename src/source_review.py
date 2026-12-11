@@ -529,6 +529,7 @@ class Review:
         self._source_digests = {}
         self._block_indexes = {}
         self._mapped_blocks = {}
+        self._block_changes = {}
         self.migration_entries = None
         if self.state:
             backup = self.backup_status()
@@ -610,6 +611,13 @@ class Review:
         if text not in self._source_digests:
             self._source_digests[text] = digest(text.encode('utf-8'))
         return self._source_digests[text]
+
+    def block_changes(self, before, after):
+        from review_blocks import changes
+        key = (before, after)
+        if key not in self._block_changes:
+            self._block_changes[key] = changes(before, after)
+        return self._block_changes[key]
 
     def prepare_excerpt_support(self, document):
         """Include the shipped paper source resource in the same host transaction."""
@@ -766,7 +774,7 @@ class Review:
         projection = self.state.get('auto_backup_projection', self.state['accepted'])
         round_files = self.state['rounds'][-1]['files']
         changed_files = [file for file in updated if file in round_files]
-        if (not self.state.get('auto_backup_projection_error') and
+        if (not self.state.get('auto_backup_projection_error') and not self.state.get('auto_backup_projection_frozen') and
                 all(self.contents(projection, file) == self.read(file) for file in changed_files)):
             files = {file: (updated[file] if file in updated else self.contents(projection, file)).encode('utf-8')
                      for file in round_files}
@@ -839,7 +847,7 @@ class Review:
             mirror = self.state.get('source_mirrors', {}).get(file)
             if mirror is not None and selector.get('source') == self.source_digest(mirror):
                 from review_blocks import map_block
-                start, end = map_block(mirror, text, selector['start'], selector['end'])
+                start, end = map_block(mirror, text, selector['start'], selector['end'], self.block_changes)
                 return {'id': block_id, 'kind': block['kind'], 'start': start, 'end': end,
                         'marker_start': start, 'marker_end': end, 'parent': None}
             left, right = selector.get('left', ''), selector.get('right', '')
@@ -986,7 +994,7 @@ class Review:
             if current != old_block:
                 from review_blocks import map_span
                 try:
-                    start, end = map_span(old_block, current, start, end)
+                    start, end = map_span(old_block, current, start, end, self.block_changes)
                 except ValueError as error:
                     raise Conflict(str(error) + '：' + block_id) from error
             a, b = row['start'] + start, row['start'] + end
@@ -1827,7 +1835,7 @@ class Review:
                     block.pop('response_dependencies')
             self.state['auto_backup_projection'] = acc
             self.state['auto_backup_base'] = acc
-            for field in ('auto_backup_requested', 'auto_backup_done', 'auto_backup_items', 'auto_backup_projection_error'):
+            for field in ('auto_backup_requested', 'auto_backup_done', 'auto_backup_items', 'auto_backup_projection_error', 'auto_backup_projection_frozen'):
                 self.state.pop(field, None)
             self.state.pop('response_exceptions', None)
             self.state.pop('option_migration_manifest', None)
@@ -2413,13 +2421,13 @@ class Review:
         # differ. A changed original needs both boundaries; never align by similarity.
         return locate(text, item['before'])
 
-    def decide(self, accept, reject, expected_versions=None, option=None):
+    def decide(self, accept, reject, expected_versions=None, option=None, saved_backup=False):
         previous = self.state
         previous_cache = self._read_cache
         self._read_cache = {}
         self.state = copy.deepcopy(previous)
         try:
-            return self._decide(accept, reject, expected_versions, option)
+            return self._decide(accept, reject, expected_versions, option, saved_backup)
         except Exception:
             # Restore the in-memory ledger too; no partial decisions on failure.
             self.state = previous
@@ -2473,7 +2481,7 @@ class Review:
             self.state.get('option_migration_manifest', {}).pop(edit.get('migration_item_id', id_), None)
         return {}, {'deleted': ids}
 
-    def _decide(self, accept, reject, expected_versions=None, option=None):
+    def _decide(self, accept, reject, expected_versions=None, option=None, saved_backup=False):
         self.assert_ready()
         ids = accept + reject
         if not ids or len(set(ids)) != len(ids):
@@ -2616,7 +2624,10 @@ class Review:
             old = self.anchor_context(edit, self.payload(edit))
             self.bind(edit, updated[edit['file']], a+start_shift, b+end_shift,
                       max(120,len(old.get('left',''))), max(120,len(old.get('right',''))))
-        if accept and self.storage == 'files':
+        if accept and self.storage == 'files' and saved_backup:
+            # Preserve any complete legacy request, without adding later saved-file decisions.
+            self.state['auto_backup_projection_frozen'] = True
+        elif accept and self.storage == 'files' and not self.state.get('auto_backup_projection_frozen'):
             projection = self.state.get('auto_backup_projection', self.state['accepted'])
             self.state.setdefault('auto_backup_base', projection)
             projected, projection_ops = {}, {}
@@ -3371,7 +3382,8 @@ class Review:
         for id_ in removed:
             edit = edits.pop(id_)
             self.state.get('option_migration_manifest', {}).pop(edit.get('migration_item_id', id_), None)
-            self.state.get('auto_backup_items', {}).pop(id_, None)
+            if not self.state.get('auto_backup_projection_frozen'):
+                self.state.get('auto_backup_items', {}).pop(id_, None)
         # Source files and immutable candidate objects are unchanged.
         for edit in edits.values():
             if 'deps' in edit:
@@ -3529,6 +3541,7 @@ def main():
     p.add_argument('--return-cards', action='store_true', help='Return a fresh post-commit card packet; optional immutable versions in JSON stdin')
     p = sub.add_parser('decide-batch', help='UTF-8 JSON {items:[{id,version,option}]} in explicit insertion order')
     p.add_argument('--return-cards', action='store_true', help='Return a fresh post-commit card packet')
+    p.add_argument('--saved-backup', action='store_true', help='The editor backs up saved files independently of the legacy accepted projection')
     p = sub.add_parser('review-batch', help='Reject or delete exact selected review items')
     p.add_argument('--return-cards', action='store_true')
     p = sub.add_parser('relocate', help='Repair only the exact location; preserve candidate versions and annotations')
@@ -3574,11 +3587,12 @@ def main():
     # Prepare decisions and their new objects in memory. The writer protects
     # object publication against cleanup as well as the exact source transaction.
     decision = args.command in ('decide', 'decide-batch')
-    lock = r.writer_lock() if args.apply and not decision else nullcontext()
+    optimistic = decision or args.command == 'sync-saved'
+    lock = r.writer_lock() if args.apply and not optimistic else nullcontext()
     with lock:
         if args.apply:
             r = Review(args.repo, args.state, args.git, initialize=initialize)
-            if decision and r.storage == 'files':
+            if optimistic and r.storage == 'files':
                 r._prepared_snapshots = {}
         started = time.perf_counter()
         with migration_paper_lock(r, args):
@@ -3759,7 +3773,7 @@ def dispatch(r, args):
                     raise DecisionSourceChanged('相关文件已变化：' + rel + '；未接收任何项。')
                 r.original[rel] = raw
             updated, result = r.decide([i['id'] for i in items], [],
-                                      {i['id']: i['version'] for i in items}, {i['id']: i['option'] for i in items})
+                                      {i['id']: i['version'] for i in items}, {i['id']: i['option'] for i in items}, args.saved_backup)
         else:
             ids = args.accept + args.reject
             if args.version and len(ids) != 1:
@@ -3770,8 +3784,10 @@ def dispatch(r, args):
             updated, result = r.decide(args.accept, args.reject, {ids[0]: args.version} if args.version else None, args.option)
         if args.apply and not (args.command in ('save-block-source', 'sync-block', 'sync-saved', 'reassociate-block') and not result['changed']):
             started = time.perf_counter()
-            with decision_entry_lock(r) if args.command in ('decide', 'decide-batch') else nullcontext():
+            with decision_entry_lock(r) if args.command in ('decide', 'decide-batch') else r.writer_lock() if args.command == 'sync-saved' else nullcontext():
                 if r._prepared_snapshots is not None:
+                    if args.command == 'sync-saved' and r.state_path.read_bytes() != r.raw:
+                        raise Conflict('Concurrent source/state modification; no source writes')
                     for files in r._prepared_snapshots.values():
                         store_file_snapshot(r.object_root, files)
                     r._prepared_snapshots = None

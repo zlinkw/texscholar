@@ -60,12 +60,15 @@ class NativeReview(unittest.TestCase):
         state['edits']['4']['status'] = 'accepted'  # Unbacked result remains recoverable.
         state['rounds'][-1]['ids'] = list(state['edits'])
         state['blocks'] = {}
+        state['auto_backup_projection_frozen'] = True
+        state['auto_backup_items'] = {'5': template['versions'][-1]}
         self.install_sidecar(state)
         r = Review(self.root, '.codex-review/state.json', 'missing-git')
         sources = {name: (self.root / name).read_bytes() for name in ('main.tex','reply.tex')}
         objects = set(r.object_root.iterdir())
         _, result = r.trim_history()
         self.assertEqual(result['removed_ids'], ['5'])
+        self.assertEqual(r.state['auto_backup_items'], {'5': template['versions'][-1]})
         self.assertEqual(r.state['recent_decisions'], [str(i) for i in range(6, 26)])
         self.assertEqual(r.state['next'], [27, 1])
         r.persist({}, digest(r.raw))
@@ -500,8 +503,10 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         journal.write_text(json.dumps({'session':'older-session','job':{'source':'fixture'}}),encoding='utf-8')
         with self.assertRaisesRegex(Conflict,'上一批仍有未完成备份'): r.begin('new',['main.tex','reply.tex'])
         journal.write_text(json.dumps({'session':r.state['session'],'saved_done':{'commit':'preserved'}}),encoding='utf-8')
+        r.state['auto_backup_projection_frozen']=True;r.persist({},digest(r.raw));r=review()
         changed,_=r.begin('new',['main.tex','reply.tex']);r.persist(changed,digest(r.raw))
         r=review();self.assertEqual(json.loads(journal.read_text(encoding='utf-8'))['saved_done']['commit'],'preserved')
+        self.assertNotIn('auto_backup_projection_frozen',r.state)
         changed,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'A model is strong and fast.','after':'A model is reliable and fast.'});r.persist(changed,digest(r.raw))
         r=review();changed,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
         r=review();self.assertNotIn('auto_backup_projection_error',r.state);self.assertIn('A model is reliable',r.contents(r.state['auto_backup_requested'],'main.tex'))
@@ -1118,6 +1123,98 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertIn('Author changed outside the block.', r.read('main.tex'))
         self.assertIn('The model is reliable.', r.read('main.tex'))
 
+    def test_saved_backup_decision_skips_old_projection_without_claiming_it_is_current(self):
+        import io
+        from unittest.mock import patch
+        import auto_backup, source_review
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        source = self.root / 'main.tex'
+        source.write_bytes(source.read_bytes().replace(b'Unchanged context before.', b'Author changed outside the block.'))
+        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n', start) + 1
+        updated, block = r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated, digest(r.raw)); r = review()
+        updated, item = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                                   'before':'strong','after':'reliable'})
+        r.persist(updated, digest(r.raw)); r = review()
+        projection = r.state['auto_backup_projection']
+        old_text = r.contents(projection, 'main.tex')
+        self.assertNotEqual(old_text, text)
+        original = Review.locate_edit
+        def locate_current_only(instance, value, *args):
+            self.assertNotEqual(value, old_text, 'the old backup projection must not be located in the foreground')
+            return original(instance, value, *args)
+        version = r.state['edits'][item['id']]['versions'][-1]
+        args = ['source_review.py','--project',str(self.root),'--state','.codex-review/state.json',
+                '--expect',digest(r.raw),'--apply','decide-batch','--return-cards','--saved-backup']
+        spec = {'items':[{'id':item['id'],'version':version,'option':'A'}]}
+        output = io.StringIO()
+        with patch.object(sys,'argv',args), patch.object(sys,'stdin',io.StringIO(json.dumps(spec))), \
+                patch.object(sys,'stdout',output), patch.object(Review,'locate_edit',locate_current_only):
+            source_review.main()
+        self.assertTrue(json.loads(output.getvalue())['applied']); r = review()
+        self.assertEqual(r.state['auto_backup_projection'], projection)
+        self.assertTrue(r.state['auto_backup_projection_frozen'])
+        self.assertNotIn('auto_backup_projection_error', r.state)
+        self.assertIn('Author changed outside the block.', r.read('main.tex'))
+        self.assertIn('reliable', r.read('main.tex'))
+        data = {}; auto_backup.prepare(r, data, 'unused'); self.assertNotIn('job', data)
+        r.state['auto_backup_projection_error'] = 'fixture real projection conflict'
+        updated, later = r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                                    'before':'fast','after':'compact'})
+        r.persist(updated, digest(r.raw)); r = review()
+        version = r.state['edits'][later['id']]['versions'][-1]
+        args[args.index('--expect')+1] = digest(r.raw)
+        spec = {'items':[{'id':later['id'],'version':version,'option':'A'}]}
+        with patch.object(sys,'argv',args), patch.object(sys,'stdin',io.StringIO(json.dumps(spec))), patch.object(sys,'stdout',io.StringIO()):
+            source_review.main()
+        r = review(); self.assertEqual(r.state['auto_backup_projection_error'], 'fixture real projection conflict')
+        with self.assertRaisesRegex(Conflict, '投影需核对'):
+            auto_backup.prepare(r, {}, 'unused')
+
+    def test_saved_backup_preserves_unprepared_legacy_request(self):
+        import io
+        from unittest.mock import patch
+        import auto_backup, source_review
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = lambda: Review(self.root, '.codex-review/state.json', 'missing-git')
+        r=review(); text=r.read('main.tex'); start=text.index('The model'); end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review()
+        updated,old=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'fast','after':'compact'})
+        r.persist(updated,digest(r.raw));r=review()
+        old_version=r.state['edits'][old['id']]['versions'][-1]
+        updated,_=r.decide([old['id']],[],{old['id']:old_version},'A');r.persist(updated,digest(r.raw));r=review()
+        before={key:r.state[key] for key in ('auto_backup_requested','auto_backup_base','auto_backup_items')}
+        expected={};auto_backup.prepare(r,expected,'fixture-parent')
+        self.assertEqual(expected['job']['items'],{old['id']:old_version})
+        updated,new=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'strong','after':'reliable'})
+        r.persist(updated,digest(r.raw));r=review()
+        version=r.state['edits'][new['id']]['versions'][-1]
+        args=['source_review.py','--project',str(self.root),'--state','.codex-review/state.json',
+              '--expect',digest(r.raw),'--apply','decide-batch','--saved-backup']
+        spec={'items':[{'id':new['id'],'version':version,'option':'A'}]}
+        with patch.object(sys,'argv',args),patch.object(sys,'stdin',io.StringIO(json.dumps(spec))),patch.object(sys,'stdout',io.StringIO()):
+            source_review.main()
+        r=review(); self.assertTrue(r.state['auto_backup_projection_frozen'])
+        self.assertEqual({key:r.state[key] for key in before},before)
+        actual={};auto_backup.prepare(r,actual,'fixture-parent')
+        self.assertEqual(actual['job'],expected['job'])
+        output=io.StringIO()
+        args=['auto_backup.py','--project',str(self.root),'--state','.codex-review/state.json','--git','missing-git','prepare']
+        with patch.object(sys,'argv',args),patch.object(sys,'stdin',io.StringIO(json.dumps({'parent':'fixture-parent'}))),patch.object(sys,'stdout',output):
+            auto_backup.main()
+        self.assertEqual(json.loads(output.getvalue())['job'],expected['job'])
+        old_text=r.contents(actual['job']['source'],'main.tex')
+        self.assertIn('compact',old_text);self.assertNotIn('reliable',old_text)
+        self.assertIn('reliable',r.read('main.tex'))
+        updated,later=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'compact','after':'concise'})
+        r.persist(updated,digest(r.raw));r=review()
+        updated,_=r.decide([later['id']],[],{later['id']:r.state['edits'][later['id']]['versions'][-1]},'A')
+        r.persist(updated,digest(r.raw));r=review()
+        self.assertEqual({key:r.state[key] for key in before},before)
+        self.assertIn('concise',r.read('main.tex'))
+
     def test_unbound_sidecar_item_remains_visible_as_conflict(self):
         id_ = self.proposal()
         sidecar = self.root / '.codex-review' / 'state.json'
@@ -1153,6 +1250,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         edit['option_migration'] = {version:{'A':{'source':'fixture'}}}
         state['option_migration_manifest'] = {id_:{version:['A']}}
         state['approved_migration_rules'] = {'fixture':{'source':'fixture', 'entry_digest':'proof'}}
+        state['auto_backup_projection_frozen'] = True
         protected = copy.deepcopy({i: state['edits'][i] for i in ('2','3','4','5','6')})
         state['rounds'].insert(0, copy.deepcopy(state['rounds'][0]))
         state['pending_backup'] = {'commit': 'fixture-commit', 'files': {}, 'accepted': {id_: version},
@@ -1161,6 +1259,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r = Review(self.root, '.codex-review/state.json', 'missing-git')
         r.git = lambda *args: b'fixture-commit\n'
         _, result = compact(r)
+        self.assertNotIn('auto_backup_projection_frozen',r.state)
         self.assertEqual(result['removed_ids'], [])
         self.assertEqual(len(r.state['rounds']), 1)
         self.assertEqual(r.state['edits'][id_]['versions'], [])
@@ -1743,6 +1842,99 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         (self.root/'main.tex').write_bytes((current+'Tail.\n').encode('utf-8'));r=review()
         with self.assertRaisesRegex(Conflict,'基准'):
             r.sync_saved({'main.tex':r.source_digest(r.read('main.tex'))},positions)
+
+    def test_block_mapping_reuses_exact_document_diff_for_duplicate_blocks(self):
+        from unittest.mock import patch
+        from review_blocks import changes
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review=lambda: Review(self.root,'.codex-review/state.json','missing-git')
+        text='Heading.\nSame paragraph.\nSame paragraph.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r=review();ids=[]
+        for start,end in ((9,25),(25,41)):
+            updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+            ids.append(block['block_id']);r.persist(updated,digest(r.raw));r=review()
+        current='New heading.\n'+text;(self.root/'main.tex').write_bytes(current.encode('utf-8'))
+        r=review()
+        with patch('review_blocks.changes',wraps=changes) as diff:
+            rows=[r.block_row(current,'main.tex',id_) for id_ in ids]
+            self.assertEqual(diff.call_count,1)
+        self.assertEqual([(row['start'],row['end']) for row in rows],[(22,38),(38,54)])
+        self.assertEqual([current[row['start']:row['end']] for row in rows],['Same paragraph.\n']*2)
+
+    def test_saved_sync_planning_does_not_hold_writer_and_rejects_stale_commit(self):
+        import io, threading
+        from unittest.mock import patch
+        import source_review
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review=lambda: Review(self.root,'.codex-review/state.json','missing-git')
+        r=review();text=r.read('main.tex');start=text.index('The model');end=text.index('\n',start)+1
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw));r=review()
+        updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],'before':'strong','after':'reliable'})
+        r.persist(updated,digest(r.raw))
+        source=self.root/'main.tex';raw=source.read_bytes();source.write_bytes(raw+b'Author addition.'+(b'\r\n' if b'\r\n' in raw else b'\n'))
+        original=review(); current=original.read('main.tex'); revision=original.source_digest(current)
+        entered=threading.Event();release=threading.Event(); errors=[]
+        real=Review.sync_saved
+        def paused(instance,*args):
+            result=real(instance,*args);entered.set();release.wait();return result
+        def run():
+            try: source_review.main()
+            except Exception as error: errors.append(error)
+        args=['source_review.py','--project',str(self.root),'--state','.codex-review/state.json',
+              '--expect',digest(original.raw),'--apply','sync-saved']
+        with patch.object(sys,'argv',args),patch.object(sys,'stdin',io.StringIO(json.dumps({'sources':{'main.tex':revision}}))),patch.object(Review,'sync_saved',paused):
+            thread=threading.Thread(target=run);thread.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                front=review();version=front.state['edits'][item['id']]['versions'][-1]
+                updated,result=front.decide([item['id']],[],{item['id']:version})
+                with front.writer_lock(): front.persist(updated,digest(front.raw))
+            finally:
+                release.set();thread.join()
+        self.assertEqual(len(errors),1)
+        self.assertIsInstance(errors[0],Conflict)
+        self.assertIn('Concurrent source/state modification',str(errors[0]))
+        self.assertEqual(review().state['edits'][item['id']]['status'],'accepted')
+        self.assertIn('reliable',source.read_text(encoding='utf-8'))
+        self.assertIn('Author addition.',source.read_text(encoding='utf-8'))
+
+    def test_two_batches_keep_exact_options_and_manual_text(self):
+        from unittest.mock import patch
+        from review_blocks import changes
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review=lambda: Review(self.root,'.codex-review/state.json','missing-git')
+        words=[f'word{index:02d}' for index in range(12)]
+        text='Heading.\n'+' '.join(words)+'.\n'
+        (self.root/'main.tex').write_bytes(text.encode('utf-8'))
+        r=review();start=text.index(words[0]);end=len(text)
+        updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)})
+        r.persist(updated,digest(r.raw)); ids=[]
+        for index,word in enumerate(words):
+            r=review();updated,item=r.propose({'file':'main.tex','kind':'manuscript','block_id':block['block_id'],
+                'before':word,'options':[{'label':'A','after':f'edit{index:02d}a','reason':'A'},
+                                         {'label':'B','after':f'edit{index:02d}b','reason':'B'}],
+                'fewer_options_reason':'two exact choices'})
+            r.persist(updated,digest(r.raw));ids.append(item['id'])
+        (self.root/'main.tex').write_bytes(('Author heading.\n'+' '.join(words)+'.\n').encode('utf-8'))
+        diff_counts=[]; reused=[]
+        for group in (ids[:8],ids[8:]):
+            r=review();versions={id_:r.state['edits'][id_]['versions'][-1] for id_ in group}
+            choices={id_:('A' if ids.index(id_)%2==0 else 'B') for id_ in group}
+            with patch('review_blocks.changes',wraps=changes) as diff, patch.object(r,'block_changes',wraps=r.block_changes) as requests:
+                updated,result=r.decide(group,[],versions,choices)
+                pairs=[call.args for call in diff.call_args_list]
+                self.assertEqual(len(pairs),len(set(pairs)))
+                diff_counts.append(len(pairs))
+                reused.append(requests.call_count > diff.call_count)
+            self.assertEqual(result['accepted'],group);r.persist(updated,digest(r.raw))
+        self.assertGreater(diff_counts[0],0)
+        self.assertTrue(any(reused))
+        current=(self.root/'main.tex').read_text(encoding='utf-8')
+        self.assertTrue(current.startswith('Author heading.\n'))
+        self.assertTrue(all(f'edit{index:02d}'+('a' if index%2==0 else 'b') in current for index in range(12)))
+        self.assertTrue(all(review().state['edits'][id_]['status']=='accepted' for id_ in ids))
 
     def test_external_registration_checks_overlap_and_advances_existing_locations(self):
         self.install_sidecar(dict(self.review().state,schema=3))

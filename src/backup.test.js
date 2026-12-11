@@ -1074,6 +1074,28 @@ test('repeated source changes remain visible after the fresh capture also change
     assert.equal(fs.readFileSync(path.join(f.root,'main.tex'),'utf8'),'Revised sentence.\nLater save.\nLater save.\n');
 });
 
+test('saved-local captures a real review snapshot while the foreground writer is held', async () => {
+    const f=await reviewFixture('saved-independent');
+    fs.appendFileSync(path.join(f.root,'main.tex'),'Author saved text.\n','utf8');
+    let captured;
+    const snapshot=new Promise(resolve=>{captured=resolve;});
+    const execute=async (exe,args,cwd,input)=>{
+        const output=await f.execute(exe,args,cwd,input);
+        if (args.at(-1)==='saved-local') captured(JSON.parse(output));
+        return output;
+    };
+    const finishWriter=reviewWriter(f.root),events=[];
+    const queue=enqueueAutomatic(f.root,'reply.tex',f.options,value=>events.push(value),execute);
+    try {
+        const result=await Promise.race([snapshot,queue.then(()=>{throw new Error('backup ended before snapshot');})]);
+        assert(result.commit);
+        assert((await f.git(['show',result.commit+':main.tex'])).includes('Author saved text.'));
+    } finally {finishWriter();}
+    await queue;
+    assert(!events.some(value=>value.status==='failed'));
+    assert((await f.git(['show','origin/master:main.tex'])).includes('Author saved text.'));
+});
+
 test('a saved event blocked by a review writer is resumed after that writer finishes', async () => {
     const f = await fixture('saved-review-lock'); f.edit();
     const code='import sys; from pathlib import Path; from source_review import writer_lock_at\nwith writer_lock_at(Path(sys.argv[1])/".codex-review"):\n print("locked",flush=True); sys.stdin.readline()';
@@ -1088,6 +1110,25 @@ test('a saved event blocked by a review writer is resumed after that writer fini
     finishWriter(); await queue;
     assert.equal(await f.git(['show','origin/master:main.tex']),'Revised sentence.\n');
     assert(!events.some(value=>value.status==='failed'));
+});
+
+test('backup projection planning does not hold the review writer and rejects stale state', async () => {
+    const f=await reviewFixture('backup-snapshot-concurrent');
+    await f.backend(['decide','--accept','1']);
+    const before=await f.status(),version=before.edits['2'].versions.at(-1);
+    const parent=(await f.git(['rev-parse','HEAD'])).trim();
+    const code='import sys,json; from unittest.mock import patch; from source_review import Review; import auto_backup\nroot,git,parent=sys.argv[1:4]; original=Review.contents\ndef paused(self,*args):\n print("planning",flush=True); sys.stdin.readline(); return original(self,*args)\nwith patch.object(Review,"contents",paused):\n sys.argv=["auto_backup.py","--project",root,"--state","reply.tex","--git",git,"prepare"]; sys.stdin=__import__("io").StringIO(json.dumps({"parent":parent})); auto_backup.main()';
+    // The planning gate uses a separate input stream from the JSON command.
+    const script=code.replace('sys.stdin.readline(); return original(self,*args)','gate.readline(); return original(self,*args)').replace('original=Review.contents','gate=sys.stdin; original=Review.contents');
+    const child=cp.spawn(PYTHON,['-X','utf8','-u','-c',script,f.root,GIT,parent],{cwd:f.root,env:process.env,stdio:['pipe','pipe','pipe'],windowsHide:true});
+    let errors='';child.stderr.on('data',data=>{errors+=data.toString('utf8');});
+    await new Promise((resolve,reject)=>{child.stdout.once('data',resolve);child.once('error',reject);child.once('exit',code=>reject(Error('planning fixture exited '+code+': '+errors)));});
+    try {
+        await f.backend(['feedback'],{id:'2',version,side:'original',start:0,end:4,quote:'fast',text:'Concurrent author note'});
+    } finally {child.stdin.end('\n');}
+    const exit=await new Promise(resolve=>child.once('exit',resolve));
+    assert.notEqual(exit,0);assert.match(errors,/备份准备期间审核状态发生变化/);
+    const after=await f.status();assert(after.edits['2'].requests.some(note=>note.text==='Concurrent author note'));
 });
 
 test('a failed queued commit records the real hook error even when its metadata operation failed', async () => {

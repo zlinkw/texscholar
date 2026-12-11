@@ -247,11 +247,7 @@ function createInlineReview(vscode, context, execute = run) {
     let activeScope, busy = false, startup = Promise.resolve(), ownerAfterWrite, batch;
     const idleWaiters=[];
     function signalIdle() {if (!busy) for (const resolve of idleWaiters.splice(0)) resolve();}
-    async function waitForIdle() {while(busy) {
-        const syncing=syncWait;
-        if (syncing) {if (!await syncing.promise) throw new Error('正文同步未完成；本次未接收。');}
-        else await new Promise(resolve=>idleWaiters.push(resolve));
-    }}
+    async function waitForIdle() {while(busy) await new Promise(resolve=>idleWaiters.push(resolve));}
     let selectedSourceEditor = vscode.window.activeTextEditor;
     let selectedSourceColumn = selectedSourceEditor?.viewColumn;
     let sourceEditorGeneration = 0;
@@ -270,8 +266,7 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('源文件或选区已变化，请重新选择后再修复。');
         return target.editor;
     }
-    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, syncTimer, syncDeadline, syncInFlight=false, writeEpoch=0, openRequest=0, renderedOwnerHash, refreshChain = Promise.resolve();
-    let syncWait, pendingBatch = false;
+    let watchedScope, watcher, stateWatcher, autoRefresh, retryTimer, retryInvalidated, retryReason, syncTimer, syncDeadline, syncInFlight=false, writeEpoch=0, openRequest=0, renderedOwnerHash, refreshChain = Promise.resolve();
     const evidenceWatchers = new Map();
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
@@ -335,7 +330,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (expect) argv.push('--apply', '--expect', expect);
         if (expect) writeEpoch++;
         const started = performance.now();
-        const finishWriter = expect ? require('./backup').reviewWriter(c.repo) : undefined;
+        const finishWriter = expect && !args.includes('sync-saved') ? require('./backup').reviewWriter(c.repo) : undefined;
         let raw;
         try {raw = await execute(cfg.get('pythonPath', 'python'), [...argv, ...args], c.repo, input);}
         finally {finishWriter?.();}
@@ -655,7 +650,7 @@ function createInlineReview(vscode, context, execute = run) {
                 catch(error) {vscode.window.showErrorMessage('自动同步未完成：' + error.message);}
             }
         }
-        if (busy) {void flushRefresh();return;}
+        if (busy || autoRefresh) {void flushRefresh();return;}
         return flushRefresh();
     }
     async function queueSync(file,force=false) {
@@ -696,7 +691,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function syncStatus() {
         const parts=[];
-        if (dueSync.size) parts.push(dueSync.size+' 个文件'+(syncInFlight?'正在同步':retryTimer?'等待写锁':'等待同步'));
+        if (dueSync.size) parts.push(dueSync.size+' 个文件'+(syncInFlight?'正在同步':retryTimer?retryReason:'等待同步'));
         if (pendingSync.size) parts.push(pendingSync.size+' 个文件等待同步');
         return parts.join('；') || '当前没有待自动同步的文件。';
     }
@@ -807,23 +802,14 @@ function createInlineReview(vscode, context, execute = run) {
                         if (!dueFiles.length) {await refresh(scope, false, true);continue;}
                         if (watchedScope !== scope || batch !== session) break;
                         if (busy) {for (const file of files) changedFiles.add(file); break;}
-                        busy = true;
-                        let finishSyncWait, syncCompleted = false;
-                        const promise = new Promise(resolve => {finishSyncWait = resolve;});
-                        syncWait = {scope, session, promise};
                         syncInFlight=true;publishSyncStatus();
-                        const coordinatingScope = {...scope};
-                        workbench.coordinating(coordinatingScope, true);
-                        let syncWriteHeld = true;
                         try {
                             const revisions=new Map(dueFiles.map(file=>[file,dueSync.get(file)]));
                             const {sources = {}, deferred = [], stale = false} = dueFiles.length ? await synchronizeSaved(scope, dueFiles, scope, session, revisions) || {} : {};
                             if (watchedScope !== scope || batch !== session) continue;
                             for (const file of dueFiles) if (dueSync.get(file)===revisions.get(file) && !deferred.some(rel=>sameFile(file,path.join(scope.repo,rel)))) dueSync.delete(file);
                             for (const [rel, revision] of Object.entries(sources || {})) processed.set(path.join(watchedScope.repo, rel), revision);
-                            syncCompleted = !stale; syncWriteCompleted = !stale;
-                            busy = false; signalIdle(); syncWriteHeld = false; syncWait = undefined;
-                            finishSyncWait(syncCompleted);
+                            syncWriteCompleted = !stale;
                             await refresh(scope, false, true);
                             if (stale || watchedScope !== scope || batch !== session) continue;
                             for (const rel of deferred) deferredFiles.add(path.join(watchedScope.repo, rel));
@@ -833,15 +819,16 @@ function createInlineReview(vscode, context, execute = run) {
                                 if (record && crypto.createHash('sha256').update(record.data.source.text, 'utf8').digest('hex') !== revision) deferredFiles.add(file);
                             }
                         }
-                        finally {if (syncWriteHeld) {busy = false;signalIdle();}syncInFlight=false;syncWait=undefined;finishSyncWait(syncCompleted);publishSyncStatus(); workbench.coordinating(coordinatingScope, false); synchronizationConflicts.clear();}
+                        finally {syncInFlight=false;publishSyncStatus(); synchronizationConflicts.clear();}
                     }
                 } catch (error) {
                     if (watchedScope !== scope || batch !== session) break;
-                    if (!syncWriteCompleted && watchedScope === scope && batch === session && error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。')) {
+                    if (!syncWriteCompleted && watchedScope === scope && batch === session && (error.message.includes('另一个审核写入或缓存清理正在进行；未覆盖数据，请待其结束后重试。') || /Concurrent source\/state modification|Stale\/missing --expect/.test(error.message))) {
                         for (const file of files) changedFiles.add(file);
                         retryInvalidated = invalidated;
+                        retryReason = /Concurrent source\/state modification|Stale\/missing --expect/.test(error.message) ? '等待重新同步' : '等待写锁';
                         retryTimer = setTimeout(() => {
-                            retryTimer = undefined;
+                            retryTimer = retryReason = undefined;
                             publishSyncStatus();
                             if (watchedScope === scope && batch === session) {
                                 for (const file of dueSync.keys()) changedFiles.add(file);
@@ -863,7 +850,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function watchScope(c) {
         if (watchedScope && sameFile(watchedScope.repo, c.repo) && watchedScope.owner === c.owner) return;
-        clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
+        clearTimeout(retryTimer); retryTimer=retryInvalidated=retryReason=undefined;
         clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
         completedDecisions.clear();
         for (const item of evidenceWatchers.values()) item.dispose();
@@ -1304,7 +1291,7 @@ function createInlineReview(vscode, context, execute = run) {
         let result;
         const attempt = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
         const attemptKey=uncertaintyKey(attempt); uncertainBatches.set(attemptKey,attempt);
-        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c), expected_sources:Object.fromEntries([...sourceBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]))}, state.sha256), revalidate);}
+        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards', '--saved-backup'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c), expected_sources:Object.fromEntries([...sourceBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]))}, state.sha256), revalidate);}
         catch (error) {
             if (error.decisionNotStarted) {uncertainBatches.delete(attemptKey);throw error;}
             let detail;
@@ -1506,16 +1493,7 @@ function createInlineReview(vscode, context, execute = run) {
         busy = true;
         let held = true;
         const release = () => {if (held) {held = false;busy = false;signalIdle();void flushRefresh();}};
-        try {return await action(release);} finally {if (held) {busy = false;signalIdle(); await flushRefresh();}}
-    }
-    async function noteExclusive(c, action) {
-        if (busy && syncWait && syncWait.scope === watchedScope && syncWait.session === batch &&
-            sameFile(c.repo, syncWait.scope.repo) && c.owner === syncWait.scope.owner) {
-            const {session, scope, promise} = syncWait;
-            if (!await promise) throw new Error('正文同步未完成；批注未保存，草稿已保留。');
-            if (batch !== session || watchedScope !== scope) throw new Error('审核批次或项目已变化；批注未保存，草稿已保留。');
-        }
-        return exclusive(action);
+        try {return await action(release);} finally {if (held) {busy = false;signalIdle(); void flushRefresh();}}
     }
     let acceptanceWindow, acceptanceTail = Promise.resolve(), acceptanceJobs = 0;
     const acceptanceIntents = new Map();
@@ -1781,17 +1759,6 @@ function createInlineReview(vscode, context, execute = run) {
         });
         return submitAcceptance(run).finally(()=>{waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
     }
-    async function batchExclusive(action) {
-        if (pendingBatch) throw new Error('已有批量接收正在等待正文同步；本次操作未执行。');
-        if (busy && syncWait) {
-            pendingBatch = true;
-            vscode.window.showInformationMessage('正在等待正文同步完成，将重新核对所选项后接收。');
-            try {
-                if (!await syncWait.promise) throw new Error('正文同步未完成；未接收，请核对状态后重试。');
-            } finally {pendingBatch = false;}
-        }
-        return exclusive(action);
-    }
     function feedbackRows(state) {
         return Object.entries(state.edits).flatMap(([id, edit]) => {
             const version = edit.versions.at(-1) ?? null;
@@ -1995,7 +1962,7 @@ function createInlineReview(vscode, context, execute = run) {
             await refresh(c);
             return readCurrent(c,false);
         }),
-        note: (c, selected, text) => noteExclusive(c, () => saveNote(c, selected, text)),
+        note: (c, selected, text) => exclusive(() => saveNote(c, selected, text)),
         batchNote: (c, items, session, text, purpose) => exclusive(async () => {
             const state = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
             if (state.session !== session) throw new Error('审核批次已变化，请重新选择。');
@@ -2676,7 +2643,7 @@ function createInlineReview(vscode, context, execute = run) {
                     void vscode.window.showWarningMessage(error.message, '定位').then(choice => {if (choice === '定位') error.locateDraft();});
                 } else vscode.window.showErrorMessage(error.message);
             }
-            finally { if (!displayOnly) {busy = false;signalIdle(); await flushRefresh();} }
+            finally { if (!displayOnly) {busy = false;signalIdle(); void flushRefresh();} }
         }));
     }
     command('localLatex.inlineReview', () => select(), true);

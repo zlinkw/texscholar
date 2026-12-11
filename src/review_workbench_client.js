@@ -275,7 +275,7 @@ function send(type, extra = {}, blocks = true) {
     if (actionNames[type] || passiveActions.has(type)) feedbackTargets.set(type, localFeedback);
     if (passiveActions.has(type)) {if (sideBusy.has(type)) return; sideBusy.add(type); buttons();}
     if (blocks && !passiveActions.has(type)) {waiting = type; status(''); buttons();}
-    api.postMessage({type, sentAt: Date.now(), instance, repo: current.repo, owner: current.owner, id: current.id, version: current.version, ...extra});
+    api.postMessage({type, sentAt: Date.now(), instance, repo: current.repo, owner: current.owner, id: current.id, version: current.version, session:currentSession, ...extra});
 }
 function status(message, error = false, action) {
     const node = feedbackNode;

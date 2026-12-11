@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from source_review import Review, Conflict, digest, body, writer_lock_at, backup_ledger_lock
+from source_review import Review, Conflict, digest, body, backup_ledger_lock
 from review_checkpoint import source_text
 
 
@@ -344,6 +344,9 @@ def saved_commit(root, git_exe, spec, storage=None):
                         except (Conflict, ValueError, KeyError):
                             continue
                     accepted[id_] = edit['versions'][-1]
+                if r.state_path.read_bytes() != r.raw:
+                    raise SavedSourceChanged('备份期间审核状态发生变化。')
+                unchanged()
                 return {'session':r.state['session'], 'accepted':accepted,
                         'retained':{id_:edit['versions'][-1] for id_,edit in r.state['edits'].items()
                                     if edit['status'] == 'accepted' and edit['versions']},
@@ -365,8 +368,7 @@ def saved_commit(root, git_exe, spec, storage=None):
             saved_ledger(root, clear_uncommitted)
         review = None
         if spec.get('owner'):
-            with writer_lock_at(root / '.codex-review'):
-                review, _ = capture_review()
+            review, _ = capture_review()
         old_done = ledger_data.get('saved_done') or {}
         old = old_done.get('review') or {}
         known = old.get('history', {}) if old.get('session') == (review or {}).get('session') else {}
@@ -375,8 +377,7 @@ def saved_commit(root, git_exe, spec, storage=None):
         if spec.get('confirm_review') is not None:
             if review != spec['confirm_review'] or git('rev-parse', 'HEAD').decode().strip() != parent:
                 raise Conflict('远端确认期间审核或源码已变化；未记录凭据。')
-            with writer_lock_at(root / '.codex-review'):
-                current, error = capture_review()
+            current, error = capture_review()
             def confirm(data):
                 if error or current != review or data.get('saved_job') or git('rev-parse', 'HEAD').decode().strip() != parent:
                     raise Conflict('远端确认期间审核或源码已变化；未记录凭据。')
@@ -401,11 +402,7 @@ def saved_commit(root, git_exe, spec, storage=None):
     stamp = datetime.now().astimezone().isoformat(timespec='seconds')
     token = uuid.uuid4().hex
     job = {'token':token, 'parent':parent, 'files':expected, 'trigger':trigger}
-    if spec.get('owner'):
-        with writer_lock_at(root / '.codex-review'):
-            review, error = capture_review()
-    else:
-        review, error = capture_review()
+    review, error = capture_review()
     def prepare(data):
         if data.get('job') or data.get('saved_job') != previous_job:
             raise Conflict('备份任务在准备期间发生变化。')
@@ -697,16 +694,24 @@ def main():
         result = local_commit(r)
     elif args.operation == 'status':
         result = status(r)
+    elif args.operation == 'prepare':
+        spec = json.loads(sys.stdin.read())
+        before = ledger(r)
+        data = copy.deepcopy(before)
+        prepare(r, data, spec['parent'])
+        with backup_ledger_lock(r.object_root.parent):
+            current = Review(args.project, args.state, args.git)
+            if current.raw != r.raw or ledger(current) != before:
+                raise Conflict('备份准备期间审核状态发生变化；请重新读取。')
+            data['session'] = current.state['session']
+            current.write(ledger_path(current), json.dumps(data, ensure_ascii=False).encode('utf-8'))
+            result = status(current)
     else:
         spec = json.loads(sys.stdin.read())
-        with r.writer_lock(), backup_ledger_lock(r.object_root.parent):
+        with backup_ledger_lock(r.object_root.parent):
             r = Review(args.project, args.state, args.git)
-            if args.operation == 'prepare':
-                data = ledger(r)
-                prepare(r, data, spec['parent'])
-            else:
-                data = ledger(r)
-                update(r, data, spec)
+            data = ledger(r)
+            update(r, data, spec)
             data['session'] = r.state['session']
             r.write(ledger_path(r), json.dumps(data, ensure_ascii=False).encode('utf-8'))
             result = status(r)
