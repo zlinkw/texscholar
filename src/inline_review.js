@@ -292,7 +292,6 @@ function createInlineReview(vscode, context, execute = run) {
     const uncertaintyKey = c => JSON.stringify([c.repo,c.owner,c.session]);
     const previewChoices = new Map(), workbenchPDFStatus = new Map(), pdfIntents = new Map();
     const previewRuns = new Map();
-    let followedPDF;
     let latestReviewState, latestReviewScope, questionLocations = new Map();
     const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
     const pdfKey = (c, session, id = c.id) => JSON.stringify([c.repo, c.owner, session, id]);
@@ -2105,7 +2104,6 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function followReviewPDF(c) {
         if (!vscode.extensions?.getExtension('james-yu.latex-workshop')) return;
-        followedPDF = {c, session:pdfSession(c)};
         if (!config().get('reviewPDF.followPreview', true) || !records.get(c.id)?.data.source_match) return;
         // The saved decision will schedule the next PDF after refreshing its cards.
         // Switching cards must neither wait for that write nor build its old source.
@@ -2114,19 +2112,6 @@ function createInlineReview(vscode, context, execute = run) {
         const task = requestWorkbenchPDF(c, selectedOption(c), false, false);
         acceptedPDFPreparations.add(task);
         task.finally(() => acceptedPDFPreparations.delete(task));
-    }
-    async function locateFollowedPDF(navigation) {
-        const target = followedPDF;
-        if (!target || !config().get('reviewPDF.followPreview', true)) return;
-        const {c,session} = target;
-        const valid = () => followedPDF === target && pdfSession(c) === session &&
-            workbench.active?.repo === c.repo && workbench.active?.owner === c.owner &&
-            workbench.active?.id === c.id && workbench.active?.version === c.version && !acceptPending(c,c.id);
-        if (!valid()) return;
-        const meta = JSON.parse(await fs.readFile(navigation, 'utf8'));
-        if (meta.versions?.[c.id] !== c.version || !meta.targets?.[c.id]) return;
-        try {await require('./pdf_navigation').locate(vscode, context, navigation, {...c,option:selectedOption(c)}, [meta.pdf], valid);}
-        catch (error) {if (valid()) throw error;}
     }
     async function currentPreview(c, compare) {
         const navigation = pdfNavigation(c, pdfSession(c));
@@ -2348,7 +2333,6 @@ function createInlineReview(vscode, context, execute = run) {
             if (pdfSession(c) !== session || pdfIntents.get(intentKey) !== before) return;
             if (cached) {
                 pdfStatus(c,'PDF 最新');
-                await locateFollowedPDF(cached);
                 return;
             }
             if (!force && !sourceOnly && !compare) {
@@ -2369,7 +2353,7 @@ function createInlineReview(vscode, context, execute = run) {
             previewRuns.set(intentKey,entry);
             try {await task;} finally {if (previewRuns.get(intentKey) === entry) previewRuns.delete(intentKey);}
         } catch(error) {
-            if (!followedPDF || followedPDF.c.id === c.id) pdfStatus(c,'PDF 更新或定位失败：'+error.message);
+            pdfStatus(c,'PDF 更新失败：'+error.message);
         }
     }
     async function buildWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
@@ -2409,7 +2393,8 @@ function createInlineReview(vscode, context, execute = run) {
             await schedulePDF((sourceOnly ? 'source|' : '') + document, async isCurrent => {
                 if (!isCurrent() || pdfIntents.get(intentKey) !== intent || pdfSession(c) !== session) return;
                 pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 正在更新；可以继续审核');
-                await generatePDF(c, document, false, requestFile, sourceOnly, () => isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session, session);
+                await generatePDF(c, document, {requestFile, sourceOnly, openPDF:force, session,
+                    isCurrent:() => isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session});
                 if (isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session) pdfStatus(c, sourceOnly ? '正式 PDF 最新；不含未接收候选' : 'PDF 最新');
             }, c.repo);
         } catch (error) {if (pdfIntents.get(intentKey) === intent) pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 更新失败；已有 PDF 为旧版：' + error.message);}
@@ -2505,7 +2490,8 @@ function createInlineReview(vscode, context, execute = run) {
             status('接收已保存；PDF 正在后台更新');
             const valid=()=>isCurrent() && pdfSession(c)===session && config().get('reviewPDF.autoUpdateAfterAccept',true);
             try {
-                await generatePDF(c, saved.document, true, intent.file, false, valid, session, intent.token);
+                await generatePDF(c, saved.document, {automatic:true, requestFile:intent.file,
+                    isCurrent:valid, session, requestToken:intent.token});
                 if (valid()) status('PDF 最新');
             }
             catch (error) {
@@ -2527,10 +2513,12 @@ function createInlineReview(vscode, context, execute = run) {
         await invalidateAutomaticPDF(c.repo, document);
         return schedulePDF(document, isCurrent => {
             if (pdfSession(c) !== session || pdfIntents.get(c.repo) !== intent) return;
-            return generatePDF(c, document, false, undefined, false, () => isCurrent() && pdfIntents.get(c.repo) === intent && pdfSession(c) === session, session);
+            return generatePDF(c, document, {openPDF:true, session,
+                isCurrent:() => isCurrent() && pdfIntents.get(c.repo) === intent && pdfSession(c) === session});
         }, c.repo);
     }
-    async function generatePDF(c, document, automatic, requestFile, sourceOnly = false, isCurrent = () => true, session = pdfSession(c), requestToken) {
+    async function generatePDF(c, document, {automatic = false, requestFile, sourceOnly = false, openPDF = false,
+        isCurrent, session, requestToken}) {
         const started = performance.now();
         const cfg = config();
         return await vscode.window.withProgress({location: vscode.ProgressLocation.Notification,
@@ -2561,16 +2549,12 @@ function createInlineReview(vscode, context, execute = run) {
             // A floating editor shares the source workbench/Workshop instance;
             // reverse SyncTeX never opens a source editor in a separate workspace.
             const opened = openedPDFs.has(result.pdf) || context.workspaceState?.get('reviewPDFs', []).includes(result.pdf);
-            if (!opened && !automatic) {
+            if (!opened && openPDF) {
                 await require('./pdf_navigation').openFloating(vscode, vscode.Uri.file(result.pdf), true);
                 openedPDFs.add(result.pdf);
                 if (context.workspaceState) await context.workspaceState.update('reviewPDFs', [...new Set([...context.workspaceState.get('reviewPDFs', []), result.pdf])]);
-            } else if (!automatic) vscode.window.showInformationMessage(sourceOnly ? '正式源码 PDF 已更新；不含未接收候选。' : result.reused_pdf ? '审核内容未变化，已复用核验后的 PDF，没有重新编译。'
+            } else if (openPDF) vscode.window.showInformationMessage(sourceOnly ? '正式源码 PDF 已更新；不含未接收候选。' : result.reused_pdf ? '审核内容未变化，已复用核验后的 PDF，没有重新编译。'
                 : '已更新同一份审核 PDF；现有预览窗口会重新加载。窗口已关闭时，可用“重新打开审核 PDF 窗口”。');
-            if (result.navigation && !sourceOnly && isCurrent()) {
-                try {await locateFollowedPDF(result.navigation);}
-                catch (error) {if (isCurrent()) vscode.window.showErrorMessage('PDF 已更新，但定位失败：'+error.message);}
-            }
             return {status:'completed',pdf:result.pdf,navigation:result.navigation,reused:result.reused_pdf===true};
         });
     }
@@ -2753,15 +2737,13 @@ function createInlineReview(vscode, context, execute = run) {
             workbench.focusSidebar(arg.sidebarCommand);
         }
     }, true);
-    async function openReviewListItem(target, suppressPDFFollow = false) {
+    async function openReviewListItem(target) {
         if (target.session !== batch) throw new Error('审核批次已变化，请重新选择。');
         if (target.noteId && !records.get(target.id)?.data.edit.requests?.some(note => note.id === target.noteId && note.status === 'open'))
             throw new Error('这条批注已关闭或更新；请刷新列表后重新选择。');
         const task = listOpen = {...target};
-        const current = workbench.active;
-        const sameItem = current && ['repo','owner','id','version'].every(key => current[key] === task[key]);
         try {
-            await openWorkbench(task, true, suppressPDFFollow || !!sameItem);
+            await openWorkbench(task, true, true);
             const active = workbench.active;
             if (listOpen !== task || !active || decisionKey(active, batch) !== decisionKey(task, task.session)) return;
             if (workbench.mode === 'question') {
@@ -2777,7 +2759,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
     }
     command('localLatex.reviewListOpenItem', target => openReviewListItem(target), true);
-    command('localLatex.reviewListOpenNote', target => openReviewListItem(target, true), true);
+    command('localLatex.reviewListOpenNote', target => openReviewListItem(target), true);
     command('localLatex.prepareResponseFromAssistant', async (repo, prepareOnly = false) => {
         workbench.assertReloadSafe();
         const folder = vscode.workspace.workspaceFolders.find(item => sameFile(item.uri.fsPath, repo));

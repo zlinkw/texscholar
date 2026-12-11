@@ -3164,7 +3164,40 @@ test('removed items and a new session are not selected by an old queued reveal',
     }
 });
 
-test('switching review items reuses the current PDF and follows only the latest selection', async t => {
+test('list navigation only switches cards and PDF location requires an explicit action', async t => {
+    const f=hostFixture({questionStore:true});
+    f.allCards['2']=structuredClone(f.data);
+    f.vscode.extensions={getExtension:id=>id==='james-yu.latex-workshop' ? {} : undefined};
+    await f.ui.ready;await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const [first,second]=f.rows()[0].children;
+    const execute=f.vscode.commands.executeCommand;
+    f.vscode.commands.executeCommand=(name,...args)=>name==='localLatex.reviewListOpenItem'
+        ? f.handlers.get(name)(...args) : execute(name,...args);
+    const navigation=require('./pdf_navigation');
+    const open=t.mock.method(navigation,'openFloating',async()=>{});
+    const locate=t.mock.method(navigation,'locate',async()=>{});
+    const builds=()=>f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))).length;
+    await f.navigate(first);await f.ui.whenPDFIdle();
+    assert.equal(f.ui.workbench.active.id,'1');
+    assert.equal(builds(),0,'opening the first list item must not generate or open a PDF');
+    f.pdfHook=async()=>({shown_ids:['1','2']});
+    await f.ui.preview(first.reviewTarget);
+    assert.equal(open.mock.callCount(),1,'explicit PDF generation can open the viewer');
+    await f.navigate(second);await f.ui.whenPDFIdle();
+    assert.equal(f.ui.workbench.active.id,'2');
+    assert.equal(f.panels,1);
+    assert.equal(builds(),1,'clicking a different list item must not refresh an existing PDF');
+    assert.equal(open.mock.callCount(),1);
+    assert.equal(locate.mock.callCount(),0);
+    await f.receive({type:'ready',instance:'list-pdf'});
+    await f.receive({type:'locate',instance:'list-pdf',id:'2',version:'v1'});
+    assert.equal(locate.mock.callCount(),1);
+    assert.equal(locate.mock.calls[0].arguments[3].id,'2');
+    assert.equal(builds(),1,'explicit location uses the existing PDF');
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
+test('background PDF updates reuse current content without opening or locating a viewer', async t => {
     const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
     f.cardsTransform=packet=>({...packet,sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'.codex-review/state.json'))).digest('hex')});
     f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
@@ -3172,7 +3205,9 @@ test('switching review items reuses the current PDF and follows only the latest 
     const configuration=f.vscode.workspace.getConfiguration;
     f.vscode.workspace.getConfiguration=()=>({get:(key,fallback)=>key==='latexdiffPath'?'latexdiff':key==='latexmkPath'?'latexmk':configuration().get(key,fallback)});
     let release,started,builds=0;const entered=new Promise(r=>started=r),gate=new Promise(r=>release=r),located=[];
-    t.mock.method(require('./pdf_navigation'),'locate',async(_v,_ctx,_meta,c,_anchors,valid)=>{if(valid())located.push(c.id);});
+    const navigation=require('./pdf_navigation');
+    t.mock.method(navigation,'locate',async(_v,_ctx,_meta,c)=>{located.push(c.id);});
+    const open=t.mock.method(navigation,'openFloating',async()=>{});
     const digest=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
     f.pdfHook=async()=>{
         builds++;if(builds===1){started();await gate;}
@@ -3187,7 +3222,7 @@ test('switching review items reuses the current PDF and follows only the latest 
     };
     await f.ui.open(f.ui.records.get('1').c);await entered;
     await f.ui.workbench.show(f.ui.records.get('2').c);release();await f.ui.whenPDFIdle();
-    assert.equal(builds,1);assert.deepEqual(located,['2']);
+    assert.equal(builds,1);assert.deepEqual(located,[]);assert.equal(open.mock.callCount(),0);
     const promises=require('node:fs/promises'),read=promises.readFile;let reading=0,overlapped=false;
     t.mock.method(promises,'readFile',async(...args)=>{
         if(![f.file,require.resolve('./review_pdf.py')].includes(args[0]))return read(...args);
@@ -3195,11 +3230,12 @@ test('switching review items reuses the current PDF and follows only the latest 
         try {await new Promise(resolve=>setImmediate(resolve));return await read(...args);} finally {reading--;}
     });
     await f.ui.workbench.show(f.ui.records.get('1').c);await f.ui.whenPDFIdle();
-    assert.equal(builds,1,'unchanged source and choices must not restart the compiler');assert.deepEqual(located,['2','1']);
+    assert.equal(builds,1,'unchanged source and choices must not restart the compiler');assert.deepEqual(located,[]);
     assert(overlapped,'independent PDF freshness reads should overlap');
     fs.appendFileSync(f.file,'\n% saved author change','utf8');f.value=fs.readFileSync(f.file,'utf8');for(const card of Object.values(f.allCards))card.source.text=f.value;
     await f.ui.workbench.show(f.ui.records.get('2').c);await f.ui.whenPDFIdle();
-    assert.equal(builds,2,'changed source must invalidate the cached PDF');assert.equal(located.at(-1),'2');
+    assert.equal(builds,2,'changed source must invalidate the cached PDF');
+    assert.deepEqual(located,[]);assert.equal(open.mock.callCount(),0);
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
