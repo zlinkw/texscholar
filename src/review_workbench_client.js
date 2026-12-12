@@ -453,6 +453,26 @@ function toggleMathMode() {
     if (reviewMode === 'question') renderQuestionMode();
     // Draft editors, note text, selected source coordinates and version stay intact.
 }
+function renderTitle() {
+    $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (data.edit.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length);
+}
+let titleObserver;
+function observeTitles() {
+    titleObserver?.disconnect();
+    const rows=new Map();
+    const items=new Map(directoryItems.map(item=>[item.id,item]));
+    titleObserver=new IntersectionObserver((entries,observer)=>{
+        if(observer!==titleObserver) return;
+        for(const {target,isIntersecting} of entries) {
+            const item=target===$('title') ? current : items.get(target.dataset.target);
+            if(isIntersecting && item) rows.set(target,{id:item.id,version:item.version});
+            else rows.delete(target);
+        }
+        send('visibleTitles',{rows:[...rows.values()]},false);
+    });
+    titleObserver.observe($('title'));
+    for(const node of $('directoryResults').querySelectorAll('button[data-target]')) titleObserver.observe(node);
+}
 function renderDirectory(items) {
     directoryItems = items;
     const currentItem=items.find(item=>item.id===current?.id);
@@ -464,7 +484,7 @@ function renderDirectory(items) {
         + (navigationFilter.query || navigationFilter.kind || navigationFilter.notes ? ' · 已筛选' : '') : '审核项';
     $('progress').title = '本批可操作 ' + items.length + ' 项 · 待处理 ' + pending.length + ' · 暂缓 ' + items.filter(i => i.postponed).length + ' · 定位冲突 ' + items.filter(i => i.source_match === false).length + '；点击搜索编号、位置或关联问题';
     if ($('directoryDialog').open) filterDirectory();
-    else selectedCount();
+    else {selectedCount();observeTitles();}
     if (reviewMode === 'question') renderQuestionMode();
     fitToolbar();
 }
@@ -479,12 +499,15 @@ function filterDirectory() {
     $('directoryResults').replaceChildren();
     for (const item of found) {
         const node = document.createElement('button'); node.className = 'secondary'; node.dataset.action = 'switch'; node.dataset.target = item.id;
-        node.textContent = item.id + (item.postponed ? ' · 暂缓' : '') + ' · ' + (item.source_match === false ? '定位冲突（需要重新定位）' : item.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (item.deps?.length ? ' · 关联 ' + item.deps.join('、') : '') : item.readiness ? (item.readiness.ready ? '回复可审核' : item.readiness.reason + ' ' + (item.readiness.blockers || []).join(',')) : item.status === 'rework' ? '返修' : '待审') + ' · ' + item.file + (item.location ? ' · ' + item.location : '') + (item.requests ? ' · 批注 ' + item.requests : '') + (item.summary ? '\n' + item.summary : '');
+        node.textContent = item.id + (item.postponed ? ' · 暂缓' : '') + ' · ' + (item.source_match === false ? '定位冲突（需要重新定位）' : item.freshness === 'needs-recheck' ? '依赖已变化，需复核' + (item.deps?.length ? ' · 关联 ' + item.deps.join('、') : '') : item.readiness ? (item.readiness.ready ? '回复可审核' : item.readiness.reason + ' ' + (item.readiness.blockers || []).join(',')) : item.status === 'rework' ? '返修' : '待审') + ' · ' + item.file;
+        const location=document.createElement('span');location.className='directoryLocation';
+        location.textContent=item.location ? ' · '+item.location : '';
+        node.append(location,(item.requests ? ' · 批注 ' + item.requests : '') + (item.summary ? '\n' + item.summary : ''));
         node.disabled = !!waiting;
         const row = document.createElement('div'), check = document.createElement('input'), choice = document.createElement('select');
         check.type = 'checkbox'; check.setAttribute('aria-label', '选择 ' + item.id);
         const saved = batchSelection.get(item.id);
-        if (saved && saved.version !== item.version) node.textContent += ' · 已选旧版，需重核';
+        if (saved && saved.version !== item.version) node.append(' · 已选旧版，需重核');
         check.checked = batchSelection.has(item.id);
         check.disabled = !check.checked && !batchEligible(item);
         for (const label of (item.options || ['A','B','C'])) {const option = document.createElement('option'); option.value = label; option.textContent = label + (item.manual_options?.includes(label) ? '（已手改）' : ''); choice.appendChild(option);}
@@ -499,6 +522,7 @@ function filterDirectory() {
     if (!found.length) $('directoryResults').textContent = '没有符合条件的可操作审核项。';
     if (!found.some(i => i.id === directoryCursor)) directoryCursor = found[0]?.id;
     markDirectoryCursor();
+    observeTitles();
     $('directoryHint').textContent = found.length + ' 项；↑↓ 选择，Enter 打开，Esc 关闭。';
 }
 function insertionGroups() {
@@ -1785,6 +1809,7 @@ window.addEventListener('message', ({data: message}) => {
     }
     if (message.type === 'translationStatus') {$('translateStatus').textContent = message.message; return;}
     if (message.type === 'questionTranslationReset') {
+        $('translateStatus').textContent='';
         questionTranslations.clear(); translatedText.clear();
         for (const node of document.querySelectorAll('#review .zh')) {node.textContent='';rendered.delete(node);}
         renderQuestionMode(); return;
@@ -1815,7 +1840,26 @@ window.addEventListener('message', ({data: message}) => {
         $('syncBlock').hidden = !data.block || message.source_match !== false || !!data.excerpt_conflict;
         $('repairBlock').hidden = current.owner !== '.codex-review/state.json' || !data.edit.block_id || message.source_match !== false || !!data.excerpt_conflict;
         renderNotes(data.edit.requests || []); draftWarning(); dirty(); return;}
-    if (message.type === 'titles') {data.edit.location = message.location; $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (message.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length); renderDirectory(message.directory); return;}
+    if (message.type === 'titles') {
+        if (message.repo!==current?.repo || message.owner!==current.owner || message.session!==currentSession) return;
+        const locations=new Map(message.locations.map(([id,version,location])=>[id,{version,location}]));
+        for(const item of directoryItems) {
+            const value=locations.get(item.id);
+            if(value && value.version===item.version) item.location=value.location;
+            else locations.delete(item.id);
+        }
+        const own=locations.get(current.id);
+        if(own && own.version===current.version) {
+            data.edit.location=own.location;
+            renderTitle();
+        }
+        for(const node of $('directoryResults').querySelectorAll('button[data-target]')) {
+            const item=locations.get(node.dataset.target);
+            const label=node.querySelector('.directoryLocation');
+            if(item && label)label.textContent=item.location ? ' · '+item.location : '';
+        }
+        return;
+    }
     if (message.type === 'titleStatus') {$('titleStatus').textContent = message.message; return;}
     if (message.type === 'queueStatus') {
         if (message.hidden?.length && current?.repo === message.repo && current.owner === message.owner && currentSession === message.session) {
@@ -1884,6 +1928,7 @@ window.addEventListener('message', ({data: message}) => {
         rendering = true; restoration = undefined;
         const saved = message.type === 'saved';
         const refresh = !saved && current && current.repo === message.c.repo && current.owner === message.c.owner && current.id === message.c.id;
+        if (!refresh || current.version!==message.c.version || currentSession!==message.session) $('translateStatus').textContent='';
         const oldOptions = options;
         if (message.session !== undefined && (currentSession !== message.session || current && (current.repo !== message.c.repo || current.owner !== message.c.owner))) {selectedQuestion = message.questionPosition || '';batchProblems=[];$('batchCheck').textContent='';}
         if (Array.isArray(message.batchItems)) {batchSelection.clear(); for (const item of message.batchItems) batchSelection.set(item.id,item);}
@@ -1918,7 +1963,7 @@ window.addEventListener('message', ({data: message}) => {
         $('mathMode').setAttribute('aria-pressed', String(sourceMode));
         preview = message.preview; unavailable = conflict = transactionBlocked = false; $('latest')?.remove();
         style(message.style); $('empty').hidden = true; $('review').hidden = false;
-        $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (data.edit.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length);
+        renderTitle();
         pdfStatus(message.pdfStatus);$('syncStatus').textContent=message.syncStatus || '';
         $('locationConflict').hidden = data.source_match !== false;
         $('locationConflict').textContent = data.source_match === false ? '正文或审核块需核对：' + data.conflict + '。候选和批注仍保留。' : '';

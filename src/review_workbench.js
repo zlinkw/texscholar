@@ -170,10 +170,12 @@ function createWorkbench(vscode, context, services) {
     let noteSelectionScope, noteItems = [];
     const pendingSynchronized = new Map();
     const translations = new Map();
-    const translationFlights = new Map(), translationViews = new Set();
-    let translationRun, translationRequested = false, retryTranslation = false, translationEpoch = 0;
-    let questionTranslationRun = Promise.resolve(), questionTranslationPending = [], questionTranslationTimer;
-    const questionTranslationInflight = new Map();
+    const translationViews = new Set();
+    const queue = services.workers || services.translateMany ?
+        require('./review_translation').createQueue(services,context.workspaceState,services.translationLog) : undefined;
+    if (queue) context.subscriptions.push(queue);
+    let translationRun, translationEpoch = 0, questionTranslationRun = Promise.resolve();
+    let visibleTitleRows=[];
     const questionTranslations = new Map();
     let questionVisible = new Set(), questionView = '';
     let lastRecords = new Map(), sourceSelection;
@@ -382,7 +384,7 @@ function createWorkbench(vscode, context, services) {
         if (batchScope !== scope) {batchScope = scope; batchItems = []; deliveredDecisions.clear();}
         if (noteSelectionScope !== scope) {noteSelectionScope = scope; noteItems = [];}
         const {file, kind, block_id, scope_policy, location: originalLocation, display_location, versions, generation, requests, questions, previous_feedback, freshness, deps} = loaded.edit;
-        const location = display_location || originalLocation;
+        const location = services.locationTitle?.(loaded.edit) || display_location || originalLocation;
         return {type: 'content', c: active, data: {original: loaded.original, source_match: loaded.source_match, conflict: loaded.conflict, response_readiness:loaded.response_readiness, block: loaded.block, edit: {file, kind, block_id, scope_policy, location, versions, generation, requests, questions, previous_feedback, freshness, deps}, intent: loaded.intent, fulfillment: loaded.fulfillment || [], feedback_associations: loaded.feedback_associations || [], fact_evidence: loaded.fact_evidence || [], excerpt_views: loaded.excerpt_views || [], excerpt_conflict: loaded.excerpt_conflict, fewer_options_reason: loaded.fewer_options_reason},
             options: options(loaded), directory: directory(), session, batchItems, noteItems, feedbackRows: services.feedbackRows?.(active) || [], navigationFilter, style: services.style(), toolbar, stashes: storedDrafts(active), questions: questionTable(active),
             sourceSelection, resume: uiState, reading, mode: context.globalState?.get('reviewMode', 'paragraph') || 'paragraph', questionViewStyle:context.globalState?.get('reviewQuestionViewStyle','snippets') || 'snippets',
@@ -678,6 +680,7 @@ function createWorkbench(vscode, context, services) {
         if (batchScope !== scope) {batchScope = scope; batchItems = []; deliveredDecisions.clear();}
         const wasPhase=phaseOnly; phaseOnly=false;
         active = {...c}; loaded = data; closedScope=false; dirty = noteDirty = false; hasPending = false; sourceSelection = undefined;
+        visibleTitleRows=[];
         paragraphVisible.clear(); questionVisible.clear(); questionView=''; translationEpoch++;
         uiState = notice = handoffRetry = restoredDraft = undefined;
         if (restore) {uiState = readingState(restore.state); navigationFilter = restore.filter;}
@@ -685,7 +688,7 @@ function createWorkbench(vscode, context, services) {
             panel = vscode.window.createWebviewPanel('texscholarReview', '论文审核', vscode.ViewColumn.One,
                 {enableScripts: true, localResourceRoots: [vscode.Uri.file(path.join(__dirname, 'vendor', 'katex'))], retainContextWhenHidden: false});
             panel.webview.onDidReceiveMessage(receive);
-            panel.onDidChangeViewState(({webviewPanel}) => {if (!webviewPanel.visible) {ready = false; translationRequested = retryTranslation = false;paragraphVisible.clear();questionVisible.clear();questionView='';translationEpoch++;}});
+            panel.onDidChangeViewState(({webviewPanel}) => {if (!webviewPanel.visible) {ready = false;paragraphVisible.clear();questionVisible.clear();questionView='';translationEpoch++;}});
             panel.onDidDispose(() => {services.cancelPendingAcceptances?.();panel = undefined; active = loaded = pending = sourceSelection = undefined;
                 lastRecords = new Map(); hasPending = dirty = noteDirty = ready = handling = false; pendingSynchronized.clear(); showRequest++;
                 uiState = notice = client = reading = relatedReturn = restoredDraft = batchScope = pendingCardAction = pendingQuestion = pendingAdaptation = undefined; batchItems = []; translationEpoch++; trimTranslations(); questionTranslations.clear(); questionVisible.clear(); questionView='';});
@@ -774,25 +777,16 @@ function createWorkbench(vscode, context, services) {
     }
     function autoTranslate(force = false) {
         if (!active || !ready || !panel?.visible || reviewMode === 'question' || (!force && (!services.autoTranslate() || !paragraphVisible.size))) return;
-        translationRequested = true;
-        retryTranslation ||= force;
-        if (translationRun) return;
-        translationRun = (async () => {
-            while (translationRequested && active) {
-                translationRequested = false;
-                const retry = retryTranslation; retryTranslation = false;
-                await translate(retry);
-            }
-        })().catch(error => post({type: 'translationStatus', message: error.message})).finally(() => {translationRun = undefined;});
+        // A new view doesn't wait for an obsolete card. Identical live requests share one flight.
+        translationRun = translate(force).catch(error => post({type:'translationStatus',message:error.message}));
     }
     function trimTranslations() {
         if (!translations.size) return;
         const texts = new Set();
-        const keep = data => {for (const item of translationItems(data)) texts.add(translationKey(services.provider(), item));};
-        // The PDF may stay open or reopen after the workbench panel closes.
-        for (const record of (services.records || lastRecords).values()) keep(record.data);
-        if (loaded) keep(loaded);
-        for (const view of translationViews) keep(view.card);
+        const keep = (data,repo) => {for (const item of translationItems(data)) texts.add(translationKey(services.provider(), item,repo));};
+        for (const record of (services.records || lastRecords).values()) keep(record.data,record.c.repo);
+        if (loaded) keep(loaded,active?.repo);
+        for (const view of translationViews) keep(view.card,view.repo);
         for (const key of translations.keys()) if (!texts.has(key)) translations.delete(key);
     }
     function storeTranslation(cacheKey, result) {
@@ -800,15 +794,15 @@ function createWorkbench(vscode, context, services) {
         translations.set(cacheKey, result);
         for (const view of translationViews) view.publish(cacheKey);
     }
-    function requestParagraphTranslation(item, provider, repo) {
-        const key = JSON.stringify([repo, translationKey(provider, item)]);
-        if (!translationFlights.has(key)) {
-            const flight = Promise.resolve().then(() => services.translate(item.text, provider, item, repo))
-                .then(value => typeof value === 'string' ? {text:value} : value, error => ({error:error.message}))
-                .finally(() => translationFlights.delete(key));
-            translationFlights.set(key, flight);
-        }
-        return translationFlights.get(key);
+    async function requestTranslation(item,provider,repo,current,priority,manual=false) {
+        if (queue) return queue.request(item,provider,repo,current,priority,manual);
+        // An injected single-text translator can only process individual items.
+        await Promise.resolve();
+        if (!current()) return;
+        try {
+            const value=await services.translate(item.text,provider,item,repo);
+            return typeof value==='string' ? {text:value} : value;
+        } catch(error) {return {error:error.message};}
     }
     // A manual workbench retry can update an open PDF even with auto-translation off.
     function watchTranslations(card, repo, current, send) {
@@ -817,10 +811,10 @@ function createWorkbench(vscode, context, services) {
         function publish(changed) {
             if (!choice || !current()) return;
             const provider = services.provider();
-            if (changed && !items.some(item => translationKey(provider,item) === changed)) return;
+            if (changed && !items.some(item => translationKey(provider,item,repo) === changed)) return;
             const entries = {};
             for (const item of items) {
-                const result = translations.get(translationKey(provider,item));
+                const result = translations.get(translationKey(provider,item,repo));
                 if (result) entries[item.key] = result;
             }
             send(entries);
@@ -828,17 +822,17 @@ function createWorkbench(vscode, context, services) {
         async function refresh() {
             publish();
             const provider = services.provider(), selected = choice;
-            for (const item of items) {
-                if (!choice || choice !== selected || !current() || provider !== services.provider() || !services.autoTranslate()) return;
-                if (item.option && item.option !== choice) continue;
-                const cacheKey = translationKey(provider,item);
-                if (translations.has(cacheKey)) continue;
-                const result = await requestParagraphTranslation(item,provider,repo);
-                if (!choice || !current() || provider !== services.provider()) return;
-                storeTranslation(cacheKey,result);
-            }
+            const valid=()=>choice && choice===selected && current() && provider===services.provider() && services.autoTranslate();
+            if (!valid()) return;
+            await Promise.all(items.map(async item=>{
+                if (item.option && item.option !== selected) return;
+                const cacheKey = translationKey(provider,item,repo);
+                if (translations.has(cacheKey)) return;
+                const result = await requestTranslation(item,provider,repo,valid,item.option ? 0 : 1);
+                if (result && valid()) storeTranslation(cacheKey,result);
+            }));
         }
-        const view = {card, publish, refresh};
+        const view = {card, repo, publish, refresh};
         translationViews.add(view);
         return {
             refresh,
@@ -847,62 +841,36 @@ function createWorkbench(vscode, context, services) {
         };
     }
     async function translate(retry) {
-        trimTranslations();
-        const c = {...active}, data = loaded, epoch = translationEpoch, provider = services.provider();
-        const items = translationItems(data).filter(item=>retry || paragraphVisible.has(item.key));
-        let failure, warning;
-        for (const item of items) {
-            if (!valid(c) || epoch !== translationEpoch || !ready || !panel?.visible) return;
-            if (!retry && !paragraphVisible.has(item.key)) continue;
-            if (!item.text.trim()) continue;
-            const cacheKey = translationKey(provider, item);
+        const c = {...active}, epoch = translationEpoch, provider = services.provider();
+        const items = translationItems(loaded).filter(item=>item.text.trim() && (retry || paragraphVisible.has(item.key)));
+        const current=()=>valid(c) && epoch===translationEpoch && !closedScope && ready && panel?.visible &&
+            provider===services.provider() && (retry || services.autoTranslate());
+        const selected=services.selection(c);
+        let warning, failure, started=false;
+        await Promise.all(items.map(async item=>{
+            const visible=()=>current() && (retry || paragraphVisible.has(item.key));
+            if (!visible()) return;
+            const cacheKey = translationKey(provider,item,c.repo);
             let translated = translations.get(cacheKey);
             if (!translated || (retry && (translated.error || translated.warning))) {
-                post({type: 'translationStatus', message: provider + '：正在翻译 ' + item.key});
-                translated = failure ? {error:failure} : await requestParagraphTranslation(item, provider, c.repo);
-                failure = translated.error;
-                if (epoch !== translationEpoch || !valid(c)) return;
-                if (!retry && !paragraphVisible.has(item.key)) continue;
-                storeTranslation(cacheKey, translated);
+                if(!started) post({type:'translationStatus',message:provider+'：正在翻译当前项…'});
+                started=true;
+                const priority=retry ? 0 : item.key==='original' || item.option===selected ? 1 : 2;
+                translated=await requestTranslation(item,provider,c.repo,visible,priority,retry);
+                if (!translated || !visible()) return;
+                storeTranslation(cacheKey,translated);
             }
-            if (translated.warning) warning = translated.warning;
-            if (valid(c)) post({type: 'translation', key: item.key, source: item.text, provider, ...translated});
-        }
-        if (valid(c)) post({type: 'translationStatus', message: provider + '：本项翻译已处理，失败项可手动重试' + (warning ? '；' + warning : '')});
+            if (translated.warning) warning=translated.warning;
+            if (translated.error) failure=translated.error;
+            post({type:'translation',key:item.key,source:item.text,provider,...translated});
+        }));
+        if (current()) post({type:'translationStatus',message:provider+'：'+(failure || '本项翻译已处理，失败项可手动重试')+(warning?'；'+warning:'')});
     }
     function translationItems(data) {
         return [{key: 'original', text: data.original}, ...options(data).map(o => ({key: o.label, text: o.after, kind:'candidate', option:o.label})),
             ...(data.edit?.questions || []).map((q, i) => ({key: 'question' + i, text: q.quote}))];
     }
-    function translationKey(provider, item) {return JSON.stringify([provider,item.text,item.kind || '',item.option || '']);}
-    function requestQuestionTranslation(item, provider, repo, stillValid) {
-        return new Promise(resolve => {
-            questionTranslationPending.push({item, provider, repo, stillValid, resolve});
-            if (questionTranslationTimer) return;
-            questionTranslationTimer = setTimeout(async () => {
-                questionTranslationTimer = undefined;
-                const pending = questionTranslationPending; questionTranslationPending = [];
-                const groups = new Map();
-                for (const entry of pending) {
-                    if (!entry.stillValid()) {entry.resolve(); continue;}
-                    const groupKey = JSON.stringify([entry.provider, entry.repo]);
-                    if (!groups.has(groupKey)) groups.set(groupKey, []);
-                    groups.get(groupKey).push(entry);
-                }
-                await Promise.all([...groups.values()].map(async group => {
-                    const unique = new Map();
-                    for (const entry of group) unique.set(translationKey(entry.provider, entry.item), entry.item);
-                    const items = [...unique.values()];
-                    try {
-                        const results = services.translateMany ? await services.translateMany(items, group[0].provider, group[0].repo) :
-                            await Promise.all(items.map(item => services.translate(item.text, group[0].provider, item, group[0].repo)));
-                        const mapped = new Map(items.map((item, i) => [translationKey(group[0].provider, item), typeof results[i] === 'string' ? {text:results[i]} : results[i]]));
-                        for (const entry of group) entry.resolve(mapped.get(translationKey(entry.provider, entry.item)));
-                    } catch (error) {for (const entry of group) entry.resolve({error:error.message});}
-                }));
-            }, 0);
-        });
-    }
+    function translationKey(provider, item, repo=active?.repo) {return JSON.stringify([repo,provider,item.text,item.kind || '',item.option || '']);}
     async function receivePreference(message) {
         if (message.type === 'toolbarSave') {
             const value = message.toolbar;
@@ -987,6 +955,16 @@ function createWorkbench(vscode, context, services) {
             await Promise.all(message.requests.map(request => receive({...message, ...request, type:'questionTranslate', requests:undefined})));
             return;
         }
+        if (message.type === 'visibleTitles') {
+            if (!ready || !panel.visible || message.instance!==client || !valid(message) ||
+                message.session!==services.session(active) || !Array.isArray(message.rows)) return;
+            visibleTitleRows=message.rows.flatMap(row=>{
+                const record=lastRecords.get(row?.id);
+                return record && record.c.version===row.version ? [{...record.c,session:message.session}] : [];
+            });
+            services.translateTitles();
+            return;
+        }
         if (message.type === 'paragraphTranslationView') {
             if (message.instance!==client || message.repo!==active.repo || message.owner!==active.owner || message.id!==active.id || message.version!==active.version ||
                 !Array.isArray(message.visible) || message.visible.some(key=>typeof key!=='string')) return;
@@ -997,12 +975,12 @@ function createWorkbench(vscode, context, services) {
             const option=options(loaded).find(item=>item.label===message.option), c={...active}, epoch=translationEpoch, provider=services.provider();
             if (!option || uiState?.drafts?.[option.label] !== undefined && uiState.drafts[option.label] !== option.after.replace(/\r\n/g,'\n')) return;
             const item={key:option.label,text:option.after,kind:'candidate',option:option.label}, cacheKey=translationKey(provider,item);
-            await translationRun;
-            if (!valid(c) || epoch!==translationEpoch || provider!==services.provider()) return;
+            const current=()=>valid(c) && !closedScope && epoch===translationEpoch && provider===services.provider() &&
+                panel?.visible && (uiState?.drafts?.[option.label]===undefined || uiState.drafts[option.label]===option.after.replace(/\r\n/g,'\n'));
             let result=translations.get(cacheKey);
             if (!result || result.error || result.warning) {
-                result=await requestParagraphTranslation(item,provider,c.repo);
-                if (!valid(c) || epoch!==translationEpoch || provider!==services.provider()) return;
+                result=await requestTranslation(item,provider,c.repo,current,0,true);
+                if (!result || !current()) return;
                 storeTranslation(cacheKey,result);
             }
             post({type:'translation',key:item.key,source:item.text,provider,...result}); return;
@@ -1037,14 +1015,14 @@ function createWorkbench(vscode, context, services) {
             const cacheKey = translationKey(provider,item);
             const run = (async () => {
                 const stillValid = () => {
-                    if (!valid(origin) || epoch!==translationEpoch || !panel?.visible || provider!==services.provider() || services.session(active)!==message.session || questionView!==view) return false;
+                    if (closedScope || !valid(origin) || epoch!==translationEpoch || !panel?.visible || provider!==services.provider() || services.session(active)!==message.session || questionView!==view) return false;
                     const latest=lastRecords.get(message.target), latestRows=questionTable(active), latestRow=latestRows.find(item=>item.key===message.questionKey);
                     const linkedNow=message.questionKey==='__unbound__' ? !latestRows.some(item=>item.entries.some(entry=>entry.id===message.target))
                         : latestRow?.entries.some(item=>item.id===message.target && item.version===message.targetVersion);
                     const hasDraft=message.target===active.id && (uiState?.sourceDraftStale || uiState?.candidateDraftStale ||
                         Object.entries(uiState?.drafts || {}).some(([label,value])=>options(loaded).some(item=>item.label===label && item.after.replace(/\r\n/g,'\n')!==value)) ||
                         uiState?.blockDraft!==undefined && uiState.blockDraft!==loaded.block?.text.replace(/\r\n/g,'\n'));
-                    return (!message.auto || questionVisible.has(displayKey)) && linkedNow && !hasDraft &&
+                    return (!message.auto || services.autoTranslate() && questionVisible.has(displayKey)) && linkedNow && !hasDraft &&
                         latest?.c.version===message.targetVersion && latest.data.original===originalSnapshot &&
                         (!message.option || options(latest.data).find(item=>item.label===message.option)?.after===candidateSnapshot);
                 };
@@ -1053,18 +1031,8 @@ function createWorkbench(vscode, context, services) {
                 if (result?.error) result = undefined;
                 result ||= questionTranslations.get(identity);
                 if (!result || message.retry && (result.error || result.warning)) {
-                    const flightKey=JSON.stringify([epoch, identity, !!message.auto]);
-                    try {
-                        let flight=questionTranslationInflight.get(flightKey);
-                        if (!flight) {
-                            flight=requestQuestionTranslation(item, provider, origin.repo, stillValid);
-                            questionTranslationInflight.set(flightKey,flight);
-                            flight.finally(()=>{if (questionTranslationInflight.get(flightKey)===flight) questionTranslationInflight.delete(flightKey);});
-                        }
-                        result = await flight;
-                    }
-                    catch (error) {result = {error:error.message};}
-                    if (!stillValid()) return;
+                    result=await requestTranslation(item,provider,origin.repo,stillValid,message.auto ? 2 : 0,!message.auto);
+                    if (!result || !stillValid()) return;
                     if (!result.error) storeTranslation(cacheKey,result);
                 }
                 questionTranslations.set(identity,result);
@@ -1772,8 +1740,14 @@ function createWorkbench(vscode, context, services) {
             post({type: 'sourceSelection', selection: selected});
         },
         status(c, message) {if (active && key(active) === key(c)) post({type: 'pdfStatus', message});},
-        titles() {post({type:'titles', location: loaded?.edit.display_location || loaded?.edit.location, directory:directory()});},
+        visibleTitles() {return ready && panel?.visible && !phaseOnly ? visibleTitleRows : [];},
+        titles() {
+            if(!ready || !panel?.visible || phaseOnly || !loaded) return;
+            const locations=Array.from(lastRecords.values(),({c,data})=>[c.id,c.version,services.locationTitle(data.edit)]);
+            post({type:'titles',repo:active.repo,owner:active.owner,session:services.session(active),locations});
+        },
         titleStatus(message) {post({type:'titleStatus',message});},
+        translateTitle(text,provider,repo,current) {return requestTranslation({text,kind:'title'},provider,repo,current,3);},
         backupStatus(value) {post({type: 'backupStatus', ...value});},
         queueStatus() {
             if (!active || !services.queueState) return;

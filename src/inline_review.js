@@ -329,26 +329,35 @@ function createInlineReview(vscode, context, execute = run) {
     const pdfKey = (c, session, id = c.id) => JSON.stringify([c.repo, c.owner, session, id]);
     const pdfNavigation = (c, session) => session && (pdfMetadata.get(pdfKey(c, session)) || context.workspaceState?.get('reviewPDFMeta', {})[pdfKey(c, session)]);
     const titleTranslations = new Map();
-    let titleRun;
+    let visibleTitles = [], titleRefresh;
     const locationTitle = edit => edit.location_zh || titleTranslations.get(edit.location) || edit.location;
-    function translateTitles(c, state) {
-        if (!config().get('translation.autoTranslate', true) || titleRun) return;
-        const texts = [...new Set(Object.values(state.edits).filter(e => OPEN.has(e.status) && !e.location_zh)
-            .map(e => e.location).filter(t => t && /[a-z]{3}/i.test(t) && !/[\u3400-\u9fff]/.test(t) && !/^(?:[^\r\n]*[\\/])?[^\\/\r\n]+\.(?:tex|bib|pdf|md|txt)$/i.test(t.trim()) && !titleTranslations.has(t)))];
-        if (!texts.length) return;
-        const provider = config().get('translation.provider', 'bing'), http = vscode.workspace.getConfiguration('http');
-        const proxy = ['google','googleapi'].includes(provider) ? null : http.get('proxySupport') === 'off' ? '' : http.get('proxy') || null;
-        titleRun = execute(config().get('pythonPath','python'), ['-X','utf8',path.join(__dirname,'review_translate.py')], c.repo,
-            {provider, proxy, items: texts.map((text,i) => ({key:String(i),text,kind:'title'}))}).then(raw => {
-            const result = JSON.parse(raw);
-            texts.forEach((text,i) => {if (result.results[String(i)]) titleTranslations.set(text,result.results[String(i)]);});
-            if (activeScope?.repo !== c.repo) return;
-            for (const record of records.values()) record.data.edit.display_location = locationTitle(record.data.edit);
-            updateList(); workbench.titles?.();
-            const errors = Object.values(result.errors || {});
-            if (errors.length) workbench.titleStatus?.('部分标题翻译失败：' + errors.join('；') + '。原始标题仍可查看。');
-            else if (Object.keys(result.warnings || {}).length) workbench.titleStatus?.('标题翻译：' + Object.values(result.warnings).join('；'));
-        }).catch(error => workbench.titleStatus?.('标题翻译失败：' + error.message)).finally(() => {titleRun = undefined;});
+    function translateTitles() {
+        if (!activeScope || !config().get('translation.autoTranslate',true)) return;
+        const {repo,owner}=activeScope, session=batch, provider=config().get('translation.provider','bing');
+        const visible=()=>[...visibleTitles,...workbench.visibleTitles()].filter(c=>c.repo===repo && c.owner===owner && c.session===session &&
+            records.get(c.id)?.c.version===c.version).map(c=>records.get(c.id).data.edit)
+            .filter(e=>OPEN.has(e.status) && !e.location_zh).map(e=>e.location);
+        for(const text of new Set(visible())) {
+            if(!text || !/[a-z]{3}/i.test(text) || /[\u3400-\u9fff]/.test(text) ||
+                /^(?:[^\r\n]*[\\/])?[^\\/\r\n]+\.(?:tex|bib|pdf|md|txt)$/i.test(text.trim()) || titleTranslations.has(text)) continue;
+            const current=()=>activeScope?.repo===repo && activeScope.owner===owner && batch===session &&
+                config().get('translation.autoTranslate',true) && config().get('translation.provider','bing')===provider &&
+                visible().includes(text);
+            workbench.translateTitle(text,provider,repo,current).then(result=>{
+                if(!result || !current() || titleTranslations.has(text)) return;
+                if(result.error || result.warning) {
+                    workbench.titleStatus('标题翻译：'+(result.error || result.warning)+'。原始标题仍可查看。');
+                    // Don't resend a failed title on each visibility or scroll event.
+                    titleTranslations.set(text,undefined);
+                    return;
+                }
+                titleTranslations.set(text,result.text);
+                titleRefresh ??= setImmediate(()=>{
+                    titleRefresh=undefined;
+                    updateList();workbench.titles();
+                });
+            }).catch(error=>workbench.titleStatus('标题翻译失败：'+error.message));
+        }
     }
     context.subscriptions.push(deleted, protectedBlock);
     const config = () => vscode.workspace.getConfiguration('localLatex');
@@ -548,6 +557,7 @@ function createInlineReview(vscode, context, execute = run) {
     const checkedKey = target => JSON.stringify([target.repo, target.owner, target.session, target.id, target.version]);
     const listProvider={getChildren:item=>item ? item.children || [] : fileRows,getParent:item=>item.parent};
     const controlledList = require('./review_list_view').createReviewListView(vscode,context,{
+        visibleTitles(targets) {visibleTitles=targets;translateTitles();},
         isChecked:target=>checkedReviewItems.has(checkedKey(target)),
         hasSelection:()=>checkedReviewItems.size > 0,
         check(target,checked) {const key=checkedKey(target);if(checked)checkedReviewItems.set(key,{...target});else checkedReviewItems.delete(key);listCount();}
@@ -657,6 +667,7 @@ function createInlineReview(vscode, context, execute = run) {
             return false;
         }
         if (scope.owner && (!activeScope || changed || explicit)) {
+            if(changed) {visibleTitles=[];titleTranslations.clear();}
             activeScope = {repo: scope.repo, owner: scope.owner};
             if (scope.owner === '.codex-review/state.json' && (!watchedScope || changed)) {
                 const history = await backend(activeScope, ['trim-history']);
@@ -688,6 +699,7 @@ function createInlineReview(vscode, context, execute = run) {
     }
     const editorPositions = new Map();
     function clearScope(message, invalidatePDF = true) {
+        visibleTitles=[];titleTranslations.clear();
         editorPositions.clear();
         if (activeScope && invalidatePDF) invalidateAutomaticPDF(activeScope.repo).catch(error=>vscode.window.showErrorMessage(error.message));
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;queueChanged();
@@ -1120,7 +1132,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (presentationChanged && workbench.active && records.has(workbench.active.id)) followReviewPDF(workbench.active);
         for (const id of synchronizedIds) synchronizedVersions.delete(id);
         for (const [id, version] of synchronizedVersions) if (state.edits[id]?.versions.at(-1) !== version) synchronizedVersions.delete(id);
-        if (!automatic) translateTitles(c, state);
+        if (!automatic) translateTitles();
         decorate();
         await setContext();
         await showPanel(c.repo, explicitPanel);
@@ -2400,24 +2412,9 @@ function createInlineReview(vscode, context, execute = run) {
         },
         autoTranslate: () => config().get('translation.autoTranslate', true),
         provider: () => config().get('translation.provider', 'bing'),
-        translateMany: async (items, provider, repo) => {
-            const http = vscode.workspace.getConfiguration('http');
-            const proxy = ['google', 'googleapi'].includes(provider) ? null : http.get('proxySupport') === 'off' ? '' : http.get('proxy') || null;
-            const request = items.map((item, i) => ({...item, key:String(i), text:displayText(item.text)}));
-            const result = JSON.parse(await execute(config().get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_translate.py')], repo,
-                {provider, proxy, items:request, batch:true}));
-            return request.map(({key}) => result.errors[key] ? {error:result.errors[key]} :
-                typeof result.results[key] === 'string' ? {text:result.results[key], noTranslation:result.skipped?.[key], warning:result.warnings?.[key]} :
-                    {error:'翻译服务未返回该段译文，请重试。'});
-        },
-        translate: async (text, provider, item, repo) => {
-            const http = vscode.workspace.getConfiguration('http');
-            const proxy = ['google', 'googleapi'].includes(provider) ? null : http.get('proxySupport') === 'off' ? '' : http.get('proxy') || null;
-            const result = JSON.parse(await execute(config().get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_translate.py')], repo,
-                {provider, proxy, items: [{key: 'text', text: displayText(text), ...(item?.kind === 'candidate' ? {kind:'candidate',option:item.option} : {})}]}));
-            if (result.errors.text) throw new Error(result.errors.text);
-            return {text:result.results.text, noTranslation:result.skipped?.text, warning:result.warnings?.text};
-        },
+        workers: require('./review_translation').createWorkers(config,vscode,displayText),
+        locationTitle,translateTitles,
+        translationLog: message=>diagnostics?.appendLine(message),
         previewColorMarks: (c, option) => backend(c, ['preview-color-marks', '--id', c.id, '--version', c.version, '--option', option]),
         save: (c, option, after, colorSourceRevision) => exclusive(async () => {
             const data = await currentForEdit(c);
@@ -3575,6 +3572,8 @@ function createInlineReview(vscode, context, execute = run) {
         if (activeScope && event.affectsConfiguration('localLatex.reviewPDF.autoUpdateAfterAccept') && !config().get('reviewPDF.autoUpdateAfterAccept',true))
             invalidateAutomaticPDF(activeScope.repo).catch(error=>vscode.window.showErrorMessage(error.message));
         if (event.affectsConfiguration('localLatex.translation')) {
+            titleTranslations.clear();
+            updateList();workbench.titles();translateTitles();
             workbench.settingsChanged();
         }
         if (!event.affectsConfiguration('localLatex.reviewStyle')) return;

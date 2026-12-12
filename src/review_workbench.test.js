@@ -373,6 +373,94 @@ test('question card actions route only to the exact linked item, version and ses
     assert(messages.findLast(m=>m.type==='result')?.message.includes('已暂缓'));
 });
 
+test('translation queue groups original and options, drops obsolete views and shares a live PDF request', async t => {
+    const calls=[],saved=new Map();
+    const storage={get:(k,f)=>saved.get(k)??f,update:async(k,v)=>saved.set(k,v)};
+    const services={translateMany:async (items,provider,repo)=>{
+        calls.push([provider,repo,items.map(i=>i.key)]);
+        return items.map(i=>({text:'译 '+i.key}));
+    }};
+    const open=()=>{
+        const q=require('./review_translation').createQueue(services,storage,()=>{});
+        t.after(()=>q.dispose());return q;
+    };
+    const q=open(), live=()=>true;
+    let visible=true;
+    const source={key:'original',text:'Source'};
+    const option=label=>({key:label,option:label,kind:'candidate',text:'Identical'});
+    const stale=q.request({key:'old',text:'Not visible'},'bing','p',()=>visible,0);
+    const hidden=q.request(source,'bing','p',()=>visible,1);
+    const shared=q.request(source,'bing','p',live,1);
+    assert.equal(hidden,shared);
+    visible=false;
+    const labels=['A','B','C'];
+    const answers=await Promise.all(labels.map(l=>q.request(option(l),'bing','p',live,l==='B'?0:2)));
+    assert.equal(await stale,undefined);
+    assert.deepEqual(calls,[['bing','p',['B','original','A','C']]]);
+    assert.deepEqual(answers.map(a=>a.text),['译 A','译 B','译 C']);
+    assert.equal((await shared).text,'译 original');
+    const reopened=open();
+    assert.equal((await reopened.request(option('B'),'bing','p',live,1)).text,'译 B');
+    assert.equal(calls.length,1);
+    await Promise.all([reopened.request(source,'bing','elsewhere',live,1),reopened.request(source,'deepl','p',live,1)]);
+    assert.equal(calls.length,3);
+    assert(!JSON.stringify([...saved]).includes('Identical'));
+});
+
+test('a foreground translation can finish before other work and rate limits stop queued automatic requests',async t=>{
+    const calls=[];
+    let release,started;
+    const entered=new Promise(resolve=>{started=resolve;});
+    const q=require('./review_translation').createQueue({translateMany:async items=>{
+        calls.push(items.map(i=>i.text));
+        if(calls.length===1) return new Promise(resolve=>{release=resolve;started();});
+        return items.map(()=>({error:'HTTP 429',httpStatus:429,retryAfter:'60'}));
+    }},undefined,()=>{});
+    t.after(()=>q.dispose());
+    const send=(text,priority)=>q.request({text},'bing','p',()=>true,priority);
+    const first=send('old',1);await entered;
+    const title=send('title',3);
+    const next=await send('new',0);
+    assert.equal(next.httpStatus,429);
+    assert.match((await send('other',0)).error,/429/);
+    release([{text:'旧'}]);await first;
+    assert.match((await title).error,/429/);
+    assert.deepEqual(calls,[['old'],['new']]);
+});
+
+test('verification stops the remaining single-text requests from the same manual click',async t=>{
+    let calls=0;
+    const q=require('./review_translation').createQueue({translateMany:async items=>{
+        assert.equal(items.length,1);
+        calls++;
+        return [{error:'HTTP 401',httpStatus:401}];
+    }});
+    t.after(()=>q.dispose());
+    const results=await Promise.all(['first','second','third','fourth'].map(text=>
+        q.request({text},'google','p',()=>true,0,true)));
+    assert.equal(calls,1);
+    assert.equal(results[0].httpStatus,401);
+    assert(results.slice(1).every(result=>result.error.includes('暂停自动翻译')));
+});
+
+test('translation verification requires manual action, warnings and errors never become persistent successes',async t=>{
+    let calls=0;
+    const store=new Map();
+    const q=require('./review_translation').createQueue({translateMany:async items=>{
+        calls++;
+        if(calls===1) return items.map(()=>({error:'denied',httpStatus:403}));
+        return [{text:'部分',warning:'incomplete'},{text:'成功'}];
+    }},{get:(k,f)=>store.get(k)??f,update:async(k,v)=>store.set(k,v)},()=>{});
+    t.after(()=>q.dispose());
+    const send=(text,manual=false)=>q.request({text},'bing','p',()=>true,0,manual);
+    assert.match((await send('one')).error,/denied/);
+    assert.match((await send('two')).error,/暂停自动翻译/);
+    assert.equal(store.size,0);
+    await Promise.all([send('one',true),send('two',true)]);
+    assert.equal(calls,2);
+    assert.deepEqual([...store.values()][0].map(pair=>pair[1]),['成功']);
+});
+
 test('translation keeps candidate identity separate and reports a pure display formula', async () => {
     let receive; const calls=[],messages=[];
     const c={repo:'/translation',owner:'state',id:'1',version:'v1'};
@@ -435,6 +523,15 @@ test('automatic paragraph translation only requests visible source areas', async
     const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});await view.whenTranslationIdle();assert.deepEqual(calls,[]);
     await receive({type:'paragraphTranslationView',instance:'page',...c,visible:['A']});await view.whenTranslationIdle();assert.deepEqual(calls,['Visible text']);
     await receive({type:'paragraphTranslationView',instance:'page',...c,visible:['original']});await view.whenTranslationIdle();assert.deepEqual(calls,['Visible text','Old text']);
+    const seen=[];
+    services.session=()=> 'batch';
+    services.translateTitles=()=>seen.push(view.visibleTitles());
+    const visible={type:'visibleTitles',instance:'page',...c,session:'batch',rows:[{id:'1',version:'v1'},{id:'1',version:'old'},{id:'2',version:'v1'}]};
+    await receive({...visible,session:'past'});
+    await receive({...visible,version:'old'});
+    await receive(visible);
+    await receive({...visible,rows:[]});
+    assert.deepEqual(seen,[[{...c,session:'batch'}],[]]);
 });
 
 test('question translation requests use the displayed card identity and do not translate other cards', async () => {

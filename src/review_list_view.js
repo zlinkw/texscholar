@@ -62,6 +62,11 @@ function createReviewListView(vscode, context, actions) {
         view=next;view.webview.options={enableScripts:true};
         view.webview.onDidReceiveMessage(async m=>{
             if (m.type==='ready') return render();
+            if(m.type==='titles' && Array.isArray(m.keys) && view===next) {
+                const keys=new Set(m.keys);
+                actions.visibleTitles(flatten(rows).filter(row=>row.reviewTarget && keys.has(rowKey(row))).map(row=>row.reviewTarget));
+                return;
+            }
             const item = byKey(m.key);
             if (!item) return render();
             if (m.type==='check' && item.reviewTarget) {
@@ -78,7 +83,7 @@ function createReviewListView(vscode, context, actions) {
                 if (item.command) await vscode.commands.executeCommand(item.command.command,...(item.command.arguments||[]));
             }
         });
-        view.onDidDispose(()=>{if(view===next)view=undefined;});
+        view.onDidDispose(()=>{if(view===next){view=undefined;actions.visibleTitles([]);}});
         view.webview.html=html();
     }};
     context.subscriptions.push(vscode.window.registerWebviewViewProvider('texscholar.reviewList',provider),list);
@@ -91,6 +96,16 @@ function html() {
     body{padding:0;color:var(--vscode-foreground);font:var(--vscode-font-size) var(--vscode-font-family)}#message{padding:5px 10px;color:var(--vscode-descriptionForeground);border-bottom:1px solid var(--vscode-panel-border)}.row{display:flex;align-items:center;min-height:24px;white-space:nowrap;cursor:pointer}.row:focus{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}.row.selected{background:var(--vscode-list-inactiveSelectionBackground);box-shadow:inset 3px 0 var(--vscode-focusBorder)}.row:hover:not(.selected){background:var(--vscode-list-hoverBackground)}.twisty{width:18px;flex:none;text-align:center}.branch{position:relative;width:18px;align-self:stretch;flex:none;color:var(--vscode-tree-indentGuidesStroke,var(--vscode-descriptionForeground))}.branch:before{content:'';position:absolute;left:8px;top:0;bottom:0;border-left:1px solid currentColor}.branch:after{content:'';position:absolute;left:8px;top:50%;width:9px;border-top:1px solid currentColor}.branch.last:before{bottom:50%}.label{overflow:hidden;text-overflow:ellipsis}.description{color:var(--vscode-descriptionForeground);margin-left:.6em;overflow:hidden;text-overflow:ellipsis}input{accent-color:var(--vscode-focusBorder);margin:0 5px 0 0;flex:none}
     </style></head><body><div id="message"></div><div id="tree" role="tree" aria-label="论文评论" aria-multiselectable="true"></div><script nonce="${nonce}">
     const api=acquireVsCodeApi(),tree=document.getElementById('tree'),expanded=new Set(),visibleRows=new Map();let known=new Set(),current;
+    const titles=new Set();
+    function publishTitles(){api.postMessage({type:'titles',keys:document.hidden?[]:[...titles]});}
+    const titleObserver=new IntersectionObserver(changes=>{
+      for(const {target,isIntersecting} of changes){
+        if(isIntersecting && target.isConnected)titles.add(target.dataset.key);
+        else titles.delete(target.dataset.key);
+      }
+      publishTitles();
+    });
+    document.addEventListener('visibilitychange',publishTitles);
     function select(id){
       if(!current)return;
       visibleRows.get(current.selected)?.classList.remove('selected');
@@ -119,9 +134,11 @@ function html() {
       row.onkeydown=e=>{const all=[...tree.querySelectorAll('[role=treeitem]')],i=all.indexOf(row);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[Math.max(0,Math.min(all.length-1,i+(e.key==='ArrowDown'?1:-1)))]?.focus();}else if(e.key==='ArrowLeft'){e.preventDefault();if(item.expandable&&expanded.has(item.id)){expanded.delete(item.id);draw(current);}else for(let j=i-1;j>=0;j--)if(Number(all[j].getAttribute('aria-level'))<level){all[j].focus();break;}}else if(e.key==='ArrowRight'&&item.expandable){e.preventDefault();if(!expanded.has(item.id)){expanded.add(item.id);draw(current);}else all[i+1]?.focus();}else if(e.key===' '&&item.checked!==undefined){e.preventDefault();api.postMessage({type:'check',key:item.key,checked:!item.checked});}else if(e.key==='Enter'){e.preventDefault();activate(e);}};
       if(open)add(item.children,level+1);}}
       add(m.rows,1);known=seen;
-      for(const [id,row] of previous)if(visibleRows.get(id)!==row)row.remove();
+      for(const [id,row] of previous)if(visibleRows.get(id)!==row){titleObserver.unobserve(row);titles.delete(row.dataset.key);row.remove();}
       let cursor=tree.firstChild;
-      for(const row of visibleRows.values()){if(row===cursor)cursor=cursor.nextSibling;else tree.insertBefore(row,cursor);}
+      for(const row of visibleRows.values()){if(row===cursor)cursor=cursor.nextSibling;else tree.insertBefore(row,cursor);
+        if(row.hasAttribute('aria-checked'))titleObserver.observe(row);}
+      if(previous.size>visibleRows.size)publishTitles();
       document.scrollingElement.scrollTop=scroll;const focused=visibleRows.get(old);if(focused&&focused!==document.activeElement)focused.focus({preventScroll:true});}
     window.addEventListener('message',e=>{
       const m=e.data;

@@ -12,6 +12,64 @@ from review_translate import Provider, chunks, protect_tex, restore_tex, transla
 
 
 class Translation(unittest.TestCase):
+    def test_native_bing_array_keeps_row_and_tex_identity(self):
+        engine = Provider('bing', '')
+        items = [{'key':'source', 'text':'Test the $x$ variable.'},
+                 {'key':'A','kind':'candidate','option':'A','text':r'Option A: See \ref{eq:a}.'},
+                 {'key':'B','text':'Second version.'}, {'key':'C','text':'Third version.'},
+                 {'key':'local','text':'$$x^2$$'}]
+        def request(url, rows, headers):
+            self.assertIn('edge.microsoft.com', url)
+            self.assertEqual(len(rows), 4)
+            self.assertNotIn('eq:a', str(rows))
+            self.assertNotIn('Option A:', str(rows))
+            return [{'translations':[{'text':row.replace('See','见').replace('Test','检查')}]} for row in reversed(rows)]
+        with patch.object(engine,'json_request',side_effect=request) as call:
+            result = translate_many('bing',items,provider=engine,batch=True,native=True)
+            call.assert_called_once()
+            self.assertEqual(result['errors'], {})
+            self.assertEqual(result['results']['source'], '检查 the $x$ variable.')
+            self.assertEqual(result['results']['A'],r'Option A: 见 \ref{eq:a}.')
+            self.assertEqual(result['results']['B'],'Second version.')
+            self.assertEqual(result['results']['C'],'Third version.')
+            self.assertIn('local',result['skipped'])
+        with patch.object(engine,'bing_rows',side_effect=lambda rows:[rows[0],rows[0],rows[2],'unmatched']):
+            result=translate_many('bing',items,provider=engine,batch=True,native=True)
+            self.assertEqual(set(result['errors']),{'source','A','C'})
+            self.assertEqual(result['results']['B'],'Second version.')
+        with patch.object(engine,'json_request',return_value=[]):
+            result=translate_many('bing',items,provider=engine,batch=True,native=True)
+            self.assertEqual(set(result['results']),{'local'})
+            self.assertEqual(set(result['errors']),{'source','A','B','C'})
+        limited=urllib.error.HTTPError('https://example.invalid/',429,'Busy',{'Retry-After':'42'},None)
+        with patch.object(engine,'bing_rows',side_effect=limited) as call:
+            result=translate_many('bing',items,provider=engine,batch=True,native=True)
+            call.assert_called_once()
+            self.assertEqual((result['httpStatus'],result['retryAfter']),(429,'42'))
+            self.assertEqual(set(result['results']),{'local'})
+
+    def test_worker_keeps_https_connection_only_for_matching_route(self):
+        from review_translate import ReusableHTTPS
+        transport=ReusableHTTPS()
+        with patch('review_translate.http.client.HTTPSConnection') as connect, \
+                patch('review_translate.select.select',return_value=([],[],[])):
+            def call(host, proxy=None):
+                req=urllib.request.Request('https://'+host+'/test')
+                req.timeout=20
+                if proxy:
+                    req.set_proxy(proxy,'http')
+                    req.add_header('Proxy-authorization','Basic fixture')
+                transport.https_open(req)
+            call('one.invalid');call('one.invalid')
+            self.assertEqual(connect.call_count,1)
+            call('two.invalid','proxy.invalid:8080')
+            self.assertEqual(connect.call_count,2)
+            connect.return_value.set_tunnel.assert_called_once_with('two.invalid',headers={'Proxy-Authorization':'Basic fixture'})
+            self.assertNotIn('Basic fixture',str(connect.return_value.request.call_args))
+            call('one.invalid','proxy.invalid:8080')
+            self.assertEqual(connect.call_count,3)
+            transport.close()
+
     def test_batch_keeps_attributable_partial_translation(self):
         class Engine:
             def translate(self, text):

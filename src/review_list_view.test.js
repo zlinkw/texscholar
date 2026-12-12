@@ -5,13 +5,26 @@ const {createReviewListView,rowKey}=require('./review_list_view');
 function fixture() {
     let receive;const checked=new Set(), commands=[];
     const vscode={window:{registerWebviewViewProvider(_id,p){p.resolveWebviewView({webview:{onDidReceiveMessage:f=>{receive=f;},postMessage(){},options:{}},onDidDispose(){}});return {dispose(){}};}},commands:{async executeCommand(...args){commands.push(args);}}};
-    const actions={isChecked:t=>checked.has(t.id),hasSelection:()=>checked.size>0,check(t,value){value?checked.add(t.id):checked.delete(t.id);}};
+    let visible=[];
+    const actions={visibleTitles:targets=>{visible=targets;},isChecked:t=>checked.has(t.id),hasSelection:()=>checked.size>0,check(t,value){value?checked.add(t.id):checked.delete(t.id);}};
     const {list,byKey}=createReviewListView(vscode,{subscriptions:[]},actions);
     const row=(id,version='v1',alias=id)=>({id:alias,label:id,reviewTarget:{repo:'p',owner:'o',session:'s',id,version},command:{command:'open',arguments:[id]},children:[]});
     const rows=['1','2','3','4'].map(id=>row(id));list.setRows(rows);
     const send=(type,item,extra={})=>receive({type,key:rowKey(item),...extra});
-    return {list,byKey,checked,commands,row,rows,send};
+    return {list,byKey,checked,commands,row,rows,send,visible:()=>visible};
 }
+
+test('visible titles resolve only to current review rows and never activate or select them',async()=>{
+    const f=fixture(),[first,second]=f.rows;
+    const newer=f.row(first.id,'v2');
+    f.list.setRows([newer,second]);
+    await f.send('titles',first,{keys:[rowKey(first),rowKey(second),'unknown']});
+    assert.deepEqual(f.visible(),[second.reviewTarget]);
+    await f.send('titles',second,{keys:[]});
+    assert.deepEqual(f.visible(),[]);
+    assert.deepEqual(f.commands,[]);
+    assert.equal(f.checked.size,0);
+});
 
 test('browsing does not enter an existing checkbox selection or a later Ctrl selection',async()=>{
     const f=fixture(),[a,b,c]=f.rows;
