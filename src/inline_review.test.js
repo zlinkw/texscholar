@@ -261,7 +261,10 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
             if (args.includes('--batch') && batchPDFHook) return JSON.stringify(await batchPDFHook(args,input));
             const fixtureResult = pdfHook && await pdfHook(args,input,warmSignal);
-            if (args.includes('--warm')) return JSON.stringify({reused_pdf:false});
+            if (args.includes('--warm')) {
+                const id=args[args.indexOf('--id')+1];
+                return JSON.stringify({reused_pdf:false,output:path.join(root,id+input[id].option)});
+            }
             const directory = path.join(path.dirname(file), '.latex-build', 'review-diff');
             fs.mkdirSync(directory, {recursive:true});
             const navigation = path.join(directory, 'review.json'), pdf = path.join(directory, 'review.pdf');
@@ -2636,6 +2639,97 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     assert.equal(input.option,'B'); assert.equal(input.side,'candidate');
     assert.equal(input.quote,f.data.options[1].after);
     assert.equal(input.expected_session,'batch');
+});
+test('PDF viewport prepares alternatives before opening the sidebar, retaining every other selection',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false}), view=new AbortController();
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const base=f.ui.records.get('1');
+    for (const id of ['2','3','4']) f.ui.records.set(id,{...base,c:{...base.c,id}});
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:path.join(f.root,'paper.tex'),
+        pdf:path.join(f.root,'.latex-build','review-diff','current','paper-review.pdf'),anchorText:'revised',
+        versions:{1:'v1',2:'v1',3:'v1',4:'v1'},options:{1:'A',2:'B',3:'A',4:'A'},
+        quotes:{1:f.data.options[0].after,2:f.data.options[1].after,3:f.data.options[0].after,4:f.data.options[0].after}};
+    const calls=[];
+    f.pdfHook=async(args,input)=>{
+        const id=args[args.indexOf('--id')+1];
+        calls.push({warm:args.includes('--warm'),id,options:Object.fromEntries(Object.entries(input).map(([k,v])=>[k,v.option]))});
+    };
+    const groups=[['2','4'],['3'],['1']];
+    await f.ui.warmPDFPages(meta,groups,view.signal);
+    await f.ui.whenPDFIdle();
+    assert.deepEqual(calls.map(c=>c.id+c.options[c.id]),['2A','2C','3B','3C','1B','1C']);
+    for (const call of calls) {
+        assert(call.warm);
+        assert.deepEqual(call.options,{...meta.options,[call.id]:call.options[call.id]});
+    }
+    await f.ui.pdfReview(meta,'1','review');
+    await f.ui.whenPDFIdle();
+    assert.equal(calls.length,6);
+    const next={...meta,comparison:path.join(f.root,'1B','comparison.json'),
+        options:{...meta.options,1:'B'},quotes:{...meta.quotes,1:f.data.options[1].after}};
+    await f.ui.warmPDFPages(next,[['1'],['2']],view.signal,meta);
+    await f.ui.whenPDFIdle();
+    assert.deepEqual(calls.slice(6).map(c=>[c.id,c.options['1']]),[['2','B'],['2','B']]);
+    assert(!f.backendCalls.some(x=>x.args.includes('decide-batch') || x.args.includes('feedback')));
+});
+test('PDF viewport ignores stale, untrusted, dirty or original views and yields when hidden',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false}), view=new AbortController();
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:path.join(f.root,'paper.tex'),
+        pdf:path.join(f.root,'.latex-build','review-diff','current','paper-review.pdf'),
+        versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    let calls=0,signal,release;
+    const held=new Promise(resolve=>release=resolve);
+    f.pdfHook=async(args,input,cancel)=>{calls++;signal=cancel;await held;};
+    const warm=(m=meta)=>f.ui.warmPDFPages(m,[['1']],view.signal);
+    try {
+        for (const change of [{session:'old'},{versions:{1:'old'}},{quotes:{1:'stale'}},{anchorText:'original'}])
+            await warm({...meta,...change});
+        f.document.isDirty=true; await warm(); f.document.isDirty=false;
+        f.vscode.workspace.isTrusted=false; await warm(); f.vscode.workspace.isTrusted=true;
+        assert.equal(calls,0);
+        await warm();
+        await f.ui.pdfReview(meta,'1','review');
+        assert.equal(calls,1);
+        assert.equal(signal.aborted,false);
+        view.abort();
+        assert(signal.aborted);
+    } finally {release();await f.ui.whenPDFIdle();}
+    assert.equal(calls,1);
+});
+test('PDF page change supersedes speculative work and a decision reaches validation without waiting for it',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false}), view=new AbortController();
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'.codex-review/state.json'))).digest('hex');
+    f.data.sha256=digest;
+    f.cardsTransform=packet=>({...packet,sha256:digest});
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const base=f.ui.records.get('1');
+    f.ui.records.set('2',{...base,c:{...base.c,id:'2'}});
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:f.file,
+        pdf:path.join(f.root,'.latex-build','review-diff','current','paper-review.pdf'),anchorText:'revised',
+        versions:{1:'v1',2:'v1'},options:{1:'A',2:'A'},quotes:{1:f.data.options[0].after,2:f.data.options[0].after}};
+    let release,entered,first;
+    const gate=new Promise(resolve=>release=resolve), started=new Promise(resolve=>entered=resolve);
+    f.pdfHook=async(args,input,signal)=>{
+        if (args[args.indexOf('--id')+1]==='2') {
+            first=signal;
+            await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+        } else {entered(signal);await gate;}
+    };
+    f.batchHook=async()=>{throw new Error('fixture stopped before commit');};
+    try {
+        await f.ui.warmPDFPages(meta,[['2']],view.signal);
+        await f.ui.warmPDFPages(meta,[['1']],view.signal);
+        assert(first.aborted);
+        const signal=await started;
+        await assert.rejects(f.ui.pdfReview(meta,'1','accept','B'),/fixture stopped before commit/);
+        assert(signal.aborted);
+        assert.equal(f.data.edit.status,'pending');
+    } finally {view.abort();release();await f.ui.whenPDFIdle();}
 });
 test('PDF sidebar warms unpublished alternatives and yields to a foreground note',async t=>{
     const f=hostFixture({sidecar:true,autoPDF:false});

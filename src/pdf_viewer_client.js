@@ -244,7 +244,7 @@ async function start() {
         '#openFile,#secondaryOpenFile,#openFileButton,#secondaryOpenFileButton{display:none!important}'
     ].join('\n');
     document.head.append(style);
-    let hash, generation, pages={}, quotes={}, loading=false;
+    let hash, generation, pages={}, quotes={}, loading=false, reportedPage;
     const state=host.getState() || {};
     const sidebar=reviewSidebar(container,view,redraw,state);
     const tool=(label,click)=>{
@@ -358,6 +358,10 @@ async function start() {
     bus.on('updateviewarea',()=>{
         if (loading || !hash || !view.pagesCount) return;
         const page=view.getPageView(view.currentPageNumber-1);
+        if (page.id!==reportedPage) {
+            reportedPage=page.id;
+            send({type:'viewport',generation,page:reportedPage});
+        }
         Object.assign(state,{page:page.id,scale:view.currentScaleValue,
             top:(container.scrollTop-page.div.offsetTop)/page.div.offsetHeight,
             left:container.scrollLeft/container.scrollWidth});
@@ -406,7 +410,8 @@ async function start() {
             container.scrollLeft=state.left*container.scrollWidth;
         }
         loading=false;
-        send({type:'loaded',hash,generation});
+        reportedPage=view.currentPageNumber;
+        send({type:'loaded',hash,generation,page:reportedPage});
     }
     let pending=Promise.resolve();
     window.addEventListener('message',e=>{

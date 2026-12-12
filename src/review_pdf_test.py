@@ -1631,6 +1631,9 @@ class ReviewPDF(unittest.TestCase):
         third = show('C')
         self.assertFalse(third['reused_pdf'])
         with patch.object(review_pdf, 'command', side_effect=AssertionError('unexpected TeX pass')):
+            displayed = [p.read_bytes() for p in files]
+            self.assertTrue(show('B', warm=lambda: None)['reused_pdf'])
+            self.assertEqual(displayed, [p.read_bytes() for p in files])
             for label, saved in [('B', second), ('C', third), ('A', first)]:
                 result = show(label)
                 self.assertTrue(result['reused_pdf'])

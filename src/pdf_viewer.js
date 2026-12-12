@@ -16,6 +16,31 @@ function inside(root, file) {
     return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
+// Use the worker's physical SyncTeX pages. A webview only reports the page number.
+function nearbyMarks(pages,page) {
+    const seen=new Set();
+    const order=[page,page+1,page-1];
+    // A title page may have no marks at all. Start the nearest marked page
+    // while the reader is still there, without walking the document text.
+    if (!order.some(n=>pages[n]?.length)) {
+        let nearest;
+        for (const n of Object.keys(pages).map(Number)) {
+            if (nearest===undefined || Math.abs(n-page)<Math.abs(nearest-page) ||
+                Math.abs(n-page)===Math.abs(nearest-page) && n>page) nearest=n;
+        }
+        return nearest===undefined ? [] : [[...new Set(pages[nearest].map(mark=>mark.id))]];
+    }
+    return order.map(number=>{
+        const ids=[];
+        for (const {id} of pages[number] || []) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            ids.push(id);
+        }
+        return ids;
+    });
+}
+
 async function metadata(file, hash) {
     if (!generated(file)) return;
     const name = file.replace(/\.pdf$/i,'.json');
@@ -64,7 +89,7 @@ function activate(context, vscode) {
     const nav = require('./pdf_navigation');
     const groups = vscode.window.tabGroups;
     const entries = new Set(), opening = new Set();
-    let floatingGroup, reviewAction, serial = Promise.resolve();
+    let floatingGroup, reviewAction, warmPages, serial = Promise.resolve();
     const queue = fn => {
         const task = serial.then(fn,fn);
         serial = task.catch(()=>{});
@@ -174,6 +199,22 @@ function activate(context, vscode) {
     async function resolveCustomEditor(doc,panel) {
         const file=doc.uri.fsPath;
         const entry={file,panel,ready:false,revision:0};
+        function reviewVisible(meta) {
+            return vscode.workspace.isTrusted && panel.visible && meta?.marks?.length &&
+                inside(meta.repo,file) && inside(meta.repo,meta.document) &&
+                samePath(file,path.join(path.dirname(meta.document),'.latex-build','review-diff','current',path.parse(meta.document).name+'-review.pdf'));
+        }
+        function stopPages() {
+            entry.window?.abort();
+            entry.window=undefined;
+        }
+        function preparePages() {
+            const {meta,pages,page}=entry;
+            if (!warmPages || !entry.ready || !pages || !page || !reviewVisible(meta) ||
+                meta.anchorText!=='revised' || !entries.has(entry)) return;
+            entry.window ??= new AbortController();
+            warmPages(meta,nearbyMarks(pages,page),entry.window.signal,entry.previous).catch(report);
+        }
         entries.add(entry);
         const send=msg=>panel.webview.postMessage(msg);
         entry.deliver=async()=>{
@@ -197,7 +238,8 @@ function activate(context, vscode) {
             }
             entry.worker?.terminate();
             const generation=randomUUID();
-            Object.assign(entry,{hash,meta,ready:false,generation});
+            stopPages();
+            Object.assign(entry,{previous:entry.meta,hash,meta,ready:false,generation,pages:undefined,page:undefined});
             await send({type:'pdf',hash,generation,bytes:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length),
                 filename:path.basename(file),review:/-review\.pdf$/i.test(file)&&generated(file),paired:generated(file),
                 quotes:meta?.quotes,compare:meta?.compare_id,anchorText:meta?.anchorText,
@@ -207,17 +249,26 @@ function activate(context, vscode) {
                 texscholarMarks:true, ranges:meta.marks,base:path.dirname(meta.document),
                 parser:path.join(workshop.extensionPath,'out/src/locate/synctex/synctexjs.js'),
                 sync:file.replace(/\.pdf$/i,'.synctex.gz'),digest:meta.synctex_digest}});
-            worker.once('message',pages=>{if (entry.worker===worker) send({type:'marks',hash,generation,pages});});
+            worker.once('message',pages=>{
+                if (entry.worker!==worker || entry.generation!==generation) return;
+                entry.pages=pages;
+                send({type:'marks',hash,generation,pages});
+                preparePages();
+            });
             worker.once('error',report);
         }
         entry.refresh=()=>reload().catch(report);
         const watch=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(file),path.basename(file)));
         function changed(uri) {if(samePath(uri.fsPath,file))reload().catch(report);}
         watch.onDidCreate(changed);watch.onDidChange(changed);
-        panel.onDidDispose(()=>{entry.revision++;entries.delete(entry);watch.dispose();entry.worker?.terminate();});
+        panel.onDidDispose(()=>{stopPages();entry.revision++;entries.delete(entry);watch.dispose();entry.worker?.terminate();});
         panel.onDidChangeViewState(()=>{
-            if (panel.visible && entry.changed) reload().catch(report);
-            else entry.deliver().catch(report);
+            if (!panel.visible) return stopPages();
+            if (entry.changed) reload().then(preparePages).catch(report);
+            else {
+                entry.deliver().catch(report);
+                if (!entry.window) preparePages();
+            }
         });
         const previews=new Map();
         async function sidebar(msg) {
@@ -225,9 +276,7 @@ function activate(context, vscode) {
             const reply=body=>send({type:'result',generation:msg.generation,request,id,option,action:type,...body});
             try {
                 if(!reviewAction) throw new Error('审核服务尚未就绪，请稍后重试。');
-                if(!vscode.workspace.isTrusted || !panel.visible || generation!==msg.generation ||
-                    !meta?.marks?.some(m=>m.id===id) || !inside(meta.repo,file) || !inside(meta.repo,meta.document) ||
-                    !samePath(file,path.join(path.dirname(meta.document),'.latex-build','review-diff','current',path.parse(meta.document).name+'-review.pdf')))
+                if(generation!==msg.generation || !reviewVisible(meta) || !meta.marks.some(m=>m.id===id))
                     throw new Error('审核 PDF 或项目已变化，请重新打开定位点。');
                 if(type==='preview') previews.set(id,request);
                 const [raw,current]=await Promise.all([fs.readFile(file),metadata(file,entry.hash)]);
@@ -246,8 +295,11 @@ function activate(context, vscode) {
                 if(msg.type==='ready') {
                     entry.connected=true;entry.hash=undefined;
                     await reload();
-                } else if(msg.type==='loaded' && msg.generation===entry.generation) {
-                    entry.ready=true;await entry.deliver();
+                } else if((msg.type==='loaded' || msg.type==='viewport') && msg.generation===entry.generation) {
+                    if(msg.type==='loaded') entry.ready=true;
+                    if(Number.isSafeInteger(msg.page) && msg.page>0) entry.page=msg.page;
+                    preparePages();
+                    if(msg.type==='loaded') await entry.deliver();
                 } else if(msg.type==='error') throw new Error(msg.message);
                 else if(['review','accept','note','preview'].includes(msg.type)) await sidebar(msg);
                 else if(msg.type==='reverse') await returnToSource(entry,msg);
@@ -266,11 +318,11 @@ function activate(context, vscode) {
             }).catch(report);
         }
     }
-    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),bindReview:handler=>{reviewAction=handler;}});
+    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),bindReview:(handler,warm)=>{reviewAction=handler;warmPages=warm;}});
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(TYPE,{openCustomDocument:uri=>({uri,dispose(){}}),resolveCustomEditor},
             {webviewOptions:{retainContextWhenHidden:true},supportsMultipleEditorsPerDocument:false}),
         vscode.commands.registerCommand('localLatex.viewCompiledPDF',uri=>compiled(uri,false)),
         vscode.commands.registerCommand('localLatex.syncCompiledPDF',uri=>compiled(uri,true)));
 }
-module.exports={activate,get,groupFor};
+module.exports={activate,get,groupFor,nearbyMarks};

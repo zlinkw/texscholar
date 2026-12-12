@@ -388,13 +388,13 @@ def prune_build_cache(review, parent, document):
             raise ValueError('审核 PDF 的缓存引用越出专用目录。')
         navigation[file] = raw
         protected.add(owner)
-    # Keep the published generation and two alternatives per document (A/B/C).
+    # The visible page and either neighbour can each prepare two A/B/C alternatives.
     alternatives = {}
     for folder, saved in preview_variants(parent):
         if folder not in protected:
             alternatives.setdefault(saved['navigation'], []).append(folder)
     for folders in alternatives.values():
-        protected.update(sorted(folders, key=lambda p: (p / 'comparison.json').stat().st_mtime_ns, reverse=True)[:2])
+        protected.update(sorted(folders, key=lambda p: (p / 'comparison.json').stat().st_mtime_ns, reverse=True)[:6])
     targets = []
     for folder in parent.iterdir():
         if folder == current or folder in protected:
@@ -1535,6 +1535,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             tracked_files = required
             if warm:
                 assert_current()
+                # An older, validated hit belongs to the current page window too.
+                os.utime(folder / 'comparison.json', None)
             else:
                 # publish rechecks the live request, state and source under the writer.
                 publish(nav, pdf_raw, sync_raw)

@@ -1971,38 +1971,101 @@ function createInlineReview(vscode, context, execute = run) {
         });
         return submitAcceptance(run).finally(()=>{waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
     }
-    // Speculation uses the existing per-project PDF lane, never the decision queue.
-    function warmAlternatives(meta,c,options) {
-        if (!meta.document || !meta.pdf || meta.anchorText!=='revised' || anchorText()!=='revised' ||
-            !config().get('reviewPDF.followPreview',true) || busy || acceptanceJobs || pdfRuns.has(c.repo) ||
-            acceptedPDFPreparations.size || warming) return;
-        const labels=options.map(o=>o.label).filter(label=>label!==meta.options[c.id]);
-        if(!labels.length) return;
+    // A plan belongs to one verified PDF generation. Only warm one review item
+    // per physical page, changing a single choice in the full displayed selection.
+    const warmPlans=new WeakMap();
+    async function warmPDFPages(meta,groups,signal,previous) {
+        await startup;
+        if (signal.aborted) return;
+        const done=warmPlans.get(meta)?.done || new Map();
+        // Switching to one of our prepared generations preserves its siblings
+        // only for that item. Every other item's combination has now changed.
+        if (!warmPlans.has(meta) && previous && meta.comparison) {
+            const prior=warmPlans.get(previous);
+            for (const [id,variants] of prior?.done || []) {
+                if (variants.get(meta.options[id])===meta.comparison)
+                    done.set(id,new Map(variants).set(previous.options[id],previous.comparison));
+            }
+        }
+        const plan={groups,signal,done};
+        warmPlans.set(meta,plan);
+        const run=pdfRuns.get(meta.repo);
+        if (run && (!warming || warming.controller.signal.aborted)) await run;
+        if (warmPlans.get(meta)===plan && !signal.aborted) warmAlternatives(meta,plan);
+    }
+
+    function warmAlternatives(meta,plan) {
+        const {groups,signal,done}=plan;
+        const available=()=>!signal?.aborted && !busy && !acceptanceJobs && !acceptedPDFPreparations.size &&
+            vscode.workspace.isTrusted && batch===meta.session && anchorText()==='revised' &&
+            config().get('reviewPDF.followPreview',true);
+        if (!meta.document || !meta.pdf || meta.anchorText!=='revised' || !available() || warming?.claimed) return;
+        function eligible(id) {
+            const record=records.get(id);
+            if (!record) return false;
+            const {c,data}=record;
+            return sameFile(c.repo,meta.repo) && c.owner===meta.state && pdfSession(c)===meta.session &&
+                vscode.workspace.getWorkspaceFolder(vscode.Uri.file(c.repo)) &&
+                c.version===meta.versions[id] && OPEN.has(data.edit.status) && !acceptPending(c,id) &&
+                data.source_match && !record.displayConflict && data.options.length>1 &&
+                data.options.some(o=>o.label===meta.options[id] && o.after===meta.quotes[id]) &&
+                !vscode.workspace.textDocuments.some(doc=>doc.isDirty && doc.uri.scheme==='file' &&
+                    [c.owner,data.edit.file].some(rel=>sameFile(doc.uri.fsPath,path.join(c.repo,rel))));
+        }
+        const pending=[], targets=groups.map(group=>group.find(eligible)).filter(Boolean);
+        for (const id of done.keys()) if (!targets.includes(id)) done.delete(id);
+        for (const id of targets) {
+            const {c,data}=records.get(id);
+            for (const {label} of data.options) {
+                if(label!==meta.options[id] && !done.get(id)?.has(label)) pending.push({c,label});
+            }
+        }
+        if (warming) {
+            if (warming.meta!==meta) return;
+            if (pending[0]?.c===warming.c && pending[0].label===warming.label && !warming.controller.signal.aborted) {
+                warming.remaining=pending.slice(1);
+                return;
+            }
+            stopWarming();
+            if (pending.length) pdfRuns.get(warming.c.repo).then(()=>{
+                if (warmPlans.get(meta)===plan) warmAlternatives(meta,plan);
+            });
+            return;
+        }
+        if (!pending.length) return;
+        const repo=pending[0].c.repo;
+        if (pdfRuns.has(repo)) return;
         const controller=new AbortController(),cfg=config();
-        const job=warming={controller,c,document:meta.document,claimed:false,remaining:labels};
+        const job=warming={controller,meta,c:pending[0].c,claimed:false,remaining:pending};
+        const cancel=()=>{if(!job.claimed) controller.abort();};
+        signal?.addEventListener('abort',cancel,{once:true});
         const choices=Object.fromEntries(Object.entries(meta.options).map(([id,option])=>[id,{version:meta.versions[id],option}]));
         const task=Promise.resolve().then(async()=>{
-            while(labels.length) {
-                if(job.claimed || controller.signal.aborted || busy || acceptanceJobs || pdfSession(c)!==meta.session ||
-                    records.get(c.id)?.c.version!==c.version || anchorText()!=='revised' ||
-                    !config().get('reviewPDF.followPreview',true)) break;
-                const label=job.label=labels.shift();
+            while(job.remaining.length) {
+                if(job.claimed || controller.signal.aborted || !available()) break;
+                const {c,label}=job.remaining.shift();
+                if(!eligible(c.id) || records.get(c.id).c!==c) continue;
+                job.c=c; job.label=label;
                 const output=await execute(cfg.get('pythonPath','python'),['-X','utf8',path.join(__dirname,'review_pdf.py'),
                     '--overlay','--warm','--repo',c.repo,'--state',c.owner,'--document',meta.document,
                     '--id',c.id,'--version',c.version,'--git',cfg.get('gitPath','git'),
                     '--latexdiff',cfg.get('latexdiffPath'),'--latexmk',cfg.get('latexmkPath'),'--style',JSON.stringify(style()),
                     ...(meta.compare_id?[ '--compare-id',meta.compare_id ]:[])],c.repo,
                     {...choices,[c.id]:{version:c.version,option:label}},undefined,undefined,controller.signal);
-                diagnostics?.appendLine(JSON.stringify({stage:'pdf_warm',id:c.id,label,reused:JSON.parse(output).reused_pdf}));
+                const result=JSON.parse(output);
+                if (!done.has(c.id)) done.set(c.id,new Map());
+                done.get(c.id).set(label,path.join(result.output,'comparison.json'));
+                diagnostics?.appendLine(JSON.stringify({stage:'pdf_warm',id:c.id,label,reused:result.reused_pdf}));
             }
         }).catch(error=>{
             if(!controller.signal.aborted) diagnostics?.appendLine('PDF 预生成失败：'+error.message);
         }).finally(()=>{
+            signal?.removeEventListener('abort',cancel);
             warming=undefined;
-            pdfRuns.delete(c.repo);
-            if([...pdfRequests.values()].some(request=>request.repo===c.repo)) startPDFQueue(c.repo);
+            pdfRuns.delete(repo);
+            if([...pdfRequests.values()].some(request=>request.repo===repo)) startPDFQueue(repo);
         });
-        pdfRuns.set(c.repo,task);
+        pdfRuns.set(repo,task);
     }
 
     // The PDF identifies the card; only the active review supplies writable data.
@@ -2018,12 +2081,15 @@ function createInlineReview(vscode, context, execute = run) {
             throw new Error('PDF 对应内容已变化，请更新 PDF。');
         if(meta.pdf) pdfMetadata.set(pdfKey(c,session),meta.pdf.replace(/\.pdf$/i,'.json'));
         if(action==='review') {
-            stopWarming();
             const fresh=await currentFromRecords(c,true,true);
             if (!valid() || fresh.version!==c.version || fresh.original!==data.original ||
                 fresh.options.some(o=>!data.options.some(v=>v.label===o.label && v.after===o.after)))
                 throw new Error('审核内容已变化，请刷新后重新打开。');
-            warmAlternatives(meta,c,fresh.options);
+            const pages=warmPlans.get(meta);
+            const plan={groups:[[id],...(pages?.groups || []).filter(group=>!group.includes(id)).slice(0,2)],
+                signal:pages?.signal,done:pages?.done || new Map()};
+            warmPlans.set(meta,plan);
+            warmAlternatives(meta,plan);
             return {original:fresh.original,options:fresh.options.map(({label,after,reason})=>({label,after,reason})),
                 notes:(fresh.edit.requests||[]).filter(n=>n.status==='open' && n.version===c.version).map(({option,text})=>({option,text}))};
         }
@@ -2032,7 +2098,8 @@ function createInlineReview(vscode, context, execute = run) {
         if(action==='preview') {
             // A click on the in-flight choice can finish that TeX pass. The
             // foreground request still validates the entire combination before use.
-            const matching=warming?.c===c && warming.label===option && sameFile(warming.document,meta.document) ? warming : undefined;
+            const matching=warming?.meta===meta && warming.c===c && warming.label===option &&
+                !warming.controller.signal.aborted ? warming : undefined;
             if (matching) matching.claimed=true;
             else stopWarming();
             // A reopened PDF can have non-default selections on other cards.
@@ -2049,14 +2116,13 @@ function createInlineReview(vscode, context, execute = run) {
             }
             if(anchorText()==='original' && meta.anchorText==='original') return {status:'original'};
             const updated=await buildWorkbenchPDF(c,option,meta.compare_id===id,false,false,meta.document);
-            if(updated && matching?.remaining.length && !matching.controller.signal.aborted) {
-                // The foreground publication took priority over the next option.
-                // Resume only the unfinished alternatives once the lane is free.
+            if(updated && matching?.remaining.length && !matching.controller.signal.aborted && !warmPlans.get(meta)?.signal) {
+                // A visible viewer schedules from its new SyncTeX map after publication.
                 const intent=pdfIntents.get(c.repo);
-                const remaining=data.options.filter(item=>matching.remaining.includes(item.label));
                 setImmediate(()=>{
                     if(valid() && pdfIntents.get(c.repo)===intent && selectedOption(c)===option)
-                        warmAlternatives({...meta,options:{...meta.options,[id]:option}},c,remaining);
+                        warmAlternatives({...meta,options:{...meta.options,[id]:option},quotes:{...meta.quotes,[id]:choice.after}},
+                            {groups:[[id]],done:new Map([[id,new Map([[selected.label,meta.comparison]])]])});
                 });
             }
             return {status:updated?'updated':'superseded'};
@@ -3477,7 +3543,7 @@ function createInlineReview(vscode, context, execute = run) {
         throw new Error('未知审核操作。');
     });
     startup = enableReview().catch(error => {vscode.window.showErrorMessage(error.message);});
-    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview,
+    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview, warmPDFPages,
         headerSettled: root => {
             if (activeScope && sameFile(root, activeScope.repo))
                 return refresh(activeScope, false, true).catch(error => vscode.window.showErrorMessage('迁移后审核列表刷新失败：' + error.message));

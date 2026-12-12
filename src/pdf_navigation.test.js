@@ -2,6 +2,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {parseSync, reviewPath} = require('./pdf_navigation');
+test('PDF warm order uses physical pages and counts each spanning marker once',()=>{
+    const {nearbyMarks}=require('./pdf_viewer');
+    const pages={1:[{id:'before'}],2:[{id:'here'},{id:'here'},{id:'more'}],
+        3:[{id:'here'},{id:'after'}],4:[{id:'distant'}]};
+    assert.deepEqual(nearbyMarks(pages,2),[['here','more'],['after'],['before']]);
+    assert.deepEqual(nearbyMarks(pages,1),[['before'],['here','more'],[]]);
+    assert.deepEqual(nearbyMarks(pages,7),[['distant']]);
+    assert.deepEqual(nearbyMarks({8:pages[2]},1),[['here','more']]);
+    assert.deepEqual(nearbyMarks({},1),[]);
+});
 test('reuse floating groups without mistaking nested main-window splits for windows',()=>{
     const {groupFor}=require('./pdf_viewer');
     const groups=[1,2,3,4].map(viewColumn=>({viewColumn}));
