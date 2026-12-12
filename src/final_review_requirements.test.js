@@ -46,6 +46,7 @@ for(const changed of ['project','personal']) test('concurrent '+changed+' rules 
     const clone=x=>JSON.parse(JSON.stringify(x));
     const invoke=async(action,input)=>{
         if(action==='read') return clone(state);
+        if(action==='read-personal') return clone(state.personal_prompts);
         const personal=action==='write-personal', target=personal?state.personal_prompts:state;
         if(input.revision!==target.revision) throw Error('revision conflict');
         target.entries=clone(input.entries);target.revision++;

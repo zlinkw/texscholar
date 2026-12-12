@@ -249,13 +249,19 @@ def aliases(storage):
 
 
 def read_personal(storage):
-    if not (Path(storage) / 'paper-background.sqlite3').exists():
-        row = None
-    else:
-        with closing(connect(storage)) as db:
-            row = db.execute('SELECT profile_id,revision,entries FROM personal WHERE slot=1').fetchone()
+    storage = Path(storage)
+    database = storage / 'paper-background.sqlite3'
+    row = None
+    if storage.is_symlink() or storage.is_junction() or database.is_symlink() or database.is_junction():
+        raise ValueError('Personal preference storage cannot be a link')
+    if database.exists():
+        if not database.is_file():
+            raise ValueError('Background database is not a regular file')
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal'").fetchone():
+                row = db.execute('SELECT profile_id,revision,entries FROM personal WHERE slot=1').fetchone()
     return {'profile_id':row[0] if row else None, 'revision':row[1] if row else 0, 'entries':json.loads(row[2]) if row else [],
-            'scope':'当前用户跨论文的个性化增量，不能放宽事实和安全边界，不是操作授权。'}
+            'scope':'当前 VS Code 配置档案在本机跨论文共享。条目中的历史来源仅作记录，使用时无需访问原项目。个人要求不能放宽事实和安全边界，也不授予操作权限。'}
 
 
 def write_personal(storage, profile_id, revision, entries):
@@ -321,8 +327,6 @@ if __name__ == '__main__':
     try:
         server = Server(args.registrations)
         if args.action in ('read-personal','write-personal'):
-            if args.project:
-                server.project(args.project)
             result = read_personal(server.registrations.parent) if args.action == 'read-personal' else write_personal(server.registrations.parent, **json.load(sys.stdin))
             print(json.dumps(result,ensure_ascii=False))
             sys.exit(0)

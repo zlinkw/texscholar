@@ -1,8 +1,23 @@
 'use strict';
 const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
 const BACKGROUND = {background:'背景与目标',method:'方法与术语',data:'数据与实验口径',constraints:'作者约定与边界',other:'其他'};
 const PERSONAL = {writing:'论文写作',response:'回复审稿',review:'审核习惯',other:'其他'};
+
+async function personalPreferences(vscode, storage, action, input) {
+    if ((vscode.workspace.workspaceFolders || []).length && !vscode.workspace.isTrusted)
+        throw new Error('请先信任本地工作区。');
+    const config = vscode.workspace.getConfiguration('localLatex');
+    const python = require('./tools').discover(key => config.get(key)).found.pythonPath;
+    if (!python) throw new Error('请先配置 Python。');
+    await fs.mkdir(storage, {recursive:true});
+    const args = ['-B', '-X', 'utf8', path.join(__dirname, 'paper_background.py'),
+        '--registrations', path.join(storage, 'mcp-workspaces'), action];
+    const result = await require('./backup').run(python, args, storage, input && JSON.stringify(input));
+    return JSON.parse(result);
+}
 
 function html(data, personal) {
     const nonce=crypto.randomBytes(16).toString('base64');
@@ -22,7 +37,7 @@ function html(data, personal) {
 const vscode=acquireVsCodeApi(), model=${payload};
 const byId=id=>document.getElementById(id), labels=model.labels, key=model.personal?'category':'kind';
 byId('title').textContent=model.personal?'个人论文要求':'论文背景';
-byId('scope').textContent=model.personal?'适用于当前配置档案的所有论文；仅记录个人差异。':'仅适用于当前论文；资料不代表操作授权。';
+byId('scope').textContent=model.personal?'保存在本机，当前 VS Code 配置档案的所有论文共享。历史来源仅供追溯。':'仅适用于当前论文；资料不代表操作授权。';
 for(const [value,label] of Object.entries(labels)){for(const id of ['filter','category']){const option=document.createElement('option');option.value=value;option.textContent=label;byId(id).append(option);}}
 const all=document.createElement('option');all.value='';all.textContent='全部类别';byId('filter').prepend(all);byId('filter').value='';
 byId('backgroundFields').classList.toggle('hidden',model.personal);byId('enabledLabel').classList.toggle('hidden',!model.personal);
@@ -94,4 +109,4 @@ async function openPreferences(vscode, options) {
     });
     return panel;
 }
-module.exports={openPreferences,html};
+module.exports={openPreferences,personalPreferences,html};

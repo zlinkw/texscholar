@@ -1478,8 +1478,26 @@ class MCP(unittest.TestCase):
         other.mkdir()
         (other/'workspace.json').write_text(json.dumps({'roots':[str(self.root)]}),encoding='utf-8')
         self.assertEqual(Server(other).call('read_personal_prompts',base)['entries'], [])
-        with self.assertRaises((ValueError,OSError)):
-            server.call('read_personal_prompts', {'project':str(self.root/'not-registered')})
+        missing = {'project':str(self.root/'already-removed-project'), 'state':'removed.tex'}
+        self.assertEqual(server.call('read_personal_prompts', missing), current)
+        other_project = self.root/'not-registered'
+        other_project.mkdir()
+        self.assertEqual(server.call('read_personal_prompts', {'project':str(other_project)}), current)
+        with self.assertRaisesRegex(Conflict, 'not registered'):
+            server.call('read_paper_background', {'project':str(other_project), 'state':'paper.tex'})
+        with self.assertRaisesRegex(ValueError, '个人提示词已变化'):
+            server.call('write_personal_prompts', {**missing,'profile_id':'wrong-profile','revision':2,'entries':[]})
+        updated = server.call('write_personal_prompts', {**missing,'profile_id':current['profile_id'],
+                                                         'revision':2,'entries':[second,first]})
+        self.assertEqual(server.call('read_personal_prompts', {})['entries'], [second,first])
+        self.assertEqual(updated['revision'], 3)
+        cli = [sys.executable,'-B','-X','utf8',str(Path(__file__).with_name('paper_background.py')),
+               '--registrations',str(server.registrations),'--project',missing['project']]
+        result = subprocess.run([*cli,'read-personal'],capture_output=True,check=True)
+        self.assertEqual(json.loads(result.stdout)['entries'], [second,first])
+        payload = {'profile_id':updated['profile_id'],'revision':3,'entries':[first]}
+        subprocess.run([*cli,'write-personal'],input=json.dumps(payload).encode(),capture_output=True,check=True)
+        self.assertEqual(server.call('read_personal_prompts', base)['entries'], [first])
 
     def test_paper_background_is_scoped_and_rejects_old_revision(self):
         server = self.server()

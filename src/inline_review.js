@@ -371,6 +371,8 @@ function createInlineReview(vscode, context, execute = run) {
         return result;
     }
     async function finalRequirements(c, action, input) {
+        if (action==='read-personal' || action==='write-personal')
+            return require('./preferences_ui').personalPreferences(vscode,context.globalStorageUri.fsPath,action,input);
         trusted(c);
         const storage=context.globalStorageUri.fsPath, registrations=path.join(storage,'mcp-workspaces');
         const argv=['-B','-X','utf8',path.join(__dirname,'paper_background.py'),'--registrations',registrations,'--project',c.repo,action];

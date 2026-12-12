@@ -48,7 +48,10 @@ async function open(vscode, invoke) {
     panel.webview.onDidReceiveMessage(async message=>{
         try {
             if(message.type==='reload' && ['project','personal'].includes(message.scope)) {
-                const data=await invoke('read');bases[message.scope]=data;
+                const data=message.scope==='personal'
+                    ? {...bases.personal,personal_prompts:await invoke('read-personal')}
+                    : await invoke('read');
+                bases[message.scope]=data;
                 panel.webview.postMessage({type:'reloaded',scope:message.scope,rows:rules(data)[message.scope],message:'已重新读取本栏；另一栏草稿保留。'});
                 return;
             }

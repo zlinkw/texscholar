@@ -26,7 +26,8 @@ WRITING_GUIDANCE = (
 )
 INSTRUCTIONS = (
     'TeXScholar manages local LaTeX manuscript and reviewer-response drafting/revision. '
-    'First call read_context; use author-confirmed file_roles, never guess filenames or overwrite templates. For a blank or template-only start, preserve the template, create an external slot with prepare_block at the selected safe position, then append full text as a before-empty proposal through propose_options/submit_options; continue all AI drafting through plugin tools. '
+    'For project tasks, first call read_context. For personal preferences alone, call read_personal_prompts directly without project or state. '
+    'Use author-confirmed file_roles, never guess filenames or overwrite templates. For a blank or template-only start, preserve the template, create an external slot with prepare_block at the selected safe position, then append full text as a before-empty proposal through propose_options/submit_options; continue all AI drafting through plugin tools. '
     'When authorized to draft, follow the pre-submission writing guidance below and submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
     'never overwrite formal prose before author acceptance. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
@@ -136,8 +137,8 @@ TOOLS = [
     ('write_paper_background', 'Replace this paper background only with the last read revision; record author/source/unconfirmed and never copy a paper, secrets or review state.', schema({**BASE, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':BACKGROUND_ENTRY}}, ['project','state','revision','entries']), False),
     ('read_file_roles', 'Read exact registered project file roles and structure before author-confirmed changes.', schema(BASE, ['project']), True),
     ('write_file_roles', 'Request VS Code author confirmation of the complete proposed file-role map before saving. From read_file_roles copy owner to previous_owner, files to previous_files, and copy structure and revision unchanged. Choose owner and files only as confirmed by the author; use file_sha256[owner] as owner_sha256. Returns cancelled or the persisted role map.', schema({**BASE, 'spec':ROLE_SPEC}, ['project','spec']), False),
-    ('read_personal_prompts', 'Read this VS Code profile’s personal cross-paper preferences; project is optional. Inherit general SKILL rules rather than copying them.', schema(BASE), True),
-    ('write_personal_prompts', 'Update this profile only when the author explicitly requests a cross-paper preference; project is optional. Pass exact profile_id and revision, preserve other entries.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
+    ('read_personal_prompts', 'Read cross-paper preferences from this local VS Code profile. Omit project and state. Historical source references are provenance only. No source project is needed.', schema(BASE), True),
+    ('write_personal_prompts', 'Update this local profile only when the author explicitly requests a cross-paper preference. Omit project and state. Pass exact profile_id and revision, preserve other entries. Make new preferences self-contained and keep paper-specific details in paper background.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
      schema({**WRITE, 'round': STRING, 'files': {'type': 'array', 'items': STRING}, 'submission': STRING}, ['project', 'state', 'expected_sha256', 'round', 'files']), False),
     ('prepare_block', 'For authorized writing, prepare a complete source block or an empty slot at an explicit insertion point. For a blank/template start, preserve all template text and choose the first safe content boundary (or the author-selected section); preview, apply with returned block_id and unchanged revisions, then submit the complete addition through propose_options with before="". Never write directly into source or create marker comments. Ask only when the file/section is genuinely ambiguous. Preparing a block does not accept a candidate.',
@@ -681,8 +682,7 @@ class Server:
             return self.submit(args)
         if name in ('read_personal_prompts', 'write_personal_prompts'):
             from paper_background import read_personal, write_personal
-            if 'project' in args:
-                self.project(args['project'])
+            # Older clients may include project/state. Only the server profile selects this store.
             if name == 'read_personal_prompts':
                 return {**read_personal(self.registrations.parent), 'plugin_version':VERSION}
             if 'profile_id' not in args:
