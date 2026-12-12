@@ -5,6 +5,7 @@ const cp = require('node:child_process');
 const crypto = require('node:crypto');
 const {environment, samePath} = require('./tools');
 const reviewPath = file => /[\\/]\.latex-build[\\/]review-diff[\\/]current[\\/][^\\/]+-review\.pdf$/i.test(file);
+const generatedInput = file => /[\\/]\.latex-build[\\/]review-diff[\\/][^\\/]+[\\/]pdf[\\/]/i.test(file);
 const sourceRouters = new WeakMap();
 const sourceNavigationIdle = new WeakMap();
 const pdfGroupWrites = new WeakMap();
@@ -130,9 +131,11 @@ function parseSync(text) {
 }
 async function locate(vscode, context, metaFile, c, anchors = [], isCurrent = () => true) {
     const meta = JSON.parse(await fs.readFile(metaFile, 'utf8'));
-    if (!reviewPath(meta.pdf) || meta.versions[c.id] !== c.version || !meta.targets[c.id] || (c.option && (meta.options?.[c.id] || 'A') !== c.option && !meta.option_targets?.[c.id]?.[c.option]))
+    if (!reviewPath(meta.pdf) || meta.versions[c.id] !== c.version || (c.option && (meta.options?.[c.id] || 'A') !== c.option && !meta.option_targets?.[c.id]?.[c.option]))
         throw new Error('审核 PDF 未包含当前候选版本，请先生成／更新。');
-    const item = meta.option_targets?.[c.id]?.[c.option] || meta.targets[c.id];
+    const option = meta.option_targets?.[c.id]?.[c.option];
+    const item = c.option && meta.compare_id === c.id ? option : option || meta.targets[c.id];
+    if (!item) throw new Error('模板未提供该候选可核对的 SyncTeX 位置，已停止跳转。');
     for (const file of [meta.pdf, meta.compiled_pdf, item.file]) {
         const relative = path.relative(c.repo, file);
         if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) throw new Error('审核 PDF 导航路径越出当前项目。');
@@ -236,7 +239,9 @@ function activate(context, vscode = require('vscode')) {
         if (!pdf || !vscode.workspace.isTrusted || event.textEditor !== vscode.window.activeTextEditor
             || event.kind === vscode.TextEditorSelectionChangeKind.Mouse || event.kind === vscode.TextEditorSelectionChangeKind.Keyboard) return;
         const editor = event.textEditor, source = editor.document.uri;
-        if (source.scheme !== 'file' || !/\.tex$/i.test(source.fsPath)) return;
+        if (source.scheme !== 'file') return;
+        const generated = generatedInput(source.fsPath);
+        if (generated ? !reviewPath(pdf.fsPath) : !/\.tex$/i.test(source.fsPath)) return;
         let directory = path.dirname(pdf.fsPath), registration;
         while (directory !== path.dirname(directory)) {
             try {registration = await readJSON(registryPath(directory)); break;}
@@ -252,11 +257,13 @@ function activate(context, vscode = require('vscode')) {
             if (crypto.createHash('sha256').update(await fs.readFile(meta.pdf)).digest('hex') !== meta.pdf_digest)
                 throw new Error('审核 PDF 正在更新，请待更新完成后重新定位。');
             const entry = Object.entries(meta.reverse || {}).find(([file]) => samePath(file, source.fsPath))?.[1];
+            if (generated && (!entry?.generated || !inside(path.dirname(meta.compiled_pdf), source.fsPath))) return;
             if (!entry) {
                 if (inside(path.join(root, '.latex-build', 'review-diff'), source.fsPath)) throw new Error('此审核 PDF 缺少反向源码映射，请重新生成／更新。');
                 return;
             }
             reviewItem = entry.review_lines?.[String(line)]; owner = meta.state;
+            if (generated && !reviewItem) throw new Error('模板中间文件的该行没有经过核对的审核位置。');
             file = entry.file; line = entry.lines[line - 1]; column = 0; sourceDigest = entry.source_digest;
         }
         if (!inside(root, file)) throw new Error('PDF 返回的源码位置越出论文目录。');
@@ -296,7 +303,10 @@ function activate(context, vscode = require('vscode')) {
     }
     const run = () => {registering = registering.then(registerSources).then(register).catch(error => vscode.window.showErrorMessage('PDF 窗口登记失败：' + error.message)); return registering;};
     context.subscriptions.push(vscode.window.tabGroups.onDidChangeTabs(event => {
-        for (const tab of event.opened) if (/\.tex$/i.test(tab.input?.uri?.fsPath || '')) openedTextTabs.add(tab);
+        for (const tab of event.opened) {
+            const file = tab.input?.uri?.fsPath || '';
+            if (/\.tex$/i.test(file) || generatedInput(file)) openedTextTabs.add(tab);
+        }
         for (const tab of event.closed) openedTextTabs.delete(tab);
         rememberPDF(); run();
     }));

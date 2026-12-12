@@ -75,6 +75,51 @@ class ReviewUnits(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '无法安全放置'):
             validate_insertion_environment(text, text.index('A\\\\'), PROSE_CONTAINERS)
 
+    def test_review_boundaries_ignore_inactive_environments_and_keep_optional_titles(self):
+        from review_pdf import environment_ranges, validate_insertion_environment, PROSE_CONTAINERS
+        text = r"""% \begin{quote}
+\verb|\begin{abstract}|
+\begin{verbatim}
+\end{quote}
+\begin{tabular}
+\end{verbatim}
+\begin{quote}% heading follows
+[Title {with ] inside}]
+First sentence.
+\end{quote}"""
+        ranges = environment_ranges(text, PROSE_CONTAINERS)
+        self.assertEqual([row[0] for row in ranges], ['verbatim', 'quote'])
+        _, opening, inside, closing, end = ranges[1]
+        self.assertEqual(text[inside:closing].strip(), 'First sentence.')
+        self.assertEqual(sentences(text[opening:end])[0], text[opening:inside])
+        with self.assertRaisesRegex(ValueError, '拆开环境标题'):
+            validate_insertion_environment(text, text.index('[Title'), PROSE_CONTAINERS)
+
+    def test_only_convert_outer_list_for_all_options(self):
+        from review_pdf import comparison_lists
+        wrapper = r'\begin{keypoints}[Scope {A]}]'
+        inner = '\n% literal ' + r'\begin{keypoints}' + '\n' + r'\item Text.'
+        fragment = wrapper + inner + '\n' + r'\end{keypoints}'
+        title, bodies = comparison_lists([fragment, fragment, '', fragment])
+        self.assertEqual(title, (wrapper, r'\end{keypoints}'))
+        self.assertEqual(bodies[2], '')
+        for index in (0, 1, 3):
+            self.assertEqual(bodies[index], r'\begin{itemize}' + inner + '\n' + r'\end{itemize}')
+        for env in ('enumerate', 'description', 'itemize'):
+            regular = fragment.replace('keypoints', env)
+            self.assertEqual(comparison_lists([regular]), (None, [regular]))
+
+    def test_replayed_blocks_need_exact_content_and_actual_synctex_positions(self):
+        from review_pdf import replayed_comparison
+        block = ['Heading', 'before', 'after']
+        inputs = {'custom.ext': (['Title', *block], {1}), 'other.data': (['Heading', 'different', 'after'], {2})}
+        self.assertIsNone(replayed_comparison(block, inputs))
+        inputs['custom.ext'][1].add(3)
+        self.assertEqual(replayed_comparison(block, inputs), ('custom.ext', 2))
+        inputs['copy.tmp'] = (block, {1})
+        with self.assertRaisesRegex(ValueError, '重复排版'):
+            replayed_comparison(block, inputs)
+
     def test_explicit_groups_stay_outside_a_neighboring_sentence_comparison(self):
         text = 'The response is short.\nThe revised content is as follows:\n' + r'\begingroup\color{black}' + '\nExcerpt stays.\\par\\endgroup\n'
         units = list(review_units(text, [{'id': 'a', 'start': 0, 'end': len('The response is short.'),
@@ -239,7 +284,7 @@ class ReviewUnits(unittest.TestCase):
         self.assertEqual(mapping['lines'][2:4], [2, 2])
         self.assertEqual(mapping['lines'][4], 3)
         paired = 'Opening stays.\n% TEXSCHOLAR-SYNC-BEGIN 1\nOriginal sentence.\nCandidate marked.\n% TEXSCHOLAR-SYNC-END 1\nTail stays.\n'
-        mapping = reverse_source_map(original, paired, {'1': 2})
+        mapping = reverse_source_map(original, paired, [(3, 5, 2)])
         self.assertEqual(mapping['lines'][2:4], [2, 2], 'both original and candidate point to the same real review location')
         retained = reverse_source_map(original, original, preserve_header=True)
         self.assertEqual(retained['lines'], [1, 2, 3, 4, 5, 6])
@@ -382,6 +427,30 @@ class ReviewUnits(unittest.TestCase):
 
 
 class ReviewPDF(unittest.TestCase):
+    def comparison_segment(self, result, derived, item_id, options=False):
+        nav = json.loads(Path(result['navigation']).read_bytes())
+        target = nav['targets'][item_id]
+        rows = derived.splitlines()
+        mapped = nav['reverse'][target['file']]['review_lines']
+        lines = [int(n) for n, entry in mapped.items() if entry['id'] == item_id]
+        self.assertEqual(lines[0], target['line'])
+        self.assertEqual(derived.count(r'\textbf{[' + item_id + ']}'), 1)
+        self.assertIn(r'\textbf{[' + item_id + ']}', rows[lines[0]-1])
+        self.assertNotIn('% TEXSCHOLAR-SYNC-', derived)
+        self.assertNotIn('% TEXSCHOLAR-OPTION ', derived)
+        segment = '\n'.join(rows[n-1] for n in lines)
+        if options:
+            targets = nav['option_targets'][item_id]
+            self.assertEqual(set(targets), set('ABC'))
+            for label, location in targets.items():
+                line = location['line']
+                self.assertIn(line, lines)
+                self.assertEqual(mapped[str(line)]['option'], label)
+                heading = r'\textbf{' + label + (' (recommended)' if label == 'A' else '') + '}'
+                self.assertEqual(segment.count(heading), 1)
+                self.assertIn(heading, rows[line-1])
+        return segment
+
     def test_result_coordination_reloads_a_live_transaction_before_publication(self):
         from contextlib import contextmanager
         from unittest.mock import patch
@@ -998,11 +1067,8 @@ class ReviewPDF(unittest.TestCase):
         derived = (Path(result['output'])/'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
         self.assertEqual(set(result['shown_ids']), set(ids.values()))
         for name, id_ in ids.items():
-            self.assertEqual(derived.count('% TEXSCHOLAR-SYNC-BEGIN '+id_), 1)
-            segment = derived.split('% TEXSCHOLAR-SYNC-BEGIN '+id_, 1)[1].split('% TEXSCHOLAR-SYNC-END '+id_, 1)[0]
+            segment = self.comparison_segment(result, derived, id_, options=id_ == selected)
             self.assertEqual('Addition only; no corresponding original text.' in segment, name in ('left', 'right'))
-        segment = derived.split('% TEXSCHOLAR-SYNC-BEGIN '+selected, 1)[1].split('% TEXSCHOLAR-SYNC-END '+selected, 1)[0]
-        self.assertEqual([segment.count('% TEXSCHOLAR-OPTION '+label) for label in 'ABC'], [1,1,1])
         self.assertEqual(derived.count('Third sentence stays.'), 1)
         self.assertEqual((main.read_bytes(), review().raw), original)
         for path in (Path(result['pdf']), Path(result['navigation']), Path(result['pdf']).with_suffix('.synctex.gz')):
@@ -1049,11 +1115,10 @@ class ReviewPDF(unittest.TestCase):
             result = preview(self.root, '.codex-review/state.json', main, item['id'], version, 'missing-git',
                              str(BIN / ('latexdiff'+EXE)), str(BIN / ('latexmk'+EXE)), compare_id=item['id'])
         derived = (Path(result['output'])/'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
-        segment = derived.split('% TEXSCHOLAR-SYNC-BEGIN '+item['id'],1)[1].split('% TEXSCHOLAR-SYNC-END '+item['id'],1)[0]
+        segment = self.comparison_segment(result, derived, item['id'], options=True)
         self.assertIn('Addition only; no corresponding original text.', segment)
         self.assertNotIn('Previous question.', segment); self.assertNotIn('Next question.', segment)
         self.assertNotIn('doneissue', segment)
-        self.assertEqual([segment.count('% TEXSCHOLAR-OPTION '+label) for label in 'ABC'], [1,1,1])
         self.assertEqual(derived.count('Previous question.'), 1); self.assertEqual(derived.count('Next question.'), 1)
         self.assertEqual((main.read_bytes(), review().raw), before)
         self.assertTrue(Path(result['pdf']).is_file())
@@ -1669,6 +1734,28 @@ Body stays.
         for phrase in ('Original', 'Revised', 'Context stays.', 'Body stays.'):
             self.assertIn(phrase, text)
 
+    def test_unprinted_template_content_never_jumps_to_a_neighbouring_item(self):
+        main = self.root / 'main.tex'
+        source = r"""\documentclass{article}
+\renewenvironment{quote}{\setbox0=\vbox\bgroup}{\egroup}
+\begin{document}
+\begin{quote}
+Hidden text.
+\end{quote}
+
+Visible text.
+\end{document}
+"""
+        main.write_text(source, encoding='utf-8')
+        self.apply('begin', 'hidden-content', ['main.tex', 'reply.tex'])
+        for old, new in [('Hidden', 'Suppressed'), ('Visible', 'Printed')]:
+            self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
+        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        nav = json.loads(Path(result['navigation']).read_bytes())
+        self.assertEqual(set(nav['targets']), {'2'})
+        self.assertIn('SyncTeX', result['warning'])
+
     def test_template_reader_error_precedes_secondary_unicode_error(self):
         import sys
         from review_pdf import command
@@ -1677,6 +1764,55 @@ Body stays.
         with self.assertRaisesRegex(ValueError, 'paper.tex:198: Paragraph ended before') as caught:
             command([sys.executable, '-c', f'print({output!r}); raise SystemExit(1)'], self.root, self.root / 'failure')
         self.assertNotIn('paper.tex:818', str(caught.exception))
+
+    def test_navigation_uses_emitted_ranges_not_source_comments_or_display_ids(self):
+        main = self.root / 'main.tex'
+        source = r"""\documentclass{article}
+\title{Example}
+\author{Author}
+\def\ReadFirst#1{#1}
+\RenewDocumentEnvironment{quote}{o}{\IfValueT{#1}{\textbf{#1}}\ReadFirst}{\par}
+\begin{document}
+% TEXSCHOLAR-SYNC-BEGIN 999
+\textbf{[1]} Example text.
+% TEXSCHOLAR-OPTION X
+% TEXSCHOLAR-SYNC-END 999
+
+\begin{quote}[First title]
+Opening is short.
+\end{quote}
+\maketitle
+
+\begin{quote}
+% 中文注释不能变为正文
+Closing is plain.
+\end{quote}
+\end{document}
+"""
+        main.write_text(source, encoding='utf-8', newline='\r\n')
+        self.apply('begin', 'external-navigation', ['main.tex', 'reply.tex'])
+        for old, new in [('short', 'compact'), ('plain', 'clear')]:
+            self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
+        before = main.read_bytes(), self.review().raw
+        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        nav = json.loads(Path(result['navigation']).read_bytes())
+        self.assertEqual(set(nav['targets']), {'1', '2'})
+        self.assertEqual(nav['option_targets'], {})
+        rows = Path(nav['targets']['1']['file']).read_bytes().decode('utf-8').splitlines()
+        self.assertEqual([s for s in rows if 'TEXSCHOLAR-' in s],
+                         [s for s in source.splitlines() if 'TEXSCHOLAR-' in s])
+        self.assertEqual('\n'.join(rows).count('[First title]'), 1)
+        for id_, sentence in [('1', 'Opening is short.'), ('2', 'Closing is plain.')]:
+            target = nav['targets'][id_]
+            entry = nav['reverse'][target['file']]
+            line = target['line']
+            self.assertIn(r'\mbox{\textbf{[' + id_ + ']}}', rows[line - 1])
+            self.assertNotIn(r'\par', rows[line - 1])
+            self.assertEqual(entry['lines'][line - 1], source.splitlines().index(sentence) + 1)
+            self.assertEqual(entry['review_lines'][str(line)]['id'], id_)
+            self.assertNotIn(str(rows.index(r'\textbf{[1]} Example text.') + 1), entry['review_lines'])
+        self.assertEqual((main.read_bytes(), self.review().raw), before)
 
     def test_cas_title_keeps_both_highlight_lists_and_only_the_new_figure_label(self):
         # Like CAS, each highlights environment replaces the saved title box.

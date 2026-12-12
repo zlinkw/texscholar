@@ -17,7 +17,7 @@ class BatchPDF(unittest.TestCase):
             (root/name).write_text('fictional '+name, encoding='utf-8')
         jobs = [{'document':str(root/name), 'source_only':source} for name in ('paper.tex','reply.tex') for source in (False,True)]
         gate, snapshots, reads = threading.Barrier(4), [], []
-        original = Path.read_bytes
+        original = review_pdf.read_snapshot_bytes
         def read(file):
             if file.parent == root and file.suffix == '.tex': reads.append(file.name)
             return original(file)
@@ -26,7 +26,7 @@ class BatchPDF(unittest.TestCase):
             snapshots.append(provider() if provider else None)
             gate.wait()
             return {'pdf':document, 'source_only':kwargs['source_only']}
-        with patch.object(Path, 'read_bytes', read), patch.object(review_pdf, 'preview', preview), \
+        with patch.object(review_pdf, 'read_snapshot_bytes', read), patch.object(review_pdf, 'preview', preview), \
                 patch.object(review_pdf, 'prune_build_cache', lambda *args: []):
             result=review_pdf.preview_batch(root, 'state', jobs, 'git', 'latexdiff', 'latexmk')
         self.assertTrue(all('result' in row for row in result))

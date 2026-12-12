@@ -65,11 +65,15 @@ Original above the rule; revision below. Addition only = no corresponding origin
 '''
 
 
-def with_legend(text, legend=PREVIEW_LEGEND):
+def legend_position(text):
     # Standard title commands must run before the visible legend (not inside
     # their title material). Ignore commented-out commands when locating one.
     title = re.search(r'(?m)^[ \t]*\\maketitle[ \t]*(?:%[^\r\n]*)?(?:\r?\n|$)', text)
-    position = title.end() if title else 0
+    return title.end() if title else 0
+
+
+def with_legend(text, legend=PREVIEW_LEGEND):
+    position = legend_position(text)
     return text[:position] + legend + text[position:]
 
 
@@ -136,7 +140,21 @@ def command(args, cwd, log, cancel=None):
     return stdout
 
 
-def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
+def environment_ranges(text, containers):
+    """Share the same active environment boundaries across edits and slots."""
+    stack, pairs = [], []
+    for action, name, start, end in environment_tokens(text, 0):
+        if action == 'begin':
+            stack.append((name, start, end))
+        elif stack and stack[-1][0] == name:
+            _, opening, inside = stack.pop()
+            if name in containers:
+                inside = container_body(text, inside)
+            pairs.append((name, opening, inside, start, end))
+    return sorted(pairs, key=lambda p: p[-1] - p[1])
+
+
+def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS, ranges=None):
     """Comparison context only; presentation pairs are independently selected later."""
     begin = text.find(r'\begin{document}')
     stop = text.rfind(r'\end{document}')
@@ -152,20 +170,13 @@ def paragraph_span(text, start, end, *, containers=PROSE_CONTAINERS):
     for match in re.finditer(r'(?m)^[ \t]*\\(?:section|subsection|subsubsection|paragraph|subparagraph)\*?[^\n]*\n', text[first:start]):
         a = first + match.end()
     # Blank lines inside an environment do not make a stand-alone TeX fragment.
-    stack, pairs = [], []
-    for match in re.finditer(r'\\(begin|end)\{([^{}]+)\}', text[lower:upper]):
-        position = lower + match.start()
-        if match[1] == 'begin':
-            stack.append((match[2], position))
-        elif stack and stack[-1][0] == match[2]:
-            name, first = stack.pop()
-            pairs.append((name, first, lower + match.end()))
+    pairs = environment_ranges(text, containers) if ranges is None else ranges
     # A nearby blank line may belong to the preceding question's brace group.
     # Keep comparison context inside the text wrapper containing this edit.
-    for name, first, last in pairs:
+    for name, first, _, _, last in pairs:
         if name in containers and first <= start <= end <= last:
             a, b = max(a, first), min(b, last)
-    for name, first, last in sorted(pairs, key=lambda p: p[2] - p[1]):
+    for name, first, _, _, last in pairs:
         if name in {'document', 'letter'}:
             continue
         if first < a < last or first < b < last:
@@ -398,8 +409,12 @@ def seed_compiler_cache(previous, out):
         os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
+COMMAND = re.compile(r'\\(?:[A-Za-z@]+\*?|.)')
+ENVIRONMENT = re.compile(r'\\(begin|end)\{([^{}]+)\}')
+
+
 def _command(text, position):
-    match = re.match(r'\\(?:[A-Za-z@]+\*?|.)', text[position:])
+    match = COMMAND.match(text, position)
     token = match[0] if match else '\\'
     end = position + len(token)
     if token in (r'\verb', r'\verb*') and end < len(text):
@@ -446,6 +461,40 @@ def skip_space(text, at):
     return at
 
 
+def container_body(text, start):
+    """Keep a bracketed title with the opening, outside any comparison."""
+    bracket = skip_space(text, start)
+    if text.startswith('[', bracket):
+        return group_end(text, bracket, '[', ']')
+    return start
+
+
+def comparison_lists(fragments):
+    """Keep a custom list's single-use wrapper around all compared versions."""
+    wrapper, lists = None, []
+    for fragment in fragments:
+        start = skip_space(fragment, 0)
+        if start == len(fragment):
+            lists.append(fragment)
+            continue
+        opening = ENVIRONMENT.match(fragment, start)
+        if not opening or opening[1] != 'begin' or opening[2] in ('enumerate', 'description', 'itemize'):
+            return None, fragments
+        first = container_body(fragment, opening.end())
+        if _command(fragment, skip_space(fragment, first))[0] != r'\item':
+            return None, fragments
+        end = _environment_end(fragment, start)
+        if skip_space(fragment, end) != len(fragment):
+            return None, fragments
+        closing = r'\end{' + opening[2] + '}'
+        if wrapper and wrapper != (fragment[start:first], closing):
+            return None, fragments
+        wrapper = fragment[start:first], closing
+        lists.append(fragment[:start] + r'\begin{itemize}' + fragment[first:end - len(closing)]
+                     + r'\end{itemize}' + fragment[end:])
+    return wrapper, lists
+
+
 def heading_end(text, start):
     token, at = _command(text, start)
     if token not in HEADING_COMMANDS:
@@ -459,36 +508,41 @@ def heading_end(text, start):
         raise Conflict('section must contain exactly one complete heading command') from error
 
 
-def _environment_end(text, position):
-    """Find one balanced environment, ignoring escaped commands and comments."""
-    opening = re.match(r'\\begin\{([^{}]+)\}', text[position:])
-    stack = [opening[1]]
-    cursor = position + opening.end()
-    if opening[1] in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
-        closing = r'\end{' + opening[1] + '}'
-        stop = text.find(closing, cursor)
-        if stop < 0:
-            raise ValueError('审核 PDF 的比较片段中有未闭合环境：' + opening[1])
-        return stop + len(closing)
+def environment_tokens(text, cursor):
+    """Skip comments, escaped commands, inline verb and literal environments."""
     while cursor < len(text):
         if text[cursor] == '%':
             newline = text.find('\n', cursor)
             cursor = len(text) if newline < 0 else newline + 1
         elif text[cursor] == '\\':
-            boundary = re.match(r'\\(begin|end)\{([^{}]+)\}', text[cursor:])
+            boundary = ENVIRONMENT.match(text, cursor)
             if boundary:
-                if boundary[1] == 'begin':
-                    stack.append(boundary[2])
-                elif not stack or stack.pop() != boundary[2]:
-                    raise ValueError('审核 PDF 的比较片段中有不匹配环境。')
-                cursor += boundary.end()
-                if not stack:
-                    return cursor
+                action, name = boundary.groups()
+                yield action, name, cursor, boundary.end()
+                cursor = boundary.end()
+                if action == 'begin' and name in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
+                    closing = r'\end{' + name + '}'
+                    stop = text.find(closing, cursor)
+                    if stop < 0:
+                        return
+                    cursor = stop + len(closing)
+                    yield 'end', name, stop, cursor
             else:
                 _, cursor = _command(text, cursor)
         else:
             cursor += 1
-    raise ValueError('审核 PDF 的比较片段中有未闭合环境：' + opening[1])
+
+
+def _environment_end(text, position):
+    stack = []
+    for action, name, _, end in environment_tokens(text, position):
+        if action == 'begin':
+            stack.append(name)
+        elif not stack or stack.pop() != name:
+            raise ValueError('审核 PDF 的比较片段中有不匹配环境。')
+        elif not stack:
+            return end
+    raise ValueError('审核 PDF 的比较片段中有未闭合环境：' + stack[-1])
 
 
 def validate_insertion_environment(text, position, containers):
@@ -496,30 +550,15 @@ def validate_insertion_environment(text, position, containers):
     begin = text.find(r'\begin{document}')
     cursor = begin + len(r'\begin{document}') if begin >= 0 else 0
     stack = []
-    while cursor < position:
-        if stack and stack[-1] in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
-            closing = r'\end{' + stack[-1] + '}'
-            stop = text.find(closing, cursor)
-            if stop < 0 or stop >= position:
-                raise ValueError('空插入位于无法安全放置比较段落的 TeX 环境；已保留原 PDF。')
-            cursor = stop + len(closing)
-            stack.pop()
-        elif text[cursor] == '%':
-            newline = text.find('\n', cursor)
-            cursor = len(text) if newline < 0 else newline + 1
-        elif text[cursor] == '\\':
-            match = re.match(r'\\(begin|end)\{([^{}]+)\}', text[cursor:])
-            if match:
-                action, name = match.groups()
-                if action == 'begin':
-                    stack.append(name)
-                elif not stack or stack.pop() != name:
-                    raise ValueError('空插入位置的 TeX 环境不匹配；已保留原 PDF。')
-                cursor += match.end()
-            else:
-                _, cursor = _command(text, cursor)
-        else:
-            cursor += 1
+    for action, name, start, end in environment_tokens(text, cursor):
+        if start >= position:
+            break
+        if action == 'begin':
+            if name in containers and position < container_body(text, end):
+                raise ValueError('空插入位置不能拆开环境标题；已保留原 PDF。')
+            stack.append(name)
+        elif not stack or stack.pop() != name:
+            raise ValueError('空插入位置的 TeX 环境不匹配；已保留原 PDF。')
     if any(name not in containers and name != 'letter' for name in stack):
         raise ValueError('空插入位于无法安全放置比较段落的 TeX 环境；已保留原 PDF。')
 
@@ -541,7 +580,7 @@ def sentences(text, *, split_prose_containers=True, containers=PROSE_CONTAINERS)
                 if split_prose_containers and opening[1] in containers:
                     if start < i:
                         result.append(text[start:i])
-                    first = i + opening.end()
+                    first = container_body(text, i + opening.end())
                     last = protected_end - len('\\end{' + opening[1] + '}')
                     result.append(text[i:first])
                     result.extend(sentences(text[first:last], containers=containers))
@@ -626,8 +665,8 @@ def _unit_spans(text, *, split_prose_containers=True, containers=PROSE_CONTAINER
         kind = 'environment' if re.match(r'\\begin\{|\\\[|\$\$', part.lstrip()) else 'prose'
         if part.lstrip().startswith('\\') and _command(part.lstrip(), 0)[0] in HEADING_COMMANDS:
             kind = 'heading'
-        marker = re.fullmatch(r'\\(?:begin|end)\{([^{}]+)\}', part.strip())
-        if marker and marker[1] in containers:
+        marker = re.match(r'\\(begin|end)\{([^{}]+)\}', part)
+        if marker and marker[2] in containers and split_prose_containers:
             kind = 'container'
         if part.strip() in (r'\begingroup', r'\endgroup'):
             kind = 'container'
@@ -909,7 +948,57 @@ def source_graph(root, files):
     return included
 
 
-def reverse_source_map(original, rendered, anchors=None, preserve_header=False):
+def line_breaks(text):
+    # TeX tools on Windows can mix LF, CRLF and CR in the same fragment.
+    return text.count('\n') + text.count('\r') - text.count('\r\n')
+
+
+class ReviewLayout:
+    """Record the lines we emit, independent of comments and visible labels."""
+    def __init__(self):
+        self.parts = []
+        self.ranges = []
+        self.line = 1
+
+    def write(self, text):
+        self.parts.append(text)
+        self.line += line_breaks(text)
+
+    def comparison(self, ids, title, old, sections, wrapper):
+        # A template may peek at or consume the first token before starting
+        # its body reader. Give it a nonprinting token before any paragraph.
+        # Keep paragraph/page breaks off the label line: SyncTeX can otherwise
+        # attribute the previous page's footer to that same source line.
+        self.write(wrapper[0] + '\n' if wrapper else '\\relax\n\\par\\smallskip\\noindent\n')
+        first, options = self.line, {}
+        rule = '\n\\par\\nobreak\\smallskip\\noindent{\\color[rgb]{0.65,0.65,0.65}\\rule{\\linewidth}{0.3pt}}\\par\\nobreak\\smallskip\n'
+        self.write((r'\item[]\noindent' if wrapper else '') + title + '\n\\par\\nobreak\n\\begin{codexreviewold}\n'
+                   + old + '\n\\end{codexreviewold}' + rule)
+        for index, (option, fragment) in enumerate(sections):
+            if index:
+                self.write(rule)
+            if option:
+                self.write('\\par\\smallskip\\noindent\n')
+                options[self.line - first] = option
+                heading = option + (' (recommended)' if index == 0 else '')
+                fragment = '\\mbox{\\textbf{' + heading + '}}\n\\par\\nobreak\\smallskip\n' + fragment
+            self.write(fragment + '\n')
+        self.write('\\par\\smallskip\n')
+        self.ranges.append((first, self.line, ids, options))
+        if wrapper:
+            self.write(wrapper[1] + '\n')
+
+    def rebase(self, before, after, body_text, legend):
+        """The main file gets a generated preamble and a legend after the title."""
+        shift = line_breaks(after) - line_breaks(before)
+        insert_line = 1 + line_breaks(before) + line_breaks(body_text[:legend_position(body_text)])
+        extra = line_breaks(legend)
+        self.ranges = [(a + shift + (extra if a >= insert_line else 0),
+                        b + shift + (extra if b > insert_line else 0), ids, option)
+                       for a, b, ids, option in self.ranges]
+
+
+def reverse_source_map(original, rendered, anchors=(), preserve_header=False):
     """Map derived TeX lines back to source, never to a disposable review copy."""
     source = (original if preserve_header else body(original)).replace('\r\n', '\n')
     before, after = source.splitlines(), rendered.splitlines()
@@ -917,16 +1006,26 @@ def reverse_source_map(original, rendered, anchors=None, preserve_header=False):
     for kind, a, b, x, y in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
         for offset in range(y - x):
             lines[x + offset] = min(a + offset + 1, b if b > a else a + 1, max(1, len(before)))
-    anchor = None
-    for index, row in enumerate(after):
-        opening = re.fullmatch(r'% TEXSCHOLAR-SYNC-BEGIN (.+)', row)
-        if opening:
-            anchor = min(anchors[id__] for id__ in opening[1].split(','))
-        if anchor is not None:
-            lines[index] = anchor
-        if row.startswith('% TEXSCHOLAR-SYNC-END '):
-            anchor = None
+    for first, stop, anchor in anchors:
+        if not 1 <= first < stop <= len(lines) + 1:
+            raise ValueError('审核对照超出排版行范围，已保留原 PDF。')
+        lines[first - 1:stop - 1] = [anchor] * (stop - first)
     return {'source_digest': digest(source.encode('utf-8')), 'lines': lines}
+
+
+def replayed_comparison(rows, inputs):
+    """Some classes write material to another file and typeset it from there.
+    Require the complete emitted block and SyncTeX positions in the same input.
+    """
+    matches = []
+    for file, (lines, positions) in inputs.items():
+        for index, row in enumerate(lines):
+            if row == rows[0] and lines[index:index + len(rows)] == rows:
+                if any(n in positions for n in range(index + 1, index + len(rows) + 1)):
+                    matches.append((file, index + 1))
+    if len(matches) > 1:
+        raise ValueError('同一对照内容被模板重复排版，无法唯一定位。')
+    return matches[0] if matches else None
 
 
 class FormalSource:
@@ -1282,6 +1381,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                                                'block_id': edit.get('block_id'),
                                                'deferred': edit.get('deferred', False), 'whole_response': whole_response})
     header, reused_fragments = None, 0
+    layouts = {}
     for rel, edits in grouped.items():
         context.update(file=rel.as_posix(), id=','.join(e['id'] for e in edits))
         live_raw = files[rel].decode('utf-8-sig')
@@ -1298,9 +1398,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             edit['end'] = edit['start'] + len(edit['item']['before'])
         blocks = []
         spans = []
+        ranges = environment_ranges(original, containers)
         slot_boundaries = None
         preamble_code = visible_tex(preamble)
-        cas = re.search(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{cas-(?:dc|sc)\}', preamble_code)
         for edit in sorted(edits, key=lambda e: e['start']):
             slot = False
             if review.sidecar and edit['start'] == edit['end']:
@@ -1332,7 +1432,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             elif edit.get('whole_response'):
                 a, b = edit['start'], edit['end']
             else:
-                a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers)
+                a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers, ranges=ranges)
             spans.append({'start': a, 'end': b, 'edit': edit, 'slot': slot})
         # A full response comparison belongs to its recorded source range.
         # Nearby paragraph context must not absorb that independent item.
@@ -1352,33 +1452,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 slot_blocks.setdefault(span['start'],set()).add(span['edit']['block_id'])
         if any(len(identities) > 1 for identities in slot_blocks.values()):
             raise ValueError('空插入槽与另一审核项的实际修改范围重叠；已保留原 PDF，请核对范围。')
-        stack, container_ranges, cursor = [], [], 0
-        split_context = bool(slots) or any(span['edit'].get('whole_response') for span in spans)
-        while split_context and cursor < len(original):
-            if stack and stack[-1][0] in {'verbatim', 'verbatim*', 'lstlisting', 'minted'}:
-                closing = r'\end{' + stack[-1][0] + '}'
-                at = original.find(closing, cursor)
-                if at < 0:
-                    break
-                stack.pop(); cursor = at + len(closing)
-            elif original[cursor] == '%':
-                at = original.find('\n', cursor)
-                cursor = len(original) if at < 0 else at + 1
-            elif original[cursor] == '\\':
-                match = re.match(r'\\(begin|end)\{([^{}]+)\}', original[cursor:])
-                if not match:
-                    _, cursor = _command(original, cursor)
-                else:
-                    end = cursor + match.end()
-                    if match[1] == 'begin':
-                        stack.append((match[2], cursor, end))
-                    elif stack and stack[-1][0] == match[2]:
-                        name, opening, inside = stack.pop()
-                        if name in containers:
-                            container_ranges.append((opening, inside, cursor, end))
-                    cursor = end
-            else:
-                cursor += 1
+        container_ranges = [(opening, inside, closing, end) for name, opening, inside, closing, end in ranges
+                            if name in containers] if slots or any(s['edit'].get('whole_response') for s in spans) else []
         for span in spans:
             if span['slot']:
                 continue
@@ -1412,20 +1487,27 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 blocks[-1]['end'] = max(blocks[-1]['end'], b); blocks[-1]['edits'].append(edit)
             else:
                 blocks.append({'start': a, 'end': b, 'edits': [edit], 'slot': slot})
-        reviewed = original
-        for block in reversed(blocks):
+        layout = layouts[rel] = ReviewLayout()
+        cursor = 0
+        for block in blocks:
             a, b = block['start'], block['end']
             context['id'] = ','.join(edit['id'] for edit in block['edits'])
-            chunks = []
+            layout.write(original[cursor:a])
+            cursor = b
             for n, unit in enumerate(review_units(original[a:b], block['edits'], a, containers=containers)):
                 old_sentence, new_sentence = unit['before'], unit['after']
                 if unit['kind'] == 'equal':
-                    chunks.append(new_sentence)
+                    layout.write(new_sentence)
                     continue
                 label = ','.join(unit['ids'])
-                if unit.get('variants'):
+                variants = unit.get('variants')
+                if variants:
                     selected_label = inputs['items'][unit['variant_id']]['option']
-                    new_sentence = next(o['after'] for o in unit['variants'] if o['label'] == selected_label)
+                    new_sentence = next(o['after'] for o in variants if o['label'] == selected_label)
+                wrapper, (old_sentence, new_sentence, *alternatives) = comparison_lists(
+                    [old_sentence, new_sentence] + [o['after'] for o in variants or ()])
+                if variants:
+                    variants = [{**o, 'after': text} for o, text in zip(variants, alternatives)]
                 name = 'item-' + label + '-' + str(n)
                 tasks = [differences.submit(delta_fragment, old, new, preamble, source_dir / relative.parent, out, name + '-' + side, latexdiff, previous_diff, assert_request if request_file else None)
                          for old, new, side in [(old_sentence, new_sentence, 'new'), (new_sentence, old_sentence, 'old')]]
@@ -1435,18 +1517,16 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     raise errors[0]
                 header, proposed, cached_new = tasks[0].result()
                 _, old_marked, cached_old = tasks[1].result()
-                variants = unit.get('variants')
+                sections = []
                 if variants:
-                    sections = []
-                    for index, option in enumerate(variants):
+                    for option in variants:
                         variant_header, fragment, reused = delta_fragment(old_sentence, option['after'], preamble, source_dir / relative.parent, out,
                             name + '-option-' + option['label'], latexdiff, previous_diff, assert_request if request_file else None)
                         header = variant_header
                         reused_fragments += int(reused)
                         if not option['after'].strip():
                             fragment = r'\emph{Sentence/item deleted.}'
-                        sections.append('% TEXSCHOLAR-OPTION ' + option['label'] + '\n' + r'\par\smallskip\noindent\textbf{' + option['label'] + (' (recommended)' if index == 0 else '') + '}\\par\\nobreak\\smallskip\n' + fragment)
-                    proposed = ('\n' + r'\par\smallskip\noindent{\color[rgb]{0.65,0.65,0.65}\rule{\linewidth}{0.3pt}}\par\nobreak\smallskip' + '\n').join(sections)
+                        sections.append((option['label'], fragment))
                 reused_fragments += int(cached_new) + int(cached_old)
                 if unit['addition_only']:
                     old_marked = r'\emph{Addition only; no corresponding original text.}'
@@ -1454,7 +1534,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     proposed = r'\emph{Sentence/item deleted. Remaining context continues below.}'
                 # Keep changed floats next to their counterpart in this derived PDF.
                 float_pattern = r'\\begin\{(figure|table)\}(?:\[[^\]]*\])?'
-                proposed = re.sub(float_pattern, lambda m: '\\begin{' + m[1] + '}[H]', proposed)
+                sections = [(choice, re.sub(float_pattern, lambda m: '\\begin{' + m[1] + '}[H]', fragment))
+                            for choice, fragment in sections or [(None, proposed)]]
                 old_marked = re.sub(float_pattern, lambda m: '\\begin{' + m[1] + '}[H]', old_marked)
                 questions = [q for id__ in unit['ids'] for q in review.state['edits'][id__].get('questions', [])]
                 review.question_links(questions)
@@ -1469,35 +1550,25 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 option_label = ' / ' + ','.join(o['label'] for o in variants) + ' (original vs ' + selected_label + ')' if variants else ' / ' + ', '.join(
                     (id__ + ':' if multiple else '') + inputs['items'][id__]['option'] for id__ in unit['ids'])
                 option_label += ' / ' + ', '.join((id__ + ':' if multiple else '') + 'v' + str(review.state['edits'][id__].get('generation', len(review.state['edits'][id__]['versions']))) for id__ in unit['ids'])
-                comparison = ('\n\n% TEXSCHOLAR-SYNC-BEGIN ' + label + '\n\\par\\smallskip\\noindent\\textbf{[' + label + ']}\\enspace{\\footnotesize ' + option_label + ' | ' + type_label + ' | ' + association
-                              + '}\\par\\nobreak\n\\begin{codexreviewold}\n' + old_marked
-                              + '\n\\end{codexreviewold}\n\\par\\nobreak\\smallskip\\noindent{\\color[rgb]{0.65,0.65,0.65}\\rule{\\linewidth}{0.3pt}}\\par\\nobreak\\smallskip\n'
-                              + proposed + '\n\\par\\smallskip\n% TEXSCHOLAR-SYNC-END ' + label + '\n\n')
-                # CAS saves only the last highlights box for \maketitle. Keep
-                # both lists and their review ID together in that one box.
-                if (cas and any(s.strip().startswith(r'\begin{highlights}') and s.strip().endswith(r'\end{highlights}')
-                                for s in (old_sentence, new_sentence))
-                        and not re.search(r'\\begin\{highlights\}\s*\[', comparison)):
-                    lists = comparison.replace(r'\begin{highlights}', r'\begin{itemize}').replace(r'\end{highlights}', r'\end{itemize}')
-                    comparison = '\\begin{highlights}\n\\item[]' + lists + '\\end{highlights}\n'
-                chunks.append(comparison)
+                title = (r'\mbox{\textbf{[' + label + r']}}\enspace{\footnotesize ' + option_label
+                         + ' | ' + type_label + ' | ' + association + '}')
+                layout.comparison(unit['ids'], title, old_marked, sections, wrapper)
                 shown.extend(unit['ids'])
-            display = ''.join(chunks)
-            reviewed = reviewed[:a] + display + reviewed[b:]
-        # CAS looks ahead for an optional title before starting its verbatim
-        # abstract writer. Neither a blank line nor \par can be its first token.
-        reviewed = re.sub(r'\\begin\{abstract\}(?=(?:\s|%[^\n]*\n)*% TEXSCHOLAR-SYNC-BEGIN )',
-                          r'\g<0>\\relax', reviewed)
+        layout.write(original[cursor:])
+        reviewed = ''.join(layout.parts)
         write_review_file(source_dir / rel, reviewed.encode('utf-8'), previous / 'source' / working / rel if previous else None)
     if header is None and id_ and not refresh_accepted and not source_only and not any(Path(inputs['items'][item_id]['file']) in excerpt_files for item_id in located):
         raise ValueError('没有可预览的待审正文修改。')
     reviewed_main = (source_dir / relative).read_bytes().decode('utf-8')
-    reviewed_body = reviewed_main.partition(r'\begin{document}')[2]
+    reviewed_header, _, reviewed_body = reviewed_main.partition(r'\begin{document}')
     derived = source_dir / relative.parent / '__codex_inline_review__.tex'
     derived_text = ('\\PassOptionsToPackage{normalem}{ulem}\n' + header + preview_macros + '\\begin{document}' + with_legend(reviewed_body, preview_legend)) if header else reviewed_main
     if excerpt_files:
         root_override = r'\TSExcerptRoot{' + '../' * (len(relative.parent.parts) + 1) + '}\n'
         derived_text = derived_text.replace(r'\begin{document}', root_override + r'\begin{document}', 1)
+    if relative in layouts:
+        layouts[relative].rebase(reviewed_header, derived_text.partition(r'\begin{document}')[0],
+                                 reviewed_body, preview_legend if header else '')
     write_review_file(derived, derived_text.encode('utf-8'),
                       previous / derived.relative_to(out) if previous else None)
     pdf_dir = out / 'pdf'; pdf_dir.mkdir()
@@ -1532,15 +1603,30 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 dependencies[str(p)] = [stat.st_mtime_ns, stat.st_size]
     # The recorder includes file-existence probes, including chapters excluded
     # by \includeonly. SyncTeX lists the sources actually entered by TeX.
+    rendered_inputs = {derived if rel == relative else source_dir / rel for rel in layouts}
+    sync_inputs, positions = {}, {}
     with gzip.open(pdf_dir / 'review.synctex.gz', 'rt', encoding='utf-8') as stream:
         for row in stream:
             if not row.startswith('Input:'):
+                if sync_inputs and len(row) > 1 and row[1].isdigit():
+                    tag, _, record = row[1:].partition(',')
+                    if tag in sync_inputs:
+                        number = record.partition(':')[0].partition(',')[0]
+                        if number.isdigit():
+                            sync_inputs[tag].add(int(number))
                 continue
-            _, _, name = row.rstrip('\r\n').split(':', 2)
+            _, tag, name = row.rstrip('\r\n').split(':', 2)
             p = Path(name)
             p = (p if p.is_absolute() else derived.parent / p).resolve()
             if p.is_relative_to(source_dir):
                 included.add(p.relative_to(source_dir))
+            if p in rendered_inputs or (layouts and p.is_relative_to(pdf_dir) and p.is_file()):
+                sync_inputs[tag] = positions.setdefault(p, set())
+    captured = {}
+    for path, numbers in positions.items():
+        if numbers and path.is_relative_to(pdf_dir):
+            lines = path.read_bytes().decode('utf-8-sig', errors='surrogateescape').splitlines()
+            captured[str(path)] = ([row.rstrip(' \t') for row in lines], numbers)
     if Path(data['edit']['file']) not in included:
         raise ValueError('所选主文档没有包含该修改所在文件；请选择实际所属的手稿或回复信主文档。')
     shown = [id__ for id__ in dict.fromkeys(shown) if Path(review.state['edits'][id__]['file']) in included]
@@ -1569,8 +1655,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         raise ValueError('审核 PDF 导航元数据不能是链接。')
     targets, reverse, option_targets = {}, {}, {}
     for rel in included:
-        # The recorder also lists binary figures and fonts; only TeX sources
-        # can contain the review markers inserted above.
+        # The recorder also lists binary figures and fonts.
         if rel.suffix.lower() != '.tex' or rel not in files:
             continue
         tex = derived if rel == relative else source_dir / rel
@@ -1582,29 +1667,39 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if rel.as_posix() not in chapters.files:
             chapters.update(rel.as_posix(), source_for_offsets)
         anchors = {edit['id']: chapters.line_at(rel.as_posix(), edit['live_start']) for edit in grouped.get(rel, [])}
-        reverse[str(tex)] = {'file': str(review.repo / rel), **reverse_source_map(original, content, anchors, review.sidecar)}
-        review_lines, active_id, active_option = {}, None, None
-        for line, row in enumerate(content.splitlines(), 1):
-            if row.startswith('% TEXSCHOLAR-SYNC-BEGIN '):
-                active_ids = row.split()[-1].split(',')
-                active_id = compare_id if compare_id in active_ids else active_ids[0]
-                active_option = inputs['items'][active_id]['option']
-                for item_id in active_ids:
-                    targets.setdefault(item_id, {'file': str(tex), 'line': line + 1})
-            if row.startswith('% TEXSCHOLAR-OPTION ') and active_id:
-                active_option = row.split()[-1]
-                option_targets.setdefault(active_id, {}).setdefault(active_option, {'file': str(tex), 'line': line + 1})
-            if active_id in shown:
-                review_lines[str(line)] = {'id': active_id, 'version': review.state['edits'][active_id]['versions'][-1],
-                                           'option': active_option}
-            if row.startswith('% TEXSCHOLAR-SYNC-END '):
-                active_id = None
-        reverse[str(tex)]['review_lines'] = review_lines
-        for id__ in shown:
-            marker = r'\textbf{[' + id__ + ']}'
-            position = content.find(marker)
-            if position >= 0 and id__ not in targets:
-                targets[id__] = {'file': str(tex), 'line': content.count('\n', 0, position) + 1}
+        layout_ranges = layouts[rel].ranges if rel in layouts else ()
+        ranges = [(a, b, min(anchors[i] for i in ids)) for a, b, ids, _ in layout_ranges]
+        mapping = reverse_source_map(original, content, ranges, review.sidecar)
+        review_lines = {}
+        rows = content.splitlines()
+        for first, stop, ids, options in layout_ranges:
+            active = compare_id if compare_id in ids else ids[0]
+            replay = replayed_comparison([row.rstrip(' \t') for row in rows[first-1:stop-1]], captured)
+            file, start = replay or (str(tex), first)
+            if replay and file not in reverse:
+                reverse[file] = {'file': str(review.repo / rel), 'source_digest': mapping['source_digest'],
+                                 'lines': [None] * len(captured[file][0]), 'review_lines': {}, 'generated': True}
+            if replay and reverse[file]['file'] != str(review.repo / rel):
+                raise ValueError('模板中间文件对应多份源文件，无法唯一定位。')
+            # SyncTeX will otherwise silently return a nearby line, possibly
+            # from another page, for a block the template moved or discarded.
+            recorded = positions.get(Path(file), set())
+            if start in recorded:
+                for item_id in ids:
+                    targets.setdefault(item_id, {'file': file, 'line': start})
+            item = inputs['items'][active]
+            option = item['option']
+            for offset in range(stop - first):
+                if offset in options:
+                    option = options[offset]
+                    if start + offset in recorded:
+                        option_targets.setdefault(active, {}).setdefault(option, {'file': file, 'line': start + offset})
+                entry = {'id': active, 'version': item['version'], 'option': option}
+                review_lines[str(first + offset)] = entry
+                if replay:
+                    reverse[file]['lines'][start + offset - 1] = mapping['lines'][first + offset - 1]
+                    reverse[file]['review_lines'][str(start + offset)] = entry
+        reverse[str(tex)] = {'file': str(review.repo / rel), 'review_lines': review_lines, **mapping}
     sync = visible.with_suffix('.synctex.gz')
     if sync.is_symlink() or sync.is_junction() or (sync.exists() and not sync.is_file()):
         raise ValueError('审核 PDF 的 SyncTeX 目标不是普通文件。')
@@ -1667,6 +1762,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
               'included_files': [p.as_posix() for p in included], 'reused_pdf': False}
     if inputs['conflicts']:
         result['warning'] = 'PDF 已更新；定位冲突项 ' + '、'.join(inputs['conflicts']) + ' 保留当前正文，未展示其候选。'
+    unmapped = [i for i in shown if i not in targets]
+    if unmapped:
+        warning = '模板未提供可核对的 SyncTeX 位置，已停用这些候选的跳转：' + '、'.join(unmapped)
+        result['warning'] = '\n'.join(filter(None, (result.get('warning'), warning)))
     (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     if publish_lock is None:
         try:

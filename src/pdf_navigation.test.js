@@ -43,10 +43,11 @@ test('two PDF tabs route review snapshots and normal replies to the original sou
     }
     const uri = file => ({scheme: 'file', fsPath: file});
     const disposable = () => ({dispose() {}});
-    const targets = [], closed = [], errors = [], external = [];
+    const targets = [], closed = [], errors = [], external = [], commands = [];
     function host(name, workspaceFolders) {
         const handlers = {}, tabs = [], group = {tabs, viewColumn: 1};
         const vscode = {Uri: {parse: value => new URI(value), file: uri}, RelativePattern: class {},
+            commands: {executeCommand: async (...args) => commands.push(args)},
             Position: class {constructor(line, character) {Object.assign(this, {line, character});}},
             Selection: class {constructor(active) {this.active = active;}}, Range: class {}, ViewColumn: {One: 1}, TextEditorRevealType: {InCenterIfOutsideViewport: 1},
             TextEditorSelectionChangeKind: {Mouse: 2, Keyboard: 1, Command: 3},
@@ -68,8 +69,13 @@ test('two PDF tabs route review snapshots and normal replies to the original sou
     const pdf = path.join(folder, 'main-review.pdf'), normalPDF = path.join(root, 'reply.pdf'), snapshot = path.join(root, '.latex-build', 'snapshot.tex');
     await fs.writeFile(pdf, 'synthetic PDF bytes', 'utf8');
     const sourceDigest = crypto.createHash('sha256').update('First sentence.\nTarget sentence.\n').digest('hex');
-    await fs.writeFile(pdf.replace('.pdf', '.json'), JSON.stringify({pdf, pdf_digest: crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex'),
-        reverse: {[snapshot]: {file: manuscript, source_digest: sourceDigest, lines: [1, 2]}}}), 'utf8');
+    const output = path.join(folder, '..', 'generation', 'pdf'), replay = path.join(output, 'custom.chunk');
+    const owner = '.codex-review/state.json';
+    await fs.writeFile(pdf.replace('.pdf', '.json'), JSON.stringify({pdf, state: owner, compiled_pdf: path.join(output, 'review.pdf'),
+        pdf_digest: crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex'),
+        reverse: {[snapshot]: {file: manuscript, source_digest: sourceDigest, lines: [1, 2]},
+            [replay]: {generated: true, file: manuscript, source_digest: sourceDigest, lines: [null, 2],
+                review_lines: {'2': {id: '9', version: 'v9', option: 'C'}}}}}), 'utf8');
     const viewer = host('viewer', []), {vscode, handlers, group} = viewer;
     const reviewTab = {input: {uri: uri(pdf)}, group}, replyTab = {input: {uri: uri(normalPDF)}, group};
     group.tabs.push(reviewTab, replyTab); group.activeTab = reviewTab;
@@ -87,6 +93,12 @@ test('two PDF tabs route review snapshots and normal replies to the original sou
     assert.equal(targets.at(-1).document.uri.fsPath, manuscript);
     assert.equal(targets.at(-1).editor.selection.active.line, 4, 'machine state lines are restored to the live source coordinate');
     assert(closed.includes(first));
+    const replayTab = await reverse(replay, 1);
+    assert.deepEqual(commands, [['localLatex.reviewWorkbench', {repo: root, owner, id: '9', version: 'v9', option: 'C'}]]);
+    assert(closed.includes(replayTab));
+    const other = await reverse(path.join(output, 'unrelated.chunk'), 1);
+    assert(!closed.includes(other));
+    assert.equal(commands.length, 1);
     group.activeTab = replyTab; handlers.tabs({opened: [], closed: [], changed: [replyTab]});
     const second = await reverse(reply, 1);
     assert.equal(targets.at(-1).document.uri.fsPath, reply); assert.equal(targets.at(-1).editor.selection.active.line, 1);
@@ -255,6 +267,10 @@ test('navigation refuses stale PDF bytes and ignores old viewer registrations', 
     await fs.writeFile(metaFile, JSON.stringify(metadata), 'utf8');
     const vscode = {env: {uriScheme: 'vscode'}, Uri: {parse: value => {const u = new URL(value); return {scheme: u.protocol.slice(0, -1), authority: u.host, path: u.pathname};}}};
     const context = {extension: {id: 'local-research.latex-writing-tools'}}, c = {repo: root, id: '1', version: 'v1'};
+    await fs.writeFile(metaFile, JSON.stringify({...metadata, targets: {}}), 'utf8');
+    await assert.rejects(locate(vscode, context, metaFile, c), /SyncTeX 位置/);
+    await fs.writeFile(metaFile, JSON.stringify({...metadata, compare_id: '1'}), 'utf8');
+    await assert.rejects(locate(vscode, context, metaFile, {...c, option: 'A'}), /SyncTeX 位置/);
     metadata.option_targets = {'1': {B: {file: path.join(root, '..', 'outside.tex'), line: 1}}};
     await fs.writeFile(metaFile, JSON.stringify(metadata), 'utf8');
     await assert.rejects(locate(vscode, context, metaFile, {...c, option: 'B'}), /越出/);
