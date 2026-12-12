@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', 'menu_commands.js', 'quick_actions.js',
-           'pdf_viewer.js', 'pdf_viewer_client.js', 'pdf_marks.js',
+           'pdf_viewer.js', 'pdf_viewer_client.js', 'pdf_marks.js', 'pdf_text_marks.js',
            'chktex_actions.js', 'chktex_messages.js', 'chktex_filter.py', 'inline_review.js', 'review_list_view.js', 'review_positions.js', 'candidate_panel.js', 'review_pdf.py', 'review_translate.py', 'tools.js',
            'setup.js', 'questions.js', 'writing.js', 'ai_setup.js', 'review_style.js', 'pdf_navigation.js', 'writing-guide.md', 'question-linking-guide.md', 'writing-presets.json',
            'paper.code-snippets', 'document_roles.py', 'document_roles.js', 'project_reset.py', 'plugin_control.js', 'terminology.py', 'terminology.js', 'source_review.py', 'review_facts.py', 'review_checkpoint.py', 'review_archive.py', 'auto_backup.py',

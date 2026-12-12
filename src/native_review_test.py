@@ -1996,6 +1996,59 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertTrue(card['source_match'])
         self.assertEqual(card['source']['start'],24)
 
+    def test_delegated_mixed_batch_matches_native_text_and_protects_annotations(self):
+        self.install_sidecar(dict(self.review().state, schema=3))
+        def review():
+            return Review(self.root,'.codex-review/state.json','missing-git')
+        rows=[
+            ('paragraph','A sentence.','A longer sentence.'),
+            ('display',r'\begin{equation}x=1\end{equation}',r'\begin{equation}x=2\end{equation}'),
+            ('paragraph',r'\caption{Before}',r'\caption{After}'),
+            ('paragraph','Remove this.',''),
+            ('slot','','New paragraph.\n'),
+            ('paragraph','Keep this.','Pending.')]
+        source=self.root/'main.tex'
+        text='Heading.\n\n'+'\n\n'.join(old for _,old,_ in rows if old)+'\n'
+        source.write_bytes(text.encode('utf8'))
+        ops=[]
+        for kind,old,new in rows:
+            r=review()
+            start=text.index(old or 'Keep this.')
+            change,block=r.prepare_block(dict(file='main.tex',kind=kind,start=start,
+                end=start+len(old)+int(bool(old)),source_revision=r.source_digest(text)))
+            r.persist(change,digest(r.raw))
+            r=review()
+            change,item=r.propose(dict(file='main.tex',kind='manuscript',block_id=block['block_id'],before=old,after=new))
+            r.persist(change,digest(r.raw))
+            ops.append(dict(id=item['id'],version=r.state['edits'][item['id']]['versions'][-1],option='A'))
+        for op in [ops[0],ops[-1]]:
+            r=review()
+            change,_=r.feedback(dict(id=op['id'],version=op['version'],side='original',start=0,end=0,quote='',text='作者意见'))
+            r.persist(change,digest(r.raw))
+        r=review()
+        notes=r.state['edits'][ops[0]['id']]['requests']
+        notes.append({**notes[0],'id':'held-note','held':True,'text':'暂留意见'})
+        r.persist({},digest(r.raw))
+        source.write_bytes(text.replace('Heading.', 'Author heading.').encode('utf8'))
+        selected=ops[:-1][::-1]
+        ids=[op['id'] for op in selected]
+        versions={op['id']:op['version'] for op in selected}
+        choices={op['id']:op['option'] for op in selected}
+        gui,_=review().decide(ids,[],versions,choices,True)
+        r=review()
+        before=r.state
+        change,result=r.decide(ids,[],versions,choices,True,preserve_feedback=True)
+        self.assertEqual(change,gui)
+        self.assertEqual(result['accepted'],ids)
+        r.persist(change,digest(r.raw))
+        current=review()
+        self.assertEqual(current.read('main.tex'),'Author heading.\n\nA longer sentence.\n\n'
+            '\\begin{equation}x=2\\end{equation}\n\n\\caption{After}\n\n\n\nNew paragraph.\nKeep this.\n')
+        self.assertEqual(current.state['edits'][ops[0]['id']]['requests'],notes)
+        self.assertEqual(current.state['edits'][ops[-1]['id']]['requests'],before['edits'][ops[-1]['id']]['requests'])
+        self.assertTrue(current.inspect(ops[-1]['id'])['source_match'])
+        self.assertEqual(current.state['next'],before['next'])
+
     def test_decide_batch_cli_checks_question_sources_separately(self):
         import hashlib
         import io

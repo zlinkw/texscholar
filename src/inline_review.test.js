@@ -555,6 +555,71 @@ test('open all waits for the first floating PDF group before opening missing tar
     assert.equal(calls.filter(call=>call[0]==='workbench.action.moveEditorToNewWindow').length,1);
 });
 
+function delegated(f,operations,overrides={},authority=()=>true) {
+    return require('./plugin_control').execute(f.vscode,f.context,f.root,{
+        action:'review',method:'accept_options',state:'.codex-review/state.json',session:'batch',
+        expected_plugin_version:require('../package.json').version,expected_sha256:'fresh',operations,apply:true,...overrides
+    },authority);
+}
+test('delegated acceptance validates exact identities, source, unsaved edits, authority and pending status before writing',async()=>{
+    const f=hostFixture({sidecar:true});await f.ui.ready;
+    const row={id:'1',version:'v1',option:'B'};
+    const cases=[{session:'old'},{state:'reply.tex'},{expected_sha256:'stale'},{expected_plugin_version:'0.0.0'},
+        {operations:[]},{operations:[row,row]},...['version','id','option'].map(k=>({operations:[{...row,[k]:'*'}]}))];
+    for(const overrides of cases) assert.equal((await delegated(f,[row],overrides)).status,'conflict');
+    assert.equal((await delegated(f,[row],{},()=>false)).status,'conflict');
+    f.document.isDirty=true;
+    const dirty=await delegated(f,[row]);assert.equal(dirty.conflicts[0].id,'1');assert.match(dirty.conflicts[0].error,/未保存/);
+    f.document.isDirty=false;f.data.source_match=false;
+    assert.match((await delegated(f,[row])).conflicts[0].error,/锚点/);
+    f.data.source_match=true;f.edit.status='accepted';
+    assert.equal((await delegated(f,[row])).status,'conflict');
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,0);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+test('delegated acceptance preview is read only and unknown results cannot be replayed',async()=>{
+    const f=hostFixture({sidecar:true});await f.ui.ready;
+    const rows=[{id:'1',version:'v1',option:'C'}];
+    let writes=0;
+    f.batchHook=async(args,input)=>{
+        assert.deepEqual(input.items,rows);
+        assert.equal(input.preserve_feedback,true);
+        if(!args.includes('--apply'))return {accepted:['1'],applied:false,expected_sha256:'fresh'};
+        writes++;throw Error('lost receipt');
+    };
+    assert.deepEqual(await delegated(f,rows,{apply:false}),{status:'preflight',would_accept:rows});
+    assert.equal(writes,0);assert.equal(f.edit.status,'pending');
+    assert.equal((await delegated(f,rows)).status,'unknown');
+    assert.equal((await delegated(f,rows)).status,'conflict');assert.equal(writes,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+test('delegated acceptance uses the GUI batch, refreshes pending records and coalesces one document PDF',async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;
+    const rows=[{id:'1',version:'v1',option:'B'},{id:'2',version:'v2',option:'C'}];
+    f.allCards['2']=structuredClone(f.data);f.allCards['2'].version='v2';f.allCards['2'].edit.versions=['v2'];
+    f.allCards['3']=structuredClone(f.data);
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    fs.mkdirSync(path.join(f.root,'.latex-build','review-diff'),{recursive:true});
+    const nav=path.join(f.root,'nav.json');
+    fs.writeFileSync(nav,JSON.stringify({document:f.file}),'utf8');
+    await f.context.workspaceState.update('reviewPDFMeta',Object.fromEntries(rows.map(r=>[JSON.stringify([f.root,'.codex-review/state.json','batch',r.id]),nav])));
+    f.batchHook=async(args,input)=>{
+        assert.equal(args[args.indexOf('--expect')+1],'fresh');assert.deepEqual(input.items,rows);
+        for(const row of rows) f.allCards[row.id].edit.status='accepted';
+        return {accepted:rows.map(r=>r.id)};
+    };
+    const result=await delegated(f,rows);
+    assert.equal(result.status,'completed',result.error);assert.deepEqual(result.accepted,rows);
+    assert.deepEqual([...f.ui.records.keys()],['3']);
+    assert.equal(f.ui.records.get('3').c.option,undefined);
+    const builds=()=>f.backendCalls.filter(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py')));
+    await waitUntil(()=>builds().length>0);
+    await f.ui.whenPDFPrepared();await f.ui.whenPDFIdle();assert.equal(builds().length,1);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('decide-batch')).length,1);
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
 for (const onlySecond of [false,true]) test(`batch refreshes the PDFs associated with ${onlySecond?'only the second item':'both documents'}`,async t=>{
     t.mock.timers.enable({apis:['setTimeout']});
     const f=hostFixture({sidecar:true,questionStore:true});await f.ui.ready;

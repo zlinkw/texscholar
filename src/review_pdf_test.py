@@ -1831,6 +1831,32 @@ Visible text.
         self.assertEqual(set(nav['targets']), {'2'})
         self.assertIn('SyncTeX', result['warning'])
 
+    def test_overlay_without_synctex_requires_unique_quote_before_viewer_lookup(self):
+        main = self.root / 'main.tex'
+        main.write_text(r"""\documentclass{article}
+\newcommand{\storetext}[1]{\def\delayed{#1}}
+\begin{document}
+Repeated text.
+
+\storetext{%
+First wording.
+
+Second wording.
+}
+\delayed
+\end{document}
+""", encoding='utf-8')
+        self.apply('begin', 'delayed-text', ['main.tex', 'reply.tex'])
+        for old, new in [('First wording.', 'Unique sentence.'), ('Second wording.', 'Repeated text.')]:
+            self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
+        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), overlay=True)
+        nav = json.loads(Path(result['navigation']).read_bytes())
+        self.assertEqual(nav['targets'], {})
+        self.assertEqual(nav['text_targets'], ['1'])
+        self.assertEqual(nav['quotes']['1'], 'Unique sentence.')
+        self.assertTrue(result['warning'].endswith('：2'))
+
     def test_template_reader_error_precedes_secondary_unicode_error(self):
         import sys
         from review_pdf import command

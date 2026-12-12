@@ -49,7 +49,7 @@ function nextQuestionItem(rows, eligible, key, directory, filter) {
 }
 
 function questionPhaseMessage(row) {
-    return row.needsReview ? '关联内容已变化，可查看并核对回复。' : '可准备回复候选；只有作者明确接收才写入回复信。';
+    return row.needsReview ? '关联内容已变化，可查看并核对回复。' : '可准备回复候选；经作者接收或明确授权接收后写入回复信。';
 }
 
 function sameQuestionSnapshot(previous, current) {

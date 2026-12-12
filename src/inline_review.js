@@ -1088,7 +1088,8 @@ function createInlineReview(vscode, context, execute = run) {
             const edit = data.edit;
             if (!data.source_match && synchronizationConflicts.has(id)) data.conflict = synchronizationConflicts.get(id);
             if (!OPEN.has(edit.status)) continue;
-            const selected = {...c, id, version: edit.versions.at(-1)};
+            // The triggering decision's option belongs only to that item.
+            const selected = {...latestReviewScope, id, version: edit.versions.at(-1)};
             if (!data.source_match) {
                 data.source.text = state.sources[edit.file];
                 records.set(id, {c: selected, data, displayConflict: true});
@@ -1311,6 +1312,65 @@ function createInlineReview(vscode, context, execute = run) {
             {git: cfg.get('gitPath', 'git'), gh: cfg.get('ghPath', 'gh'), python: cfg.get('pythonPath', 'python'), storage:context.globalStorageUri?.fsPath},
             value => diagnostics?.appendLine(JSON.stringify({stage:'git_backup',...value})), undefined, trigger);
     }
+    function acceptanceGuard(state, items) {
+        const sources={}, questions={};
+        for (const {id} of items) {
+            for (const file of acceptanceQuestionFiles(state,id))
+                if (typeof state.stage_sources?.[file]==='string') questions[file]=state.stage_sources[file];
+            for (const file of acceptanceFiles(state,id,state.cards[id]))
+                sources[file]=state.acceptance_sources ? state.acceptance_sources[file] : state.sources[file] ?? state.excerpt_sources?.[file];
+        }
+        return {state,sha256:state.sha256,sources,questions};
+    }
+    async function delegatedAcceptance(root, operation, hasAuthority) {
+        const {session,operations,apply}=operation;
+        const scope=activeScope;
+        const verify=()=>{
+            if (!hasAuthority() || !activeScope || !sameFile(activeScope.repo,root) ||
+                activeScope.owner!==operation.state || !session || session!==batch)
+                throw new Error('审核宿主、项目、状态文件或批次不匹配，请重新读取当前论文。');
+        };
+        try {
+            verify();
+            if (operation.expected_plugin_version!==require('../package.json').version)
+                throw new Error('插件与 MCP 版本不一致，请重新加载插件并核对版本。');
+            if (typeof apply!=='boolean' || !Array.isArray(operations) || !operations.length ||
+                operations.some(row=>!row || !['id','version','option'].every(k=>typeof row[k]==='string' && row[k])) ||
+                new Set(operations.map(row=>row.id)).size!==operations.length)
+                throw new Error('每项必须提供唯一编号、候选版本和方案。');
+            if (acceptanceJobs || uncertainBatches.has(uncertaintyKey({...scope,session})))
+                throw new Error('有排队中或结果待核对的接收操作，请先核对审核页。');
+            return await exclusive(async release=>{
+                workbench.assertBatchSafe();
+                const state=await backend(scope,['cards','--reuse-diffs'],reusableVersions(scope));
+                verify();
+                if (state.session!==session || state.sha256!==operation.expected_sha256)
+                    throw new Error('审核批次或状态版本已变化，请重新读取。');
+                const items=operations.map(({id,version,option})=>({...scope,session,id,version,option}));
+                const conflicts=[];
+                for (const item of items) {
+                    const {id,version,option}=item, edit=state.edits[id], card=state.cards[id];
+                    try {
+                        if (!edit || !OPEN.has(edit.status) || !card) throw new Error('编号不存在或已不在待审列表。');
+                        if (edit.versions.at(-1)!==version) throw new Error('候选版本已变化。');
+                        if (!card.options.some(o=>o.label===option)) throw new Error('该候选没有指定方案。');
+                        if (!card.source_match || invalidAcceptanceDependency(state,id)) throw new Error('正文或依赖锚点失效，请核对 '+edit.file);
+                        workbench.assertAcceptable([item]);
+                        for (const file of acceptanceFiles(state,id,card)) cleanBuffers(scope,file);
+                        for (const file of acceptanceQuestionFiles(state,id)) if (typeof state.stage_sources?.[file]==='string') cleanBuffers(scope,file);
+                    } catch (error) {conflicts.push({id,error:error.message});}
+                }
+                if (conflicts.length) return {status:'conflict',error:'批量预检失败，未接收任何项。',conflicts};
+                const guard={...acceptanceGuard(state,items),delegated:true,preview:!apply};
+                const result=await acceptBatch(items,session,verify,false,release,guard);
+                const confirmed=operations.filter(item=>result.accepted.includes(item.id));
+                if (!apply) return {status:'preflight',would_accept:confirmed};
+                return {status:'completed',accepted:confirmed,refresh_error:result.refresh_error};
+            });
+        } catch (error) {
+            return {status:error.decisionUnknown?'unknown':'conflict',error:error.message,conflicts:error.batchConflicts};
+        }
+    }
     async function acceptBatch(items, session, verifyScope, ownWorkbench = false, releaseWrite, initialGuard) {
         if (!Array.isArray(items) || !items.length) throw new Error('请明确选择接收项及方案。');
         const c = decisionContext(items[0]);
@@ -1383,8 +1443,10 @@ function createInlineReview(vscode, context, execute = run) {
             questionBytes.clear();for(const [file,raw] of nextQuestions)questionBytes.set(file,raw);
         };
         if (initialGuard && (state.sha256!==initialGuard.sha256 || [...sourceBytes].some(([file,raw])=>raw.toString('utf8').replace(/^\uFEFF/,'')!==initialGuard.sources[file]) ||
-            [...questionBytes].some(([file,raw])=>raw.toString('utf8').replace(/^\uFEFF/,'')!==initialGuard.questions[file])))
+            [...questionBytes].some(([file,raw])=>raw.toString('utf8').replace(/^\uFEFF/,'')!==initialGuard.questions[file]))) {
+            if (initialGuard.delegated) throw new Error('相关文件已变化，请重新读取后核对。');
             await adoptFresh(await backend(c,['cards','--reuse-diffs'],reusableVersions(c)));
+        }
         if (verifyScope) verifyScope();
         workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
         for (const item of items) cleanBuffers(c,state.edits[item.id].file);
@@ -1394,9 +1456,9 @@ function createInlineReview(vscode, context, execute = run) {
             if (verifyScope) verifyScope();
             workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
             const fresh = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
-            if (initialGuard) {await adoptFresh(fresh);return;}
+            if (initialGuard && !initialGuard.delegated) {await adoptFresh(fresh);return;}
             if (fresh.session !== session || fresh.sha256 !== state.sha256) throw new Error('审核状态或批次已变化；未接收，请重新核对。');
-            const checked = await readFiles(new Set(sourceBytes.keys()));
+            const checked = await readFiles(new Set([...sourceBytes.keys(),...questionBytes.keys()]));
             for (const item of items) {
                 const edit=fresh.edits[item.id];
                 if (!edit || !OPEN.has(edit.status) || edit.versions.at(-1)!==item.version) throw new Error('审核项已变化：'+item.id+'；未接收。');
@@ -1406,7 +1468,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const shown=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,path.join(c.repo,edit.file)));
                 if (shown && shown.getText()!==source.toString('utf8').replace(/^\uFEFF/,'')) throw new Error('编辑区与磁盘不一致；未接收，请重新核对。');
             }
-            for(const [file,original] of sourceBytes) {
+            for(const [file,original] of [...sourceBytes,...questionBytes]) {
                 cleanBuffers(c,file);
                 if(!checked.get(file).equals(original)) throw new Error('相关正文已变化；未接收，请重新核对。');
             }
@@ -1415,6 +1477,21 @@ function createInlineReview(vscode, context, execute = run) {
         };
         let result, durable, notified=false;
         const attempt = {repo:c.repo, owner:c.owner, session, items:items.map(({id,version,option}) => ({id,version,option}))};
+        const digests=files=>Object.fromEntries([...files].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]));
+        const specification=()=>({items:attempt.items,reuse:reusableVersions(c),expected_sources:digests(sourceBytes),
+            ...(questionBytes.size ? {expected_question_sources:digests(questionBytes)} : {}),
+            ...(initialGuard?.delegated ? {preserve_feedback:true} : {})});
+        if (initialGuard?.preview) {
+            let preview;
+            try {preview=await backend(c,['decide-batch','--saved-backup'],specification());}
+            catch (error) {
+                if (error.exitCode===2 && error.message.startsWith('{')) error.batchConflicts=JSON.parse(error.message).conflicts;
+                throw error;
+            }
+            if (preview.applied!==false || preview.expected_sha256!==state.sha256) throw new Error('预检状态不一致，请重新读取。');
+            await revalidate();
+            return preview;
+        }
         const attemptKey=uncertaintyKey(attempt); uncertainBatches.set(attemptKey,attempt);
         const onDurable = receipt => {
             if (durable || receipt?.type!=='durable' || receipt.applied!==true || receipt.session!==session ||
@@ -1429,7 +1506,7 @@ function createInlineReview(vscode, context, execute = run) {
             acceptedNotice(c,session,items.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
             notified=true;
         };
-        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards', '--saved-backup', '--durable-receipt'], {items: items.map(({id, version, option}) => ({id, version, option})), reuse:reusableVersions(c), expected_sources:Object.fromEntries([...sourceBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')])), ...(questionBytes.size ? {expected_question_sources:Object.fromEntries([...questionBytes].map(([file,raw])=>[file,crypto.createHash('sha256').update(raw).digest('hex')]))} : {})}, state.sha256, onDurable), revalidate);}
+        try {result = await decisionWithWriterWait(c, () => backend(c, ['decide-batch', '--return-cards', '--saved-backup', '--durable-receipt'], specification(), state.sha256, onDurable), revalidate);}
         catch (error) {
             if (durable) result={accepted:durable.items.map(item=>item.id),saved_sources:durable.saved_sources,cards_error:error.message};
             else {
@@ -1877,11 +1954,7 @@ function createInlineReview(vscode, context, execute = run) {
                     vscode.window.showWarningMessage(`${details}；请重新核对。`);queueChanged();
                     if(!items.length) {finishWrite();return {accepted:[]};}
                 }
-                const guardSources={}, guardQuestions={};
-                for(const item of items) for(const file of acceptanceQuestionFiles(fresh,item.id)) if(typeof fresh.stage_sources?.[file]==='string') guardQuestions[file]=fresh.stage_sources[file];
-                for(const item of items) for(const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id]))
-                    guardSources[file]=fresh.acceptance_sources ? fresh.acceptance_sources[file] : fresh.sources[file] ?? fresh.excerpt_sources?.[file];
-                const guard={state:fresh,sha256:fresh.sha256,sources:guardSources,questions:guardQuestions,onDurable:run.onDurable,
+                const guard={...acceptanceGuard(fresh,items),onDurable:run.onDurable,
                     snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
                 return await exclusive(async release=>{
@@ -3585,6 +3658,7 @@ function createInlineReview(vscode, context, execute = run) {
                     base:convert(tracker.base,tracker.initial[id]), current:convert(tracker.text,span)}]))};
         }
         await startup;
+        if (operation.method==='accept_options') return delegatedAcceptance(root,operation,hasAuthority);
         if (!activeScope || !sameFile(activeScope.repo,root)) throw new Error('指定项目不是当前审核项目，请先打开该项目审核。');
         if (operation.method==='list') return {project:root,session:batch,owner:activeScope.owner,items:[...records.values()].map(row=>({id:row.c.id,version:row.c.version,file:row.data.edit.file,status:row.data.edit.status}))};
         const target=operation.target;

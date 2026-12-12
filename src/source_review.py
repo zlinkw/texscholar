@@ -2503,13 +2503,13 @@ class Review:
         # differ. A changed original needs both boundaries; never align by similarity.
         return locate(text, item['before'])
 
-    def decide(self, accept, reject, expected_versions=None, option=None, saved_backup=False):
+    def decide(self, accept, reject, expected_versions=None, option=None, saved_backup=False, *, preserve_feedback=False):
         previous = self.state
         previous_cache = self._read_cache
         self._read_cache = {}
         self.state = copy.deepcopy(previous)
         try:
-            return self._decide(accept, reject, expected_versions, option, saved_backup)
+            return self._decide(accept, reject, expected_versions, option, saved_backup, preserve_feedback)
         except Exception:
             # Restore the in-memory ledger too; no partial decisions on failure.
             self.state = previous
@@ -2563,7 +2563,7 @@ class Review:
             self.state.get('option_migration_manifest', {}).pop(edit.get('migration_item_id', id_), None)
         return {}, {'deleted': ids}
 
-    def _decide(self, accept, reject, expected_versions=None, option=None, saved_backup=False):
+    def _decide(self, accept, reject, expected_versions=None, option=None, saved_backup=False, preserve_feedback=False):
         self.assert_ready()
         ids = accept + reject
         if not ids or len(set(ids)) != len(ids):
@@ -2640,7 +2640,8 @@ class Review:
                         operations.setdefault(rel, []).append((a, b, replacement, id_))
                     spans[id_] = (a, b)
                 edit['status'] = 'accepted' if id_ in accept else 'rejected'
-                discard_completed_feedback(edit)
+                if not preserve_feedback:
+                    discard_completed_feedback(edit)
                 decisions[id_] = edit
             except Conflict as error:
                 conflicts.append({'id': id_, 'error': str(error)})
@@ -3974,7 +3975,8 @@ def dispatch(r, args):
                     raise DecisionSourceChanged('关联问题文件已变化：' + rel + '；未接收任何项。')
                 r.question_original[rel] = raw
             updated, result = r.decide([i['id'] for i in items], [],
-                                      {i['id']: i['version'] for i in items}, {i['id']: i['option'] for i in items}, args.saved_backup)
+                                      {i['id']: i['version'] for i in items}, {i['id']: i['option'] for i in items}, args.saved_backup,
+                                      preserve_feedback=spec.get('preserve_feedback') is True)
         else:
             ids = args.accept + args.reject
             if args.version and len(ids) != 1:

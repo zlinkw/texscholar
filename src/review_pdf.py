@@ -1905,6 +1905,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     pdf_raw = pdf.read_bytes()
     pdf = visible
     targets, reverse, option_targets, marks = {}, {}, {}, []
+    projected_sources = []
     for rel in included:
         # The recorder also lists binary figures and fonts.
         if rel.suffix.lower() != '.tex' or rel not in files:
@@ -1913,6 +1914,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if not tex.is_file():
             continue
         content = tex.read_bytes().decode('utf-8')
+        if overlay:
+            projected_sources.append(content.replace('\r\n', '\n'))
         original = files[rel].decode('utf-8-sig')
         source_for_offsets = original if review.sidecar else body(original)
         if rel.as_posix() not in chapters.files:
@@ -1991,8 +1994,24 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     if inputs['conflicts']:
         result['warning'] = 'PDF 已更新；定位冲突项 ' + '、'.join(inputs['conflicts']) + ' 保留当前正文，未展示其候选。'
     unmapped = [i for i in shown if i not in targets]
+    if overlay and unmapped:
+        # Only literal text unique in the projected source can be checked in the
+        # rendered document. Never borrow a SyncTeX line from another paragraph.
+        def unique_source(quote):
+            if not quote:
+                return False
+            seen = False
+            for text in projected_sources:
+                at = text.find(quote)
+                if at >= 0:
+                    if seen or text.find(quote, at + 1) >= 0:
+                        return False
+                    seen = True
+            return seen
+        nav['text_targets'] = [i for i in unmapped if unique_source(nav['quotes'][i].strip().replace('\r\n', '\n'))]
+        unmapped = [i for i in unmapped if i not in nav['text_targets']]
     if unmapped:
-        warning = '模板未提供可核对的 SyncTeX 位置，已停用这些候选的跳转：' + '、'.join(unmapped)
+        warning = '没有可核对的 SyncTeX 位置或唯一原文，已停用这些候选的跳转：' + '、'.join(unmapped)
         result['warning'] = '\n'.join(filter(None, (result.get('warning'), warning)))
     if overlay:
         raw = json.dumps({'nav': nav, 'chapters': chunks}, ensure_ascii=False).encode('utf-8')

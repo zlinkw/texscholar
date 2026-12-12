@@ -139,8 +139,10 @@ async function locate(vscode, context, metaFile, c, anchors = [], isCurrent = ()
         throw new Error('审核 PDF 未包含当前候选版本，请先生成／更新。');
     const option = meta.option_targets?.[c.id]?.[c.option];
     const item = c.option && meta.compare_id === c.id ? option : option || meta.targets[c.id];
-    if (!item) throw new Error('模板未提供该候选可核对的 SyncTeX 位置，已停止跳转。');
-    for (const file of [meta.pdf, meta.compiled_pdf, item.file]) {
+    const viewer = require('./pdf_viewer').get(vscode);
+    const textTarget=viewer && meta.text_targets?.includes(c.id);
+    if (!item && !textTarget) throw new Error('模板未提供该候选可核对的 SyncTeX 位置，已停止跳转。');
+    for (const file of [meta.pdf, meta.compiled_pdf, ...(item?[item.file]:[])]) {
         const relative = path.relative(c.repo, file);
         if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) throw new Error('审核 PDF 导航路径越出当前项目。');
     }
@@ -150,8 +152,7 @@ async function locate(vscode, context, metaFile, c, anchors = [], isCurrent = ()
     await openPDFGroup(vscode, [meta.pdf], () => {if (!isCurrent()) throw new Error('审核项已切换；停止旧 PDF 定位。');}, anchors, true);
     // The overlay has already resolved this range against the published SyncTeX.
     // A second line query can return a different box, column or even page.
-    const viewer = require('./pdf_viewer').get(vscode);
-    if (viewer && meta.marks?.some(mark=>mark.id===c.id)) {
+    if (viewer && (textTarget || meta.marks?.some(mark=>mark.id===c.id))) {
         if (!isCurrent()) return;
         if (!samePath(meta.repo,c.repo) || meta.state!==c.owner || c.session && c.session!==meta.session)
             throw new Error('审核批次或项目已变化，请先更新审核 PDF。');

@@ -2,6 +2,37 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {parseSync, reviewPath} = require('./pdf_navigation');
+test('missing SyncTeX uses a unique whole quote on one page and rejects obsolete searches',async()=>{
+    const {textMarks}=require('./pdf_text_marks');
+    const run=(str,x,y)=>({str,height:10,transform:[1,0,0,1,x,y]});
+    const pages=[[run('Repeated content. Same same same',40,60)],
+        [run('Unique',30,75),run('sentence.',40,51),run('Repeated content.',30,25)]];
+    const doc={numPages:2,async getPage(p) {
+        return {view:[0,0,200,100],getTextContent:async()=>({items:pages[p-1]})};
+    }};
+    const quotes={1:'Unique\nsentence.',2:'Repeated content.',3:'same',4:'nique',5:'Not printed',6:'',7:'same Unique'};
+    const all=Object.fromEntries(Object.keys(quotes).map(id=>[id,[]]));
+    assert.deepEqual(await textMarks(doc,quotes,()=>true,all),[{id:'1',page:2,x:30,y:15}]);
+    let active=true;
+    const stale={...doc,async getPage(p){active=false;return doc.getPage(p);}};
+    assert.equal(await textMarks(stale,quotes,()=>active,all),undefined);
+});
+test('SyncTeX footer and paragraph share a source line; check just the competing pages', async()=>{
+    const {textMarks}=require('./pdf_text_marks');
+    const {textLookups}=require('./pdf_viewer');
+    const marks=[{id:'20'},{id:'20'},{id:'21',deleted:true}];
+    const targets=textLookups({2:marks,3:[...marks,{id:'22'}]});
+    assert.deepEqual([...targets],[['20',[2,3]]]);
+    const read=[];
+    const doc={numPages:4,async getPage(n) {
+        read.push(n);
+        return {view:[0,0,100,120],getTextContent:async()=>({items:[
+            {str:n===2?'Page 2':'Next paragraph.',transform:[1,0,0,1,30,80],height:8}]})};
+    }};
+    assert.deepEqual(await textMarks(doc,{20:'Next paragraph.'},()=>true,Object.fromEntries(targets)),
+        [{id:'20',page:3,x:30,y:32}]);
+    assert.deepEqual(read,[2,3]);
+});
 test('PDF warm order uses physical pages and counts each spanning marker once',()=>{
     const {nearbyMarks}=require('./pdf_viewer');
     const pages={1:[{id:'before'}],2:[{id:'here'},{id:'here'},{id:'more'}],

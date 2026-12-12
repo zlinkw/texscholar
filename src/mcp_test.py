@@ -15,6 +15,59 @@ from document_roles import scan as scan_roles, save as save_roles
 from unittest.mock import patch
 
 class MCP(unittest.TestCase):
+    def test_authorized_acceptance_interface_and_strict_contract(self):
+        from mcp_server import VERSION
+        server=self.server()
+        init=server.message({'id':1,'method':'initialize','params':{}})['result']
+        self.assertIn('accept_options',init['instructions'])
+        self.assertNotIn('AI cannot approve',init['instructions'])
+        protocol=server.call('get_instructions',{})['protocol']
+        for required in ['授权接收','accept_options','request_review_decision','sci-paper-writing','不得自动接收','剩余编号']:
+            self.assertIn(required,protocol)
+        catalog={t['name']:t for t in server.message({'id':2,'method':'tools/list'})['result']['tools']}
+        tool=catalog['accept_options']
+        self.assertFalse(tool['annotations']['readOnlyHint'])
+        self.assertTrue(tool['inputSchema']['properties']['apply']['default'])
+        row={'id':'1','version':'exact','option':'A'}
+        base=dict(project=str(self.root),state='reply.tex',expected_plugin_version=VERSION,
+                  expected_sha256=digest(self.review().raw),session=self.review().state['session'],operations=[row])
+        self.assertEqual(set(tool['inputSchema']['required']),set(base))
+        with patch('review_host_client.HostSession') as host:
+            for wrong in [dict(apply=1),dict(confirmed=True),dict(expected_sha256='old'),dict(operations=[]),
+                          dict(operations=[row,row]),dict(operations=[dict(row,id=' 1')]),dict(operations=[{'id':'1'}]),
+                          dict(operations=[dict(row,all=True)]),dict(operations=[dict(row,id=1)])]:
+                with self.assertRaises(Conflict):server.call('accept_options',{**base,**wrong})
+            for field in base:
+                with self.assertRaises(Conflict):server.call('accept_options',{k:v for k,v in base.items() if k!=field})
+            host.assert_not_called()
+
+    def test_accept_options_no_implicit_call_and_exact_receipts(self):
+        from mcp_server import VERSION
+        from review_host_client import HostError
+        server=self.server()
+        args={'project':str(self.root),'state':'reply.tex','expected_plugin_version':VERSION}
+        with patch('review_host_client.HostSession') as host:
+            operation=host.return_value.__enter__.return_value.plugin_operation
+            ctx=server.call('read_context',args)
+            operation.assert_not_called()
+            op={'id':'1','version':'v','option':'B'}
+            args.update(session=ctx['context']['session'],expected_sha256=ctx['sha256'],operations=[op])
+            operation.return_value={'status':'preflight','would_accept':[op]}
+            reply=server.call('accept_options',{**args,'apply':False})
+            self.assertEqual((reply['applied'],reply['accepted'],reply['sha256']),(False,[],args['expected_sha256']))
+            self.assertFalse(operation.call_args.args[0]['apply'])
+            operation.return_value={'status':'completed','accepted':[dict(op,option='A')]}
+            reply=server.call('accept_options',args)
+            self.assertEqual((reply['status'],reply['accepted']),('unknown',[]))
+            self.assertTrue(operation.call_args.args[0]['apply'])
+            self.assertEqual(operation.call_args.args[0]['method'],'accept_options')
+            operation.side_effect=HostError('lost receipt')
+            result=server.message({'id':3,'method':'tools/call','params':{'name':'accept_options','arguments':args}})['result']
+            self.assertTrue(result['isError'])
+            self.assertIsNone(result['structuredContent']['applied'])
+            self.assertFalse(result['structuredContent']['recovery']['automatic_retry'])
+            self.assertEqual(operation.call_count,3)
+
     def test_ai_workflow_tools_are_registered_with_explicit_contracts(self):
         import re
         manifest=json.loads((Path(__file__).parent.parent/'package.json').read_text(encoding='utf-8'))

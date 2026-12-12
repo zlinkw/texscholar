@@ -27,6 +27,8 @@ function reviewSidebar(container,view,redraw,state) {
     let pdf, card, choice, active, waiting, preview, completed=false;
     const drafts=state.drafts ||= {};
     const draftPurposes=state.draftPurposes ||= {};
+    const draftStatus=()=>send({type:'draft',dirty:Object.values(drafts).some(Boolean)});
+    draftStatus();
     function key() {return JSON.stringify([pdf.session,active.id,pdf.versions[active.id],choice.label]);}
     function message(text,error=false) {
         status.textContent=text;
@@ -121,7 +123,7 @@ function reviewSidebar(container,view,redraw,state) {
     note.oninput=()=>{
         if(note.value) drafts[key()]=note.value;
         else delete drafts[key()];
-        host.setState(state);message('');controls();
+        host.setState(state);draftStatus();message('');controls();
     };
     side.addEventListener('keydown',e=>e.stopPropagation());
     save.onclick=()=>request('note');
@@ -190,7 +192,7 @@ function reviewSidebar(container,view,redraw,state) {
         }
         if(!m.error && m.action==='note') {
             delete drafts[pending.draft];delete draftPurposes[pending.draft];
-            host.setState(state);note.value='';
+            host.setState(state);draftStatus();note.value='';
         }
         if(m.generation!==pdf.generation && !card) {
             const saved=pending.handoff?'批注已保存，请重新交接':'批注已保存';
@@ -320,7 +322,12 @@ async function start() {
         '#openFile,#secondaryOpenFile,#openFileButton,#secondaryOpenFileButton{display:none!important}'
     ].join('\n');
     document.head.append(style);
-    let hash, generation, pages={}, quotes={}, closed=new Set(), loading=false, reportedPage;
+    let hash, generation, pages={}, quotes={}, closed=new Set(), loading=false, reportedPage,reportedScale, pendingMarks;
+    const notice=document.createElement('div');
+    notice.setAttribute('role','alert');notice.hidden=true;
+    notice.style.cssText='position:fixed;top:var(--toolbar-height,32px);right:12px;z-index:20;padding:8px;background:#fff1ee;color:#992c24;cursor:pointer';
+    notice.onclick=()=>{notice.hidden=true;};
+    document.body.append(notice);
     const state=host.getState() || {};
     const sidebar=reviewSidebar(container,view,redraw,state);
     const tool=(label,click)=>{
@@ -330,7 +337,7 @@ async function start() {
         byId('toolbarViewerRight').prepend(b);
         return b;
     };
-    const pair=tool('',()=>send({type:'switch'}));
+    const pair=tool('',()=>{notice.hidden=true;send({type:'switch'});});
     const compare=tool('方案',()=>sidebar.show(compare.dataset.id));
     const toggle=tool('批注',()=>{
         state.hidden=!state.hidden;
@@ -384,7 +391,7 @@ async function start() {
         layer.className='ts-layer';
         const rows=[], drawn=new Set(), find=textRuns(div), box=div.getBoundingClientRect();
         for(const m of items) {
-            if(closed.has(m.id) || drawn.has(m.id))continue;
+            if(closed.has(m.id) || drawn.has(m.id) || pendingMarks?.[m.id])continue;
             drawn.add(m.id);
             const rects=m.deleted||m.inserted?[]:find(quotes[m.id]);
             for(const rect of sidebar.active() && m.id!==sidebar.active()?[]:rects) {
@@ -453,9 +460,10 @@ async function start() {
     bus.on('updateviewarea',()=>{
         if (loading || !hash || !view.pagesCount) return;
         const page=view.getPageView(view.currentPageNumber-1);
-        if (page.id!==reportedPage) {
+        if (page.id!==reportedPage || view.currentScaleValue!==reportedScale) {
             reportedPage=page.id;
-            send({type:'viewport',generation,page:reportedPage});
+            reportedScale=view.currentScaleValue;
+            send({type:'viewport',generation,page:reportedPage,scale:reportedScale});
         }
         Object.assign(state,{page:page.id,scale:view.currentScaleValue,
             top:(container.scrollTop-page.div.offsetTop)/page.div.offsetHeight,
@@ -508,6 +516,8 @@ async function start() {
     });
     async function open(msg) {
         loading=true;
+        notice.hidden=true;
+        if(msg.restore && !state.page) Object.assign(state,{top:0,left:0,...msg.restore});
         refining=undefined;
         hash=msg.hash;generation=msg.generation;pages={};quotes=msg.quotes || {};closed=new Set(msg.closed);
         sidebar.update(msg);
@@ -530,16 +540,28 @@ async function start() {
         }
         loading=false;
         reportedPage=view.currentPageNumber;
-        send({type:'loaded',hash,generation,page:reportedPage});
+        reportedScale=view.currentScaleValue;
+        send({type:'loaded',hash,generation,page:reportedPage,scale:reportedScale});
     }
     let pending=Promise.resolve();
+    async function resolveTextMarks(msg) {
+        const current=()=>msg.generation===generation;
+        let points;
+        try {points=await globalThis.TeXScholarTextMarks(app.pdfDocument,quotes,current,msg.textTargets);}
+        catch(error) {if(current()) report(error);}
+        if (current()) send({type:'textMarks',generation,points:points || []});
+    }
     window.addEventListener('message',e=>{
         const msg=e.data;
+        if (msg.type==='viewerError') {notice.textContent=msg.message+'  ×';notice.hidden=false;return;}
         if(msg.type==='result' || msg.type==='translations') {sidebar.receive(msg);return;}
         pending=pending.then(async()=>{
             if(msg.type==='pdf') await open(msg);
             else if(msg.generation===generation && msg.type==='closed') dismiss(msg.ids);
-            else if(msg.generation===generation && msg.type==='marks') {pages=msg.pages;redraw();}
+            else if(msg.generation===generation && msg.type==='marks') {
+                pages=msg.pages;pendingMarks=msg.textTargets;redraw();
+                if(pendingMarks && Object.keys(pendingMarks).length) void resolveTextMarks(msg);
+            }
             else if(msg.generation===generation && msg.hash===hash && msg.type==='locate') locate(msg.record);
         }).catch(report);
     });
