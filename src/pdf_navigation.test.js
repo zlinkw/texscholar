@@ -2,6 +2,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {parseSync, reviewPath} = require('./pdf_navigation');
+test('reuse floating groups without mistaking nested main-window splits for windows',()=>{
+    const {groupFor}=require('./pdf_viewer');
+    const groups=[1,2,3,4].map(viewColumn=>({viewColumn}));
+    const layout={groups:[{}, {groups:[{},{}]}]};
+    assert.equal(groupFor(groups,undefined,layout),groups[3]);
+    assert.equal(groupFor(groups.slice(0,3),groups[3],layout),undefined);
+    assert.equal(groupFor(groups,groups[3],{groups:[{}]}),groups[3]);
+});
+test('SyncTeX overlays distinguish input files, zero-height deletion rows and multiple boxes',()=>{
+    const {rectangles}=require('./pdf_marks');
+    const line={page:2,width:50,bottom:30,height:10,elements:[{fileNumber:1,line:8}]};
+    const pages=rectangles({files:{1:{path:'./main.tex'},2:{path:'other.tex'}},
+        hBlocks:[line,{...line,bottom:42},{...line,height:0,elements:[{fileNumber:1,line:9}]}]},
+        [{file:'main.tex',id:'1',start:8,end:9},{file:'main.tex',id:'2',start:9,end:10,deleted:true},
+            {file:'other.tex',id:'3',start:8,end:9}],process.cwd());
+    assert.deepEqual(pages[2].map(p=>[p.id,p.first,p.deleted,p.h]),[['1',true,false,10],['1',false,false,10],['2',true,true,0]]);
+});
 test('floating PDF opening shares the source workbench and refuses to move an unrelated editor', async () => {
     const fs = require('node:fs/promises'), path = require('node:path');
     const {openFloating} = require('./pdf_navigation');

@@ -38,6 +38,8 @@ function pdfTabs(vscode) {
         .filter(uri => uri?.scheme === 'file' && reviewPath(uri.fsPath));
 }
 async function openFloating(vscode, uri, detachExisting = false, waitForMove = false) {
+    const viewer = require('./pdf_viewer').get(vscode);
+    if (viewer) return viewer.open([uri.fsPath], {floating:detachExisting, activate:true});
     if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
     if (uri?.scheme !== 'file' || !/\.pdf$/i.test(uri.fsPath)) throw new Error('请在主编辑窗口选择需要查看的本地 PDF。');
     await fs.access(uri.fsPath);
@@ -81,6 +83,8 @@ async function openFloating(vscode, uri, detachExisting = false, waitForMove = f
     } finally {tabsChanged.dispose();groupsChanged.dispose();}
 }
 function openPDFGroup(vscode, files, check = () => {}, anchors = files, activateExisting = false, existingOnly = false) {
+    const viewer = require('./pdf_viewer').get(vscode);
+    if (viewer) return viewer.open(files, {check, activate:activateExisting, existingOnly});
     const previous = pdfGroupWrites.get(vscode) || Promise.resolve();
     const task = previous.then(() => openPDFGroupNow(vscode, files, check, anchors, activateExisting, existingOnly), () => openPDFGroupNow(vscode, files, check, anchors, activateExisting, existingOnly));
     pdfGroupWrites.set(vscode, task);
@@ -162,6 +166,8 @@ async function handleUri(vscode, uri, isCurrent = () => true) {
     if (crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex') !== q.get('digest'))
         throw new Error('定位期间审核 PDF 已更新，请重新点击定位。');
     if (!Number.isInteger(record.page) || record.page < 1 || !Number.isFinite(record.x) || !Number.isFinite(record.y)) throw new Error('审核定位坐标无效。');
+    const viewerPanel = require('./pdf_viewer').get(vscode);
+    if (viewerPanel) return viewerPanel.locate(pdf, record, q.get('digest'), isCurrent);
     const workshop = vscode.extensions.getExtension('james-yu.latex-workshop');
     if (!workshop) throw new Error('未找到 LaTeX Workshop。');
     await workshop.activate();
@@ -233,7 +239,8 @@ function activate(context, vscode = require('vscode')) {
     const openedTextTabs = new Set();
     function rememberPDF() {
         const uri = vscode.window.tabGroups.activeTabGroup?.activeTab?.input?.uri;
-        if (uri?.scheme === 'file' && /\.pdf$/i.test(uri.fsPath)) lastPDF = uri;
+        if (vscode.window.tabGroups.activeTabGroup?.activeTab?.input?.viewType === 'texscholar.pdf') lastPDF = undefined;
+        else if (uri?.scheme === 'file' && /\.pdf$/i.test(uri.fsPath)) lastPDF = uri;
     }
     async function forwardSelection(event, pdf) {
         if (!pdf || !vscode.workspace.isTrusted || event.textEditor !== vscode.window.activeTextEditor

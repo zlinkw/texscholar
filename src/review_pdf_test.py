@@ -14,6 +14,24 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_clean_projection_keeps_only_candidate_bytes_and_line_anchors(self):
+        from review_pdf import project_candidates
+        layout, lines = project_candidates('one\ntwo\nthree\nend', [
+            {'id': '2', 'start': 8, 'end': 14, 'item': {'after': ''}},
+            {'id': '1', 'start': 4, 'end': 8, 'item': {'after': 'new\nline\n'}}])
+        self.assertEqual(''.join(layout.parts), 'one\nnew\nline\nend')
+        self.assertEqual(lines, [1, 2, 2, 4])
+        self.assertEqual(layout.ranges, [(2, 4, ['1'], {}), (4, 5, ['2'], {})])
+        original, mapping = project_candidates('one\ntwo\n', [
+            {'id': '1', 'start': 0, 'end': 4, 'item': {'before': 'one\n', 'after': ''}},
+            {'id': '2', 'start': 4, 'end': 4, 'item': {'before': '', 'after': 'new\n'}}], 'before')
+        self.assertEqual(''.join(original.parts), 'one\ntwo\n')
+        self.assertEqual(mapping, [1, 2, 3])
+        self.assertEqual(original.ranges, [(1, 2, ['1'], {}), (2, 3, ['2'], {})])
+        _, mapping = project_candidates('one\ntwo\nthree', [
+            {'id': '1', 'start': 0, 'end': 8, 'item': {'before': 'one\ntwo\n'}}], 'before')
+        self.assertEqual(mapping, [1, 2, 3])
+
     def test_unrelated_preamble_environment_macros_do_not_block_context(self):
         from review_pdf import paragraph_span
         text=('\\documentclass{article}\n'

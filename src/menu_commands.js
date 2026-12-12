@@ -5,8 +5,8 @@ const vscode = require('vscode');
 // Forward the context URI and any other arguments unchanged.
 const TARGETS = Object.freeze({
     build: 'latex-workshop.build',
-    viewPdf: 'latex-workshop.view',
-    forwardSync: 'latex-workshop.synctex',
+    viewPdf: 'localLatex.viewCompiledPDF',
+    forwardSync: 'localLatex.syncCompiledPDF',
     wordcount: 'latex-workshop.wordcount',
     formattedPaste: 'latex-utilities.formattedPaste',
     selectEnvironment: 'latex-workshop.select-env',

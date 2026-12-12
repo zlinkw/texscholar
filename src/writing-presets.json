@@ -73,7 +73,7 @@
     },
     {
       "key": "latex-workshop.synctex.afterBuild.enabled",
-      "value": true,
+      "value": false,
       "optional": false
     },
     {
@@ -483,8 +483,8 @@
     {
       "key": "workbench.editorAssociations",
       "value": {
-        "*.pdf": "latex-workshop-pdf-hook",
-        "*.PDF": "latex-workshop-pdf-hook"
+        "*.pdf": "texscholar.pdf",
+        "*.PDF": "texscholar.pdf"
       },
       "optional": true
     },

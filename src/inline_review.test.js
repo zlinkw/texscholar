@@ -2613,6 +2613,53 @@ test('a finished sync refresh cannot make a later batch writer look like synchro
     assert.equal(writes,1,'the rejected click must not execute after the refresh');
 });
 
+test('PDF sidebar resolves live cards, binds the exact option and refuses stale or foreign previews',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',versions:{1:'v1'},
+        options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    const call=(overrides,action='review',option='B')=>f.ui.pdfReview({...meta,...overrides},'1',action,option,'请保留此处的定义');
+    assert.equal((await call({})).options[1].label,'B');
+    assert.equal((await call({anchorText:'original',quotes:{1:f.data.original}})).original,f.data.original);
+    for(const change of [{repo:path.join(f.root,'other')},{state:'another.tex'},{session:'old'},{versions:{1:'v0'}},{quotes:{1:'stale'}}]){
+        await assert.rejects(call(change,'note'));
+        await assert.rejects(call(change,'accept'));
+    }
+    await assert.rejects(call({},'accept','D'));
+    assert(!f.backendCalls.some(x=>x.args.includes('decide-batch')||x.args.includes('feedback')));
+    const saved=await call({},'note');
+    assert.equal(saved.text,'请保留此处的定义');
+    const input=f.backendCalls.find(x=>x.args.includes('feedback')).input;
+    assert.equal(input.option,'B'); assert.equal(input.side,'candidate');
+    assert.equal(input.quote,f.data.options[1].after);
+    assert.equal(input.expected_session,'batch');
+});
+test('PDF acceptance confirms the selected option at durable receipt before card refresh',async t=>{
+    const f=hostFixture({autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'reply.tex'))).digest('hex');
+    f.data.sha256=digest;
+    f.cardsTransform=packet=>({...packet,sha256:digest});await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const meta={repo:f.root,state:'reply.tex',session:'batch',versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.original},anchorText:'original'};
+    let release,finish;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const finished=new Promise(resolve=>{finish=resolve;});
+    f.batchHook=async (_args,input,onReceipt)=>{
+        assert.deepEqual(input.items,[{id:'1',version:'v1',option:'C'}]);
+        f.data.edit.status='accepted';
+        onReceipt({type:'durable',applied:true,session:'batch',base_state:digest,items:input.items});
+        await gate;finish();return {accepted:['1']};
+    };
+    try {
+        assert.deepEqual(await f.ui.pdfReview(meta,'1','accept','C'),{accepted:true});
+        await assert.rejects(f.ui.pdfReview(meta,'1','accept','C'));
+    } finally {release();}
+    await finished;
+    await waitUntil(()=>!f.ui.records.has('1'));
+});
+
 test('note reuses an unchanged card and binds its source and session', async () => {
     const f=hostFixture({sidecar:true,autoPDF:false}); await f.ui.ready;
     f.data.options[0].changes=[{old_start:2,new_start:3}];

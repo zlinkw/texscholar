@@ -1071,7 +1071,7 @@ def stable_review(repo, state, git, wait_publication, check_request=lambda: None
     return review
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None, overlay=False):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
@@ -1087,13 +1087,13 @@ def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=
     if not parent.resolve(strict=True).is_relative_to(review.repo):
         raise ValueError('审核 PDF 输出越出论文目录。')
     with (writer_lock_at(parent) if publish_lock is None else nullcontext()), ThreadPoolExecutor(max_workers=2) as differences:
-        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files)
+        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files, overlay)
 
 
-def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None):
+def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None, overlay=False):
     context = {'stage': '状态协调', 'file': document.relative_to(review.repo).as_posix(), 'id': '不涉及' if source_only else id_}
     try:
-        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files)
+        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay)
     except (ValueError, OSError) as error:
         count = re.search(r'\((\d+) matches\)', str(error))
         reason = ('未找到位置；' if count[1] == '0' else '存在多个匹配；') if count else ''
@@ -1121,7 +1121,39 @@ def snapshot_assets(repo):
     return MappingProxyType(files)
 
 
-def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files):
+def project_candidates(source, edits, side='after'):
+    """Apply only validated spans. Track source lines as we copy, without a diff."""
+    layout = ReviewLayout()
+    cursor, original_line = 0, 1
+    lines = [1]
+    for edit in sorted(edits, key=lambda e: (e['start'], e['end'])):
+        a, b = edit['start'], edit['end']
+        if a < cursor:
+            raise Conflict('候选修改范围重叠，无法生成独立预览。')
+        prefix = source[cursor:a]
+        layout.write(prefix)
+        count = line_breaks(prefix)
+        lines.extend(range(original_line + 1, original_line + count + 1))
+        original_line += count
+        replacement = edit['item'][side]
+        first = layout.line
+        layout.write(replacement)
+        if replacement == source[a:b]:
+            lines.extend(range(original_line + 1, original_line + 1 + layout.line - first))
+        else:
+            lines.extend([original_line] * (layout.line - first))
+        original_line += line_breaks(source[a:b])
+        lines[-1] = original_line
+        stop = first + line_breaks(replacement.rstrip()) + 1
+        layout.ranges.append((first, stop, [edit['id']], {}))
+        cursor = b
+    suffix = source[cursor:]
+    layout.write(suffix)
+    lines.extend(range(original_line + 1, original_line + line_breaks(suffix) + 1))
+    return layout, lines
+
+
+def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay):
     relative = document.relative_to(review.repo)
     data = {'edit': {'file': relative.as_posix()}} if source_only or not id_ else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
@@ -1210,7 +1242,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     # The first build discovers actual binary/style inputs from TeX's recorder.
     bibliography = {rel for rel in files if rel.suffix.lower() in {'.bib', '.bst'}}
     tracked_files = scope | bibliography | {Path(name) for name in (previous_result or {}).get('tracked_files', [])}
-    inputs = {'renderer': digest(Path(__file__).read_bytes()), 'document': relative.as_posix(), 'source_only': source_only,
+    overlay = False if source_only else overlay
+    side = 'before' if overlay == 'original' else 'after'
+    inputs = {'renderer': digest(Path(__file__).read_bytes()), 'document': relative.as_posix(), 'source_only': source_only, 'overlay': overlay,
               'commands': [latexdiff, *DIFF_OPTIONS, latexmk], 'style': appearance,
               'files': {rel.as_posix(): digest(normalized_files[rel]) for rel in tracked_files if rel in normalized_files}, 'items': {}, 'compare_id': compare_id}
     inputs['excerpt_blocks'] = {rel.as_posix():{identity:[row['start'],row['end']] for identity,row in blocks.items()}
@@ -1381,11 +1415,13 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                                                'block_id': edit.get('block_id'),
                                                'deferred': edit.get('deferred', False), 'whole_response': whole_response})
     header, reused_fragments = None, 0
-    layouts = {}
+    layouts, projection_lines, boundaries = {}, {}, set()
     for rel, edits in grouped.items():
         context.update(file=rel.as_posix(), id=','.join(e['id'] for e in edits))
         live_raw = files[rel].decode('utf-8-sig')
         live = live_raw if review.sidecar else body(live_raw)
+        if overlay:
+            projection = [dict(edit) for edit in edits]
         original = live
         for edit in sorted(edits, key=lambda e: e['start'], reverse=True):
             if not edit['deferred']:
@@ -1429,7 +1465,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     raise ValueError('空插入槽不在安全的 TeX 独立行边界；已保留原 PDF。')
                 validate_insertion_environment(original, edit['start'], containers)
                 a = b = edit['start']
-            elif edit.get('whole_response'):
+            elif overlay or edit.get('whole_response'):
                 a, b = edit['start'], edit['end']
             else:
                 a, b = paragraph_span(original, edit['start'], edit['end'], containers=containers, ranges=ranges)
@@ -1480,6 +1516,14 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                         span['start'] = inside
                     if inside <= span['start'] <= closing and span['end'] >= end:
                         span['end'] = closing
+        if overlay:
+            layout, projection_lines[rel] = project_candidates(live, projection, side)
+            layouts[rel] = layout
+            shown.extend(edit['id'] for edit in edits)
+            boundaries.update(edit['id'] for edit in edits if not edit['item'][side].strip())
+            write_review_file(source_dir / rel, ''.join(layout.parts).encode('utf-8'),
+                              previous / 'source' / working / rel if previous else None)
+            continue
         for span in sorted(spans, key=lambda s: (s['start'], not s['slot'])):
             a, b, slot, edit = span['start'], span['end'], span['slot'], span['edit']
             same_slot = blocks and slot and blocks[-1]['slot'] and a == b == blocks[-1]['start'] == blocks[-1]['end']
@@ -1557,7 +1601,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         layout.write(original[cursor:])
         reviewed = ''.join(layout.parts)
         write_review_file(source_dir / rel, reviewed.encode('utf-8'), previous / 'source' / working / rel if previous else None)
-    if header is None and id_ and not refresh_accepted and not source_only and not any(Path(inputs['items'][item_id]['file']) in excerpt_files for item_id in located):
+    if header is None and not overlay and id_ and not refresh_accepted and not source_only and not any(Path(inputs['items'][item_id]['file']) in excerpt_files for item_id in located):
         raise ValueError('没有可预览的待审正文修改。')
     reviewed_main = (source_dir / relative).read_bytes().decode('utf-8')
     reviewed_header, _, reviewed_body = reviewed_main.partition(r'\begin{document}')
@@ -1653,7 +1697,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     navigation = visible.with_suffix('.json')
     if navigation.is_symlink() or navigation.is_junction():
         raise ValueError('审核 PDF 导航元数据不能是链接。')
-    targets, reverse, option_targets = {}, {}, {}
+    targets, reverse, option_targets, marks = {}, {}, {}, []
     for rel in included:
         # The recorder also lists binary figures and fonts.
         if rel.suffix.lower() != '.tex' or rel not in files:
@@ -1669,12 +1713,19 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         anchors = {edit['id']: chapters.line_at(rel.as_posix(), edit['live_start']) for edit in grouped.get(rel, [])}
         layout_ranges = layouts[rel].ranges if rel in layouts else ()
         ranges = [(a, b, min(anchors[i] for i in ids)) for a, b, ids, _ in layout_ranges]
-        mapping = reverse_source_map(original, content, ranges, review.sidecar)
+        if overlay and rel in projection_lines:
+            numbers = projection_lines[rel]
+            if rel == relative and excerpt_files:
+                numbers.insert(line_breaks(reviewed_header), numbers[line_breaks(reviewed_header)])
+            mapping = {'source_digest': digest(source_for_offsets.replace('\r\n', '\n').encode('utf-8')), 'lines': numbers}
+        else:
+            mapping = reverse_source_map(original, content, ranges, review.sidecar)
         review_lines = {}
         rows = content.splitlines()
         for first, stop, ids, options in layout_ranges:
             active = compare_id if compare_id in ids else ids[0]
-            replay = replayed_comparison([row.rstrip(' \t') for row in rows[first-1:stop-1]], captured)
+            replay = None if overlay and (active in boundaries or first in positions.get(tex, ())) else replayed_comparison(
+                [row.rstrip(' \t') for row in rows[first-1:stop-1]], captured)
             file, start = replay or (str(tex), first)
             if replay and file not in reverse:
                 reverse[file] = {'file': str(review.repo / rel), 'source_digest': mapping['source_digest'],
@@ -1684,9 +1735,18 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             # SyncTeX will otherwise silently return a nearby line, possibly
             # from another page, for a block the template moved or discarded.
             recorded = positions.get(Path(file), set())
-            if start in recorded:
+            # An empty side has no glyphs. Anchor only its margin badge
+            # to the next recorded line (previous at EOF), never paint that line.
+            if active in boundaries and recorded:
+                start = min((n for n in recorded if n >= first), default=max(recorded))
+            target_line = next((n for n in range(start, start + stop - first) if n in recorded), None) if overlay else start
+            if target_line in recorded:
                 for item_id in ids:
-                    targets.setdefault(item_id, {'file': file, 'line': start})
+                    targets.setdefault(item_id, {'file': file, 'line': target_line})
+                    if overlay:
+                        marks.append({'id': item_id, 'file': file, 'start': start, 'end': start + stop - first,
+                                      'deleted': item_id in boundaries and side == 'after',
+                                      'inserted': item_id in boundaries and side == 'before'})
             item = inputs['items'][active]
             option = item['option']
             for offset in range(stop - first):
@@ -1695,10 +1755,12 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     if start + offset in recorded:
                         option_targets.setdefault(active, {}).setdefault(option, {'file': file, 'line': start + offset})
                 entry = {'id': active, 'version': item['version'], 'option': option}
-                review_lines[str(first + offset)] = entry
+                if not overlay:
+                    review_lines[str(first + offset)] = entry
                 if replay:
                     reverse[file]['lines'][start + offset - 1] = mapping['lines'][first + offset - 1]
-                    reverse[file]['review_lines'][str(start + offset)] = entry
+                    if not overlay:
+                        reverse[file]['review_lines'][str(start + offset)] = entry
         reverse[str(tex)] = {'file': str(review.repo / rel), 'review_lines': review_lines, **mapping}
     sync = visible.with_suffix('.synctex.gz')
     if sync.is_symlink() or sync.is_junction() or (sync.exists() and not sync.is_file()):
@@ -1713,6 +1775,14 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
            'versions': {id__: review.state['edits'][id__]['versions'][-1] for id__ in shown},
            'options': {id__: inputs['items'][id__]['option'] for id__ in shown}, 'compare_id': compare_id, 'option_targets': option_targets}
     nav['conflicts'] = inputs['conflicts']
+    if overlay:
+        nav['repo'] = str(review.repo)
+        nav['marks'] = marks
+        nav['anchorText'] = 'original' if side == 'before' else 'revised'
+        nav['quotes'] = {i: inputs['items'][i]['payload'][side] for i in shown}
+        if compare_id in targets:
+            options = inputs['items'][compare_id]['payload']['comparison_options']
+            option_targets[compare_id] = {v['label']: targets[compare_id] for v in options}
     with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.json.tmp', dir=current, delete=False) as stream:
         stream.write(json.dumps(nav, ensure_ascii=False).encode('utf-8'))
         temporary = Path(stream.name)
@@ -1775,7 +1845,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     return result
 
 
-def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choices=None):
+def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choices=None, overlay=False):
     """Keep the existing cache lock while isolated generations compile concurrently."""
     repo = Path(repo).resolve(strict=True)
     publish_lock = Lock()
@@ -1798,7 +1868,7 @@ def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choice
         try:
             result = preview(repo, state, job['document'], job.get('id', ''), job.get('version', ''),
                              git, latexdiff, latexmk, style=style, choices=choices,
-                             source_only=job['source_only'], publish_lock=publish_lock, frozen_files=batch_files)
+                             source_only=job['source_only'], publish_lock=publish_lock, frozen_files=batch_files, overlay=overlay)
             return {'document': job['document'], 'source_only': job['source_only'], 'result': result, 'started': started, 'finished': time.monotonic()}
         except (ValueError, OSError) as error:
             return {'document': job['document'], 'source_only': job['source_only'], 'error': str(error), 'started': started, 'finished': time.monotonic()}
@@ -1860,13 +1930,16 @@ if __name__ == '__main__':
     parser.add_argument('--wait-publication', action='store_true', default=True)
     parser.add_argument('--source-only', action='store_true', help='Compile formal source without applying or locating review candidates')
     parser.add_argument('--batch', action='store_true', help='Read isolated document/purpose jobs and choices from standard input')
+    parser.add_argument('--overlay', action='store_true', help='Keep review labels out of TeX and publish SyncTeX ranges')
+    parser.add_argument('--overlay-original', dest='overlay', action='store_const', const='original',
+                        help='Show the original text beneath the review layer')
     args = vars(parser.parse_args())
     batch = args.pop('batch')
     args['id_'] = args.pop('id')
     try:
         if batch:
             packet = json.load(sys.stdin)
-            result = preview_batch(args['repo'], args['state'], packet['jobs'], args['git'], args['latexdiff'], args['latexmk'], args['style'], packet.get('choices'))
+            result = preview_batch(args['repo'], args['state'], packet['jobs'], args['git'], args['latexdiff'], args['latexmk'], args['style'], packet.get('choices'), args['overlay'])
         else:
             if not all(args[name] for name in ('document', 'id_', 'version')):
                 parser.error('single preview requires --document, --id and --version')

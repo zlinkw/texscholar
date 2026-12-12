@@ -305,6 +305,8 @@ function createInlineReview(vscode, context, execute = run) {
     const previewRuns = new Map();
     let latestReviewState, latestReviewScope, chapterRun, chapterPending, chapterCache, chapterGeneration=0, questionLocations = new Map();
     const pdfSession = c => latestReviewScope?.repo === c.repo && latestReviewScope.owner === c.owner ? latestReviewState?.session : undefined;
+    const anchorText = () => config().get('reviewPDF.anchorText','revised');
+    const overlayFlag = () => anchorText()==='original' ? '--overlay-original' : '--overlay';
     const pdfKey = (c, session, id = c.id) => JSON.stringify([c.repo, c.owner, session, id]);
     const pdfNavigation = (c, session) => session && (pdfMetadata.get(pdfKey(c, session)) || context.workspaceState?.get('reviewPDFMeta', {})[pdfKey(c, session)]);
     const titleTranslations = new Map();
@@ -436,7 +438,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (shown && shown.getText() !== data.source.text) throw new Error('编辑区正在同步磁盘内容，请待同步后重新点击；没有覆盖任何内容。');
         return data;
     }
-    async function currentFromRecords(c, requireMatch = true) {
+    async function currentFromRecords(c, requireMatch = true, prepareDecision = !requireMatch) {
         const record = records.get(c.id);
         if (!record || record.c.repo !== c.repo || record.c.owner !== c.owner || record.c.version !== c.version ||
             requireMatch && !record.data.source_match) return requireMatch ? current(c) : readCurrent(c, false);
@@ -449,7 +451,7 @@ function createInlineReview(vscode, context, execute = run) {
         const text = source.toString('utf8').replace(/^\uFEFF/, '');
         const shown = vscode.workspace.textDocuments.find(doc => doc.uri.scheme === 'file' && sameFile(doc.uri.fsPath, path.join(c.repo, data.edit.file)));
         const revision = crypto.createHash('sha256').update(owner).digest('hex');
-        if (!requireMatch && !record.displayConflict && !data.excerpt_files?.length && revision !== data.sha256 && c.owner === '.codex-review/state.json' &&
+        if (prepareDecision && !record.displayConflict && !data.excerpt_files?.length && revision !== data.sha256 && c.owner === '.codex-review/state.json' &&
             ownerAfterWrite && owner.toString('utf8') === ownerAfterWrite && text === data.source.text && (!shown || !shown.isDirty && shown.getText() === text)) {
             // After a local metadata edit, one fresh packet serves both the new selection and its next decision.
             const scope = latestReviewScope;
@@ -1401,6 +1403,7 @@ function createInlineReview(vscode, context, execute = run) {
                 throw new Error('持久化回执与审核批次不一致；请核对事务状态。');
             durable=receipt;
             durablePending.add(attemptKey);
+            initialGuard?.onDurable?.();
             rememberDecisions(items,session);
             acceptedNotice(c,session,items.map(item=>({id:item.id,option:item.option,file:state.edits[item.id].file})));
             notified=true;
@@ -1855,7 +1858,8 @@ function createInlineReview(vscode, context, execute = run) {
                 for(const item of items) for(const file of acceptanceQuestionFiles(fresh,item.id)) if(typeof fresh.stage_sources?.[file]==='string') guardQuestions[file]=fresh.stage_sources[file];
                 for(const item of items) for(const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id]))
                     guardSources[file]=fresh.acceptance_sources ? fresh.acceptance_sources[file] : fresh.sources[file] ?? fresh.excerpt_sources?.[file];
-                const guard={state:fresh,sha256:fresh.sha256,sources:guardSources,questions:guardQuestions,snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
+                const guard={state:fresh,sha256:fresh.sha256,sources:guardSources,questions:guardQuestions,onDurable:run.onDurable,
+                    snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
                 return await exclusive(async release=>{
                     const completed=(saved,state)=>{
@@ -1930,7 +1934,7 @@ function createInlineReview(vscode, context, execute = run) {
         queueChanged();
         return Promise.resolve({queued:true});
     }
-    function enqueueExplicitAcceptance(items,session) {
+    function enqueueExplicitAcceptance(items,session,onDurable) {
         if (!items.length || !session || session!==batch) throw new Error('审核批次已变化；本次批量未执行。');
         const c=decisionContext(items[0]);
         if (!activeScope || !sameFile(activeScope.repo,c.repo) || activeScope.owner!==c.owner) throw new Error('项目已变化；本次批量未执行。');
@@ -1944,7 +1948,7 @@ function createInlineReview(vscode, context, execute = run) {
             seen.add(key);cleanBuffers(item,record.data.edit.file);
             return captureAcceptance({...item,option:input.option},session,record);
         });
-        const run={repo:c.repo,owner:c.owner,session,entries,atomic:true};for(const row of entries) acceptanceIntents.set(row.key,row);
+        const run={repo:c.repo,owner:c.owner,session,entries,atomic:true,onDurable};for(const row of entries) acceptanceIntents.set(row.key,row);
         waitingAcceptances.add(run);queueChanged();
         run.cancel=reason=>{if(run.started || run.cancelled)return;run.cancelled=reason;run.releaseWaiting?.();waitingAcceptances.delete(run);
             for(const row of entries) clearIntent(row);queueChanged();vscode.window.showWarningMessage(`${entries.map(row=>row.item.id).join('、')} 未接收：${reason}。`);run.progressDone?.();};
@@ -1953,6 +1957,48 @@ function createInlineReview(vscode, context, execute = run) {
                 subscription=token.onCancellationRequested(()=>run.cancel('已撤销待接收'));if(run.cancelled || token.isCancellationRequested){if(!run.cancelled)run.cancel('已撤销待接收');else run.progressDone();}});
         });
         return submitAcceptance(run).finally(()=>{waitingAcceptances.delete(run);queueChanged();run.progressDone?.();});
+    }
+    // The PDF identifies the card; only the active review supplies writable data.
+    async function pdfReview(meta, id, action, option, text) {
+        await startup;
+        const record=records.get(id), c=record?.c, session=meta.session;
+        const valid=()=>c && session && batch===session && sameFile(c.repo,meta.repo) && c.owner===meta.state &&
+            c.version===meta.versions[id] && records.get(id)===record && OPEN.has(record.data.edit.status);
+        if(!valid() || acceptPending(c,id)) throw new Error('该项已变化或正在接收，请核对审核状态并更新 PDF。');
+        trusted(c);
+        const data=record.data, selected=data.options.find(o=>o.label===meta.options[id]);
+        if(!selected || (meta.anchorText==='original'?data.original:selected.after)!==meta.quotes[id])
+            throw new Error('PDF 对应内容已变化，请更新 PDF。');
+        if(meta.pdf) pdfMetadata.set(pdfKey(c,session),meta.pdf.replace(/\.pdf$/i,'.json'));
+        if(action==='review') {
+            const fresh=await currentFromRecords(c,true,true);
+            if (!valid() || fresh.version!==c.version || fresh.original!==data.original ||
+                fresh.options.some(o=>!data.options.some(v=>v.label===o.label && v.after===o.after)))
+                throw new Error('审核内容已变化，请刷新后重新打开。');
+            return {original:fresh.original,options:fresh.options.map(({label,after,reason})=>({label,after,reason})),
+                notes:(fresh.edit.requests||[]).filter(n=>n.status==='open' && n.version===c.version).map(({option,text})=>({option,text}))};
+        }
+        const choice=data.options.find(o=>o.label===option);
+        if(!choice) throw new Error('方案已变化，未执行。');
+        if(action==='note') {
+            if(typeof text!=='string' || !text.trim()) throw new Error('请填写批注。');
+            if(durablePending.has(uncertaintyKey({...c,session}))) await waitForIdle();
+            if(!valid()) throw new Error('审核项已变化，批注未保存。');
+            const quote=choice.after;
+            const result=await exclusive(()=>saveNote(c,{side:'candidate',option,start:0,end:Array.from(quote).length,
+                quote,purpose:'revision'},text));
+            return {text:result.note.text};
+        }
+        if(action!=='accept') throw new Error('未知 PDF 审核操作。');
+        workbench.assertBatchSafe();
+        // Resolve at the same validated persistence frame as the workbench.
+        // The queued operation still owns card refresh, backup and PDF scheduling.
+        return new Promise((resolve,reject)=>{
+            enqueueExplicitAcceptance([{...c,option}],session,()=>resolve({accepted:true})).then(result=>{
+                if(result?.accepted?.includes(id)) resolve({accepted:true});
+                else reject(new Error('没有收到该项的接收回执，请核对审核状态。'));
+            },reject);
+        });
     }
     function feedbackRows(state) {
         return Object.entries(state.edits).flatMap(([id, edit]) => {
@@ -2300,7 +2346,8 @@ function createInlineReview(vscode, context, execute = run) {
             const result = JSON.parse(await fs.readFile(meta.comparison, 'utf8')), inputs = result.inputs;
             if (!inputs || inputs.source_only || !sameFile(result.navigation,navigation)) return;
             const cfg = config(), appearance = style();
-            if (reviewStyle.pdfKeys.some(key => inputs.style[key] !== appearance[key]) ||
+            if ((inputs.overlay==='original'?'original':'revised')!==anchorText() ||
+                reviewStyle.pdfKeys.some(key => inputs.style[key] !== appearance[key]) ||
                 inputs.commands[0] !== cfg.get('latexdiffPath') || inputs.commands.at(-1) !== cfg.get('latexmkPath')) return;
             const digest = raw => crypto.createHash('sha256').update(raw).digest('hex');
             const pending = orderedRecords().filter(row => row.c.repo === c.repo && row.c.owner === c.owner &&
@@ -2433,7 +2480,7 @@ function createInlineReview(vscode, context, execute = run) {
             const jobs = targets.map(target => ({document:target.document, id:target.item?.id || '', version:target.item?.version || '', source_only:target.sourceOnly}));
             pdfStatus(c, '正在更新 ' + jobs.length + ' 个 PDF 目标；可以继续审核');
             const output = await execute(cfg.get('pythonPath', 'python'), ['-X','utf8',path.join(__dirname,'review_pdf.py'),
-                '--batch','--repo',c.repo,'--state',c.owner,'--git',cfg.get('gitPath','git'),
+                '--batch',overlayFlag(),'--repo',c.repo,'--state',c.owner,'--git',cfg.get('gitPath','git'),
                 '--latexdiff',cfg.get('latexdiffPath'),'--latexmk',cfg.get('latexmkPath'),'--style',JSON.stringify(style())], c.repo, {jobs,choices});
             const results = JSON.parse(output);
             if (!valid()) throw new Error('PDF 构建期间审核批次或决定已变化，请重新核对。');
@@ -2455,6 +2502,7 @@ function createInlineReview(vscode, context, execute = run) {
         const needed = update ? targets : targets.filter((_,i) => !existing[i]);
         const results = await buildPDFTargets(c, needed);
         ensureCurrent();
+        for (const row of results) if (row.result?.pdf) require('./pdf_viewer').get(vscode)?.refresh(row.result.pdf);
         const failures = results.filter(row => row.error);
         const available = await Promise.all(targets.map(existingPDF));
         ensureCurrent();
@@ -2521,7 +2569,7 @@ function createInlineReview(vscode, context, execute = run) {
                     document && sameFile(run.document,document) && JSON.stringify(run.choices)===JSON.stringify(choices));
                 if (automatic) return automatic.task;
             }
-            const signature = JSON.stringify([c.owner,session,latestReviewState?.sha256,sourceOnly,compare ? c.id : null,
+            const signature = JSON.stringify([c.owner,session,latestReviewState?.sha256,sourceOnly,anchorText(),compare ? c.id : null,
                 records.get(c.id)?.data.edit.file,orderedRecords().map(row=>[row.c.id,row.c.version,selectedOption(row.c)]),style()]);
             const running = previewRuns.get(intentKey);
             if (!force && running?.signature === signature && running.intent === pdfIntents.get(intentKey)) return running.task;
@@ -2701,7 +2749,7 @@ function createInlineReview(vscode, context, execute = run) {
         return await vscode.window.withProgress({location: vscode.ProgressLocation.Notification,
             title: sourceOnly ? '编译正式源码 PDF（不应用未接收候选）' : automatic ? '接收后更新审核 PDF（后台，不阻塞下一项）' : '生成／更新完整论文审核 PDF'}, async () => {
             const result = JSON.parse(await execute(cfg.get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_pdf.py'),
-                '--repo', c.repo, '--state', c.owner, '--document', document, '--id', c.id, '--version', c.version,
+                overlayFlag(), '--repo', c.repo, '--state', c.owner, '--document', document, '--id', c.id, '--version', c.version,
                 '--git', cfg.get('gitPath', 'git'), '--latexdiff', cfg.get('latexdiffPath'), '--latexmk', cfg.get('latexmkPath'),
                 '--style', JSON.stringify(style()), ...(sourceOnly ? ['--source-only'] : []), ...(automatic ? ['--refresh-accepted','--wait-publication','--request-token',requestToken] : []), ...(requestFile ? ['--request-file', requestFile] :
                     ['--choices', JSON.stringify(Object.fromEntries(orderedRecords().filter(r => r.c.repo === c.repo).map(r => [r.c.id, {version: r.c.version, option: selectedOption(r.c)}])))])], c.repo));
@@ -2723,11 +2771,11 @@ function createInlineReview(vscode, context, execute = run) {
                 }
                 if (context.workspaceState) await context.workspaceState.update('reviewPDFMeta', saved);
             }
-            // A floating editor shares the source workbench/Workshop instance;
-            // reverse SyncTeX never opens a source editor in a separate workspace.
+            // Rebuilds refresh the existing viewer without revealing or scrolling it.
+            require('./pdf_viewer').get(vscode)?.refresh(result.pdf);
             const opened = openedPDFs.has(result.pdf) || context.workspaceState?.get('reviewPDFs', []).includes(result.pdf);
             if (!opened && openPDF) {
-                await require('./pdf_navigation').openFloating(vscode, vscode.Uri.file(result.pdf), true);
+                await require('./pdf_navigation').openFloating(vscode, vscode.Uri.file(result.pdf));
                 openedPDFs.add(result.pdf);
                 if (context.workspaceState) await context.workspaceState.update('reviewPDFs', [...new Set([...context.workspaceState.get('reviewPDFs', []), result.pdf])]);
             } else if (openPDF) vscode.window.showInformationMessage(sourceOnly ? '正式源码 PDF 已更新；不含未接收候选。' : result.reused_pdf ? '审核内容未变化，已复用核验后的 PDF，没有重新编译。'
@@ -3338,7 +3386,7 @@ function createInlineReview(vscode, context, execute = run) {
         throw new Error('未知审核操作。');
     });
     startup = enableReview().catch(error => {vscode.window.showErrorMessage(error.message);});
-    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records,
+    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview,
         headerSettled: root => {
             if (activeScope && sameFile(root, activeScope.repo))
                 return refresh(activeScope, false, true).catch(error => vscode.window.showErrorMessage('迁移后审核列表刷新失败：' + error.message));

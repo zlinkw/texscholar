@@ -2,7 +2,7 @@
   "name": "latex-writing-tools",
   "displayName": "TeXScholar · 本地论文写作与审核",
   "publisher": "local-research",
-  "version": "0.9.146",
+  "version": "0.9.147",
   "description": "本地 LaTeX 写作、逐处审核、批注返修、完整审核 PDF 与私有 GitHub 备份；自动配置，适配 Windows 11 / macOS。",
   "license": "MIT",
   "engines": {
@@ -25,6 +25,14 @@
     }
   },
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "texscholar.pdf",
+        "displayName": "TeXScholar PDF",
+        "selector": [{"filenamePattern": "*.[pP][dD][fF]"}],
+        "priority": "default"
+      }
+    ],
     "commands": [
       {
         "command": "localLatex.openFloatingPDF",
@@ -143,7 +151,7 @@
       },
       {
         "command": "localLatex.menu.viewPdf",
-        "title": "打开编译后的 PDF（右侧预览）",
+        "title": "打开编译后的 PDF（内置查看器）",
         "category": "LaTeX"
       },
       {
@@ -814,6 +822,20 @@
           "default": true,
           "scope": "window",
           "description": "默认自动翻译当前编辑区可见的待审卡片，包括原文、候选和关联问题；文字会发送给所选服务，默认 Bing。后台逐项处理，不预翻译整个项目，不自动重试失败。关闭后保留手动翻译按钮；译文不写回源文件或触发编译。"
+        },
+        "localLatex.pdf.openLocation": {
+          "type": "string",
+          "enum": ["floating", "current"],
+          "enumItemLabels": ["新建或复用第二个浮动窗口", "当前窗口"],
+          "default": "floating",
+          "description": "PDF 打开位置。默认将普通、正式和审核 PDF 放在同一个 VS Code 浮动窗口中。已打开的标签保留位置。"
+        },
+        "localLatex.reviewPDF.anchorText": {
+          "type": "string",
+          "enum": ["revised", "original"],
+          "enumItemLabels": ["修后内容", "原文"],
+          "default": "revised",
+          "description": "PDF 定位点正文。生成或更新审核 PDF 时，使用当前预览方案的修后内容或修改前原文排版。两种模式都可展开对照、保存批注和接收。"
         },
         "localLatex.reviewPDF.autoUpdateAfterAccept": {
           "type": "boolean",

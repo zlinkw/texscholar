@@ -1,0 +1,360 @@
+'use strict';
+// Use the PDF.js application shipped with Workshop, including its find controller,
+// text layer, toolbar, keyboard shortcuts, sidebar and page rendering queue.
+const host = acquireVsCodeApi();
+const send = message => host.postMessage(message);
+const byId = id => document.getElementById(id);
+const report = e => send({type:'error', message:e.message || String(e)});
+function reviewSidebar(container,view,redraw,state) {
+    const side=document.createElement('aside');
+    side.id='ts-sidebar'; side.hidden=true;
+    side.setAttribute('aria-label','修改对照');
+    side.innerHTML='<div class="ts-header"><strong id="ts-id"></strong>修改对照 <small id="ts-page"></small>'+
+        '<div id="ts-options"></div><button id="ts-close" aria-label="收起对照">×</button></div>'+
+        '<div id="ts-body"><section><h3>原文</h3><div class="ts-text" id="ts-before"></div></section>'+
+        '<section class="ts-candidate"><h3 id="ts-label"></h3><div class="ts-text" id="ts-after"></div></section>'+
+        '<section><h3>修改说明</h3><div id="ts-reason"></div></section>'+
+        '<section id="ts-history"></section></div>'+
+        '<footer><label for="ts-note">我的批注</label><textarea rows="2" placeholder="写下需要返修的地方…" id="ts-note"></textarea>'+
+        '<div id="ts-status" role="status"></div><div class="ts-actions"><button id="ts-save">保存批注</button>'+
+        '<button id="ts-accept">接收</button></div></footer>';
+    document.body.append(side);
+    const note=byId('ts-note'),save=byId('ts-save'),accept=byId('ts-accept'),status=byId('ts-status');
+    let pdf, card, choice, active, waiting, accepted=false;
+    const drafts=state.drafts ||= {};
+    function key() {return JSON.stringify([pdf.session,active.id,pdf.versions[active.id],choice.label]);}
+    function message(text,error=false) {
+        status.textContent=text;
+        status.classList.toggle('error',error);
+    }
+    function controls() {
+        const blocked=!card || !!waiting || accepted;
+        note.disabled=blocked;
+        save.disabled=blocked || !note.value.trim();
+        accept.disabled=blocked || !!note.value.trim();
+        accept.title=note.value.trim()?'请先保存或清空当前批注':'';
+        for(const b of byId('ts-options').children) b.disabled=blocked;
+        byId('ts-close').disabled=!!waiting && waiting.type!=='review';
+    }
+    const prose=s=>s.replace(/^[ \t]*%[^\r\n]*(?:\r?\n|$)/gm,'').trim()
+        .replace(/\x60\x60/g,'“').replace(/''/g,'”').replace(/([^\n])\r?\n(?=[^\r\n])/g,'$1 ');
+    function select(item) {
+        choice=item;
+        for(const b of byId('ts-options').children) b.setAttribute('aria-pressed',String(b.textContent===item.label));
+        byId('ts-label').textContent='修改稿 '+item.label;
+        byId('ts-after').textContent=prose(item.after) || '删除这段内容';
+        byId('ts-reason').textContent=item.reason || '暂无修改说明';
+        byId('ts-history').replaceChildren();
+        for(const n of card.notes) {
+            const row=document.createElement('p');
+            row.textContent=(n.option?'方案 '+n.option:'整项')+' · '+n.text;
+            byId('ts-history').append(row);
+        }
+        note.value=drafts[key()] || '';
+        accept.textContent='接收 '+item.label;
+        message(note.value?'已恢复此方案的批注草稿':'');
+        controls();
+    }
+    function request(type) {
+        const request=crypto.randomUUID();
+        waiting={type,request,id:active.id,option:choice?.label,generation:pdf.generation};
+        controls();
+        message({review:'正在核对候选…',accept:'正在接收…',note:'正在保存批注…'}[type]);
+        send({...waiting,...(type==='note'?{text:note.value}:{})});
+        if(type==='note') waiting.draft=key();
+    }
+    note.oninput=()=>{
+        if(note.value) drafts[key()]=note.value;
+        else delete drafts[key()];
+        host.setState(state);message('');controls();
+    };
+    side.addEventListener('keydown',e=>e.stopPropagation());
+    save.onclick=()=>request('note');
+    accept.onclick=()=>{
+        if(card.options.some(o=>drafts[JSON.stringify([pdf.session,active.id,pdf.versions[active.id],o.label])]?.trim()))
+            return message('另一方案有未保存的批注，请先保存或清空。',true);
+        request('accept');
+    };
+    function layout(show) {
+        if(side.hidden===!show) return;
+        side.hidden=!show;
+        container.style.right=show?'min(412px, 46vw)':'';
+        const scale=view.currentScaleValue;
+        if(['auto','page-width','page-fit'].includes(scale)) view.currentScaleValue=scale;
+        view.update();
+    }
+    byId('ts-close').onclick=()=>{active=card=choice=waiting=undefined;layout(false);redraw();};
+    function show(id,page) {
+        if(waiting && waiting.type!=='review') return;
+        active={id,page}; accepted=false;card=choice=undefined;
+        byId('ts-id').textContent=id;
+        byId('ts-page').textContent=page?'第 '+page+' 页':'';
+        byId('ts-options').replaceChildren();
+        byId('ts-body').hidden=true;
+        note.value='';accept.textContent='接收';
+        layout(true);redraw();request('review');
+    }
+    function receive(m) {
+        if(!waiting || waiting.request!==m.request || waiting.id!==m.id || waiting.generation!==m.generation ||
+            waiting.type!==m.action || waiting.option!==m.option) return;
+        const pending=waiting;
+        waiting=undefined;
+        if(m.generation!==pdf.generation) {
+            card=undefined;
+            if(!m.error && m.action==='note') {delete drafts[pending.draft];host.setState(state);note.value='';}
+            message((m.error || (m.action==='accept'?'已接收 '+m.option:'批注已保存'))+'。PDF 已更新，请重新点击编号。',!!m.error);
+            controls();return;
+        }
+        if(m.error) {message(m.error,true);controls();return;}
+        if(m.action==='review') {
+            card=m.result;
+            byId('ts-body').hidden=false;
+            byId('ts-body').scrollTop=0;
+            byId('ts-before').textContent=prose(card.original) || '在此处新增';
+            for(const item of card.options) {
+                const b=document.createElement('button');
+                b.textContent=item.label;b.onclick=()=>select(item);
+                byId('ts-options').append(b);
+            }
+            select(card.options.find(o=>o.label===pdf.options[m.id]));
+        } else if(m.action==='note') {
+            delete drafts[pending.draft];host.setState(state);
+            card.notes.push({option:m.option,text:m.result.text});
+            select(choice);
+            message(m.id+' · 方案 '+m.option+' 批注已保存');
+        } else if(m.result.accepted) {
+            accepted=true;
+            message(m.id+' · 已接收 '+m.option);
+        }
+        controls();
+    }
+    return {show,receive,active:()=>active?.id,update(msg){
+        if(active && !accepted) {
+            if(waiting?.type==='review') waiting=undefined;
+            if(!waiting) {
+                card=undefined;
+                message('PDF 已更新，请重新点击编号核对。',true);
+                controls();
+            }
+        }
+        pdf={session:msg.session,versions:msg.versions,options:msg.options,generation:msg.generation};
+    }};
+}
+async function start() {
+    const {dist,viewer} = byId('ts-client').dataset;
+    await import(dist+'/legacy/build/pdf.mjs');
+    const script = await fetch(dist+'/legacy/build/pdf.worker.mjs');
+    if (!script.ok) throw Error('无法读取本地 PDF.js 工作线程。');
+    const url = URL.createObjectURL(new Blob([await script.text()], {type:'text/javascript'}));
+    const worker = new Worker(url,{type:'module'});
+    document.addEventListener('webviewerloaded',()=>{
+        window.PDFViewerApplicationOptions.setAll({
+            workerPort:worker, workerSrc:url, defaultUrl:'',disablePreferences:true,
+            disableHistory:true,enableScripting:false,annotationEditorMode:-1,
+            cMapUrl:dist+'/cmaps/',standardFontDataUrl:dist+'/standard_fonts/',
+            wasmUrl:dist+'/wasm/',iccUrl:dist+'/iccs/'
+        });
+    },{once:true});
+    // Only the extension host can associate a document with its review metadata.
+    window.addEventListener('drop',e=>{e.stopImmediatePropagation(); e.preventDefault();},true);
+    await import(viewer);
+    const app = window.PDFViewerApplication;
+    await app.initializedPromise;
+    const view = app.pdfViewer, bus = app.eventBus, container = byId('viewerContainer');
+    byId('toolbarContainer').parentElement.classList.remove('hide');
+    container.style.top='var(--toolbar-height, 32px)';
+    const style = document.createElement('style');
+    style.textContent = [
+        'body{padding:0;overflow:hidden}#viewerContainer:not(.pdfPresentationMode){transition-property:inset-inline-start}',
+        '.ts-layer{position:absolute;inset:0;pointer-events:none;z-index:5}',
+        '.ts-highlight{position:absolute;background:#4285f526;box-shadow:inset 2px 0 #2866bb88}',
+        '.ts-index{position:absolute;display:flex;flex-direction:column;gap:1px;align-items:center;pointer-events:auto}',
+        '.ts-index.expanded{z-index:2;max-height:180px;overflow:auto;background:white;box-shadow:0 3px 8px #0003}',
+        '.ts-index:not(.expanded)>button+button{display:none}',
+        '.ts-highlight.active{background:#4085f544;box-shadow:inset 3px 0 #205aad}',
+        '#ts-sidebar{position:fixed;z-index:10;right:0;top:var(--toolbar-height,32px);width:min(412px,46vw);bottom:0;color:#263246;background:#f7f9fc;border-left:1px solid #cdd6e5;box-shadow:-3px 0 14px #19284b10;font:13px/1.5 system-ui,sans-serif;flex-direction:column;overflow:auto;overflow-wrap:anywhere}',
+        '#ts-sidebar:not([hidden]){display:flex}#ts-sidebar *{box-sizing:border-box}',
+        '#ts-sidebar button{cursor:pointer;padding:4px 10px;border:1px solid #cbd7e8;background:white;border-radius:5px;font:13px system-ui;color:#334968}',
+        '#ts-sidebar button:hover:enabled{border-color:#205aad}#ts-sidebar button:disabled{opacity:.55;cursor:default}',
+        '#ts-sidebar button[aria-pressed=true],#ts-sidebar #ts-accept,#ts-id{background:#205aad;color:white;border-color:#205aad}',
+        '#ts-id{padding:1px 7px;border-radius:5px}.ts-header,.ts-actions,#ts-options{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+        '.ts-header{background:white;padding:10px 14px;border-bottom:1px solid #dee5ee;font-weight:600;font-size:14px}#ts-page{font-weight:400;color:#64748b}#ts-options{margin-left:auto}',
+        '#ts-sidebar #ts-close{font-size:16px;border:none;padding:1px 5px}#ts-body{flex:auto;overflow:auto;min-height:75px;padding:4px 10px}',
+        '#ts-body section{padding:8px}#ts-body h3,#ts-sidebar label{font:600 12px system-ui;color:#53667e;margin:0 0 5px}',
+        '#ts-body h3{border-left:3px solid #9cabbc;padding-left:6px}#ts-body #ts-label{color:#205aad;border-color:#205aad}',
+        '#ts-body .ts-text{font:14px/1.36 Georgia,serif;white-space:pre-wrap;color:#485468}#ts-body .ts-candidate{border-radius:7px;background:#e8f1ff}#ts-body #ts-after{color:#133e78}',
+        '#ts-history:empty{display:none}#ts-history p{border-top:1px solid #dae2ee;margin:0;padding:6px 0;white-space:pre-wrap}',
+        '#ts-sidebar footer{padding:10px 16px;border-top:1px solid #d9e2ef}#ts-note{display:block;margin:5px 0;width:100%;font:13px/1.45 system-ui;resize:vertical;background:white;color:#24354f;padding:7px 10px;border:1px solid #bfcee5;border-radius:6px}',
+        '#ts-status{color:#12624d;font-size:12px;min-height:18px}#ts-status.error{color:#af2e23}.ts-actions{justify-content:flex-end;padding-top:4px}',
+        '.ts-index button{pointer-events:auto;cursor:pointer;color:white;background:#205aad;border:0;border-radius:4px;padding:2px 4px;font:600 11px system-ui}',
+        '.ts-index button.deleted{background:#a53827}',
+        '.ts-index button:hover,.ts-index button:focus-visible{outline:2px solid #ffad36}',
+        '.ts-tool{font:12px system-ui;color:var(--main-color);background:transparent;cursor:pointer;border:none;padding:3px 6px;border-radius:4px}',
+        '.ts-tool:hover,.ts-tool[aria-pressed=true]{background:#4285f532}',
+        '.ts-pin{position:absolute;background:#ffb62d88;width:28px;height:16px;border:2px solid #ac5800;pointer-events:none;border-radius:4px;z-index:6}',
+        '#openFile,#secondaryOpenFile,#openFileButton,#secondaryOpenFileButton{display:none!important}'
+    ].join('\n');
+    document.head.append(style);
+    let hash, generation, pages={}, quotes={}, loading=false;
+    const state=host.getState() || {};
+    const sidebar=reviewSidebar(container,view,redraw,state);
+    const tool=(label,click)=>{
+        const b=document.createElement('button');
+        b.className='ts-tool'; b.textContent=label; b.hidden=true;
+        b.addEventListener('click',click);
+        byId('toolbarViewerRight').prepend(b);
+        return b;
+    };
+    const pair=tool('',()=>send({type:'switch'}));
+    const compare=tool('方案',()=>sidebar.show(compare.dataset.id));
+    const toggle=tool('批注',()=>{
+        state.hidden=!state.hidden;
+        host.setState(state);
+        redraw();
+    });
+    function point(page,x,y) {
+        const vp=page.viewport;
+        const [left,top]=vp.convertToViewportPoint(x,vp.viewBox[3]-y);
+        return [100*left/vp.width,100*top/vp.height];
+    }
+    // A TeX line can also be credited with a template header, author list or
+    // adjacent paragraph. Paint only a unique quote on the indicated page.
+    const normalize=s=>s.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
+    function textRuns(div) {
+        const runs=[];
+        let text='';
+        for(const span of div.querySelectorAll('.textLayer span:not(:has(span))')) {
+            const part=normalize(span.textContent);
+            if(!part) continue;
+            runs.push({span,start:text.length,end:text.length+part.length});
+            text+=part;
+        }
+        return quote=>{
+            const value=normalize(quote.replace(/^[ \t]*%[^\n]*/gm,'').replace(/\\[A-Za-z@]+\*?/g,''));
+            const at=text.indexOf(value);
+            if(!value || at<0 || text.indexOf(value,at+1)>=0)return [];
+            return runs.filter(r=>r.start<at+value.length && r.end>at).map(r=>r.span.getBoundingClientRect());
+        };
+    }
+    function draw(page) {
+        const div=page.div;
+        div.querySelector('.ts-layer')?.remove();
+        const items=pages[page.id];
+        if (state.hidden || !items || !div.isConnected) return;
+        const layer=document.createElement('div');
+        layer.className='ts-layer';
+        const rows=[], drawn=new Set(), find=textRuns(div), box=div.getBoundingClientRect();
+        for(const m of items) {
+            if(drawn.has(m.id))continue;
+            drawn.add(m.id);
+            const rects=m.deleted||m.inserted?[]:find(quotes[m.id]);
+            for(const rect of sidebar.active() && m.id!==sidebar.active()?[]:rects) {
+                const bar=document.createElement('div');
+                bar.className='ts-highlight'+(m.id===sidebar.active()?' active':'');
+                Object.assign(bar.style,{left:100*(rect.left-box.left)/box.width+'%',top:100*(rect.top-box.top)/box.height+'%',
+                    width:100*rect.width/box.width+'%',height:100*rect.height/box.height+'%'});
+                layer.append(bar);
+            }
+            if(!m.first) continue;
+            const [x,y]=point(page,m.x,m.y);
+            const left=x<45?0:100;
+            const top=rects.length?100*(rects[0].top-box.top)/box.height:y;
+            let row=rows.find(r=>Math.abs(r.top-top)*page.viewport.height<1900 && Math.abs(r.left-left)<8);
+            if (!row) {
+                const group=document.createElement('div');
+                group.className='ts-index';
+                Object.assign(group.style,{[left?'right':'left']:'3px',top:top+'%'});
+                layer.append(group);
+                rows.push(row={top,left,group});
+            }
+            const b=document.createElement('button');
+            b.textContent=(m.deleted?'删 ':m.inserted?'增 ':'')+m.id;
+            b.dataset.reviewId=m.id;
+            b.title='打开审核项 '+m.id+'，查看或添加批注';
+            if(m.deleted)b.className='deleted';
+            b.onclick=()=>{row.group.classList.remove('expanded');sidebar.show(m.id,page.id);};
+            row.group.append(b);
+        }
+        for(const {group,top} of rows) if(group.childElementCount>1) {
+            const more=document.createElement('button');
+            more.textContent=group.childElementCount+' 项';
+            more.title='展开同一位置的修改';
+            if(top>50) {group.style.top='';group.style.bottom=(100-top)+'%';group.style.flexDirection='column-reverse';}
+            more.className='ts-more';
+            more.onclick=()=>group.classList.toggle('expanded');
+            group.prepend(more);
+        }
+        div.append(layer);
+    }
+    function redraw() {
+        toggle.setAttribute('aria-pressed',String(!state.hidden));
+        for(const page of view.getCachedPageViews()) draw(page);
+    }
+    bus.on('pagerendered',e=>draw(e.source));
+    bus.on('textlayerrendered',e=>draw(view.getPageView(e.pageNumber-1)));
+    bus.on('updateviewarea',()=>{
+        if (loading || !hash || !view.pagesCount) return;
+        const page=view.getPageView(view.currentPageNumber-1);
+        Object.assign(state,{page:page.id,scale:view.currentScaleValue,
+            top:(container.scrollTop-page.div.offsetTop)/page.div.offsetHeight,
+            left:container.scrollLeft/container.scrollWidth});
+        host.setState(state);
+    });
+    function locate(record) {
+        const page=view.getPageView(record.page-1);
+        if(!page) throw Error('PDF 页码已变化，请重新定位。');
+        view.currentPageNumber=record.page;
+        const [x,y]=point(page,record.x,record.y);
+        container.scrollTop=page.div.offsetTop+page.div.offsetHeight*y/100-container.clientHeight/3;
+        container.scrollLeft=page.div.offsetLeft+page.div.offsetWidth*x/100-container.clientWidth/2;
+        container.querySelector('.ts-pin')?.remove();
+        const pin=document.createElement('div');
+        pin.className='ts-pin'; pin.style.left=x+'%';pin.style.top=y+'%';
+        page.div.append(pin);
+        pin.animate([{opacity:1},{opacity:0}],{duration:1800}).onfinish=()=>pin.remove();
+    }
+    container.addEventListener('dblclick',e=>{
+        if(loading || e.target.closest('button,a'))return;
+        const div=e.target.closest('.page');
+        if(!div)return;
+        const page=Number(div.dataset.pageNumber),vp=view.getPageView(page-1).viewport;
+        const box=div.getBoundingClientRect();
+        const [x,y]=vp.convertToPdfPoint(e.clientX-box.left,e.clientY-box.top);
+        send({type:'reverse',page,x,y:vp.viewBox[3]-y,hash});
+    });
+    async function open(msg) {
+        loading=true;
+        hash=msg.hash;generation=msg.generation;pages={};quotes=msg.quotes || {};
+        sidebar.update(msg);
+        toggle.hidden=!msg.quotes; pair.hidden=!msg.paired;
+        toggle.title='定位点显示'+(msg.anchorText==='original'?'原文':'修后内容');
+        compare.hidden=!msg.compare || !msg.quotes;
+        compare.textContent=msg.compare+' · 对照';
+        compare.dataset.id=msg.compare;
+        pair.textContent=msg.review?'原版':'审核版';
+        const initialized=new Promise(resolve=>bus.on('documentinit',resolve,{once:true}));
+        await app.open({data:new Uint8Array(msg.bytes),filename:msg.filename});
+        await initialized;
+        if(state.scale) view.currentScaleValue=state.scale;
+        if(state.page) {
+            view.currentPageNumber=Math.min(view.pagesCount,state.page);
+            const div=view.getPageView(view.currentPageNumber-1).div;
+            container.scrollTop=div.offsetTop+state.top*div.offsetHeight;
+            container.scrollLeft=state.left*container.scrollWidth;
+        }
+        loading=false;
+        send({type:'loaded',hash,generation});
+    }
+    let pending=Promise.resolve();
+    window.addEventListener('message',e=>{
+        const msg=e.data;
+        if(msg.type==='result') {sidebar.receive(msg);return;}
+        pending=pending.then(async()=>{
+            if(msg.type==='pdf') await open(msg);
+            else if(msg.generation===generation && msg.type==='marks') {pages=msg.pages;redraw();}
+            else if(msg.hash===hash && msg.type==='locate') locate(msg.record);
+        }).catch(report);
+    });
+    send({type:'ready'});
+}
+start().catch(report);

@@ -20,6 +20,16 @@ function fixture(initial = {}) {
     const context = {globalState: {get: (k, fallback) => state.has(k) ? structuredClone(state.get(k)) : fallback, update: async (k, v) => state.set(k, structuredClone(v))}};
     return {vscode, context, values, writes};
 }
+test('upgrade the former Workshop default and preserve unrelated associations',async()=>{
+    const key='workbench.editorAssociations';
+    const before={'*.pdf':'latex-workshop-pdf-hook','*.PDF':'other','*.typ':'typst-viewer'};
+    const f=fixture({[':'+key]:before});
+    const row=require('./writing-presets.json').settings.find(r=>r.key===key);
+    await apply(f.vscode,f.context,[row]);
+    assert.deepEqual(f.values.get(':'+key),{...before,'*.pdf':'texscholar.pdf'});
+    await restore(f.vscode,f.context);
+    assert.deepEqual(f.values.get(':'+key),before);
+});
 test('clean import, repeat import, language scope and selective restore preserve unrelated settings', async () => {
     const f = fixture({':tinymist.exportPdf': 'onSave', ':http.proxy': 'private-user-choice', ':editor.fontSize': 18});
     const rows = [{key: 'editor.fontSize', language: 'latex', value: 16}, {key: 'latex-workshop.view.pdf.zoom', value: 'page-width'},

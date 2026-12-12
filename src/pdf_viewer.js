@@ -1,0 +1,270 @@
+'use strict';
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {Worker} = require('node:worker_threads');
+const {createHash, randomUUID} = require('node:crypto');
+const {promisify} = require('node:util');
+const execute = promisify(require('node:child_process').execFile);
+const {samePath, environment} = require('./tools');
+const TYPE = 'texscholar.pdf';
+const sessions = new WeakMap();
+const get = vscode => sessions.get(vscode);
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const generated = file => /[\\/]\.latex-build[\\/]review-diff[\\/]current[\\/].+-(review|source)\.pdf$/i.test(file);
+function inside(root, file) {
+    const rel = path.relative(root, file);
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+async function metadata(file, hash) {
+    if (!generated(file)) return;
+    const name = file.replace(/\.pdf$/i,'.json');
+    const info = await fs.lstat(name);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error('导航文件不是普通文件。');
+    const meta = JSON.parse(await fs.readFile(name,'utf8'));
+    if (!samePath(meta.pdf,file) || meta.pdf_digest !== hash) throw new Error('PDF 和审核信息版本不一致，请重新更新。');
+    return meta;
+}
+
+// The declared Workshop dependency ships a matching viewer, PDF.js, worker,
+// translations, CMaps and fonts. Use these local assets together, without
+// modifying Workshop or exposing the paper directory to webview scripts.
+async function viewerHTML(vscode, panel, workshop) {
+    const dir = path.join(workshop.extensionPath,'viewer');
+    const dist = path.join(workshop.extensionPath,'node_modules','pdfjs-dist');
+    const web = panel.webview, asUri = file => web.asWebviewUri(vscode.Uri.file(file)).toString();
+    const uri = (...parts) => asUri(path.join(...parts));
+    web.options = {enableScripts:true, localResourceRoots:[dir,dist,__dirname].map(p=>vscode.Uri.file(p))};
+    const html = await fs.readFile(path.join(dir,'viewer.html'),'utf8');
+    if (!html.includes('id="viewerContainer"') || !html.includes('id="toolbarViewerRight"'))
+        throw new Error('当前 LaTeX Workshop 查看器结构不兼容，请使用“重新打开方式”选择 Workshop。');
+    const nonce = randomUUID(), src = web.cspSource;
+    const head = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src '+ "'none'; "+
+        'script-src '+src+" 'nonce-"+nonce+"' 'wasm-unsafe-eval'; worker-src blob:; style-src "+src+" 'unsafe-inline'; "+
+        'font-src '+src+' data: blob:; img-src '+src+' blob: data:; connect-src '+src+" blob:; base-uri 'none'; form-action 'none'"+'">'+
+        '<link rel="resource" type="application/l10n" href="'+uri(dir,'locale','locale.json')+'">'+
+        '<link rel="stylesheet" href="'+uri(dir,'viewer.css')+'">'+
+        '<link rel="stylesheet" href="'+uri(dir,'latexworkshop.css')+'">'+
+        '<script id="ts-client" type="module" nonce="'+nonce+'" data-dist="'+asUri(dist)+'" data-viewer="'+uri(dir,'viewer.mjs')+'" src="'+uri(__dirname,'pdf_viewer_client.js')+'"></script>';
+    return html.replace(/<head>[\s\S]*?<\/head>/i,()=>'<head>'+head+'</head>');
+}
+
+function groupFor(groups, known, layout) {
+    if (known && groups.includes(known)) return known;
+    // VS Code numbers editor groups in grid order, main window first.
+    function leaves(node) {return node.groups?.reduce((n,g)=>n+leaves(g),0) || 1;}
+    if (layout?.groups) return groups.find(g=>g.viewColumn>leaves(layout));
+}
+
+function activate(context, vscode) {
+    const workshop = vscode.extensions.getExtension('james-yu.latex-workshop');
+    const nav = require('./pdf_navigation');
+    const groups = vscode.window.tabGroups;
+    const entries = new Set(), opening = new Set();
+    let floatingGroup, reviewAction, serial = Promise.resolve();
+    const queue = fn => {
+        const task = serial.then(fn,fn);
+        serial = task.catch(()=>{});
+        return task;
+    };
+    const report = err => vscode.window.showErrorMessage('PDF 查看器：'+err.message);
+    const command = (id,...args)=>vscode.commands.executeCommand(id,...args);
+    const floating = ()=>vscode.workspace.getConfiguration('localLatex').get('pdf.openLocation','floating')==='floating';
+    const tabFor = file => groups.all.flatMap(g=>g.tabs).find(t=>t.input?.viewType===TYPE && samePath(file,t.input.uri.fsPath));
+    const entryFor = file => [...entries].find(e=>samePath(e.file,file));
+    const target = async () => groupFor(groups.all, floatingGroup, await command('vscode.getEditorLayout'));
+    async function place(file, group) {
+        const tab = tabFor(file);
+        if (!tab || tab.group===group) return;
+        if (groups.activeTabGroup.activeTab !== tab) throw new Error('活动标签已变化，未移动其他编辑器。');
+        if (group) await command('moveActiveEditor',{to:'position',by:'group',value:group.viewColumn});
+        else await command('workbench.action.moveEditorToNewWindow');
+        const moved = tabFor(file);
+        if (!moved || moved.group===tab.group || (group && moved.group!==group))
+            throw new Error('未能将 PDF 移入目标窗口，请检查编辑器布局。');
+        floatingGroup=moved.group;
+    }
+    async function open(files,{check=()=>{},activate=false,existingOnly=false,floating:force=false}={}) {
+        return queue(async()=>{
+            if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
+            const detach = force || floating();
+            let anchor = detach ? await target() : groups.activeTabGroup;
+            for (const file of files) {
+                if (!/\.pdf$/i.test(file)) throw new Error('请选择本地 PDF。');
+                await fs.access(file);
+                check();
+                const existing=tabFor(file);
+                if (!existing && existingOnly) throw new Error('目标 PDF 标签已关闭。');
+                if (existing && !activate && !force) continue;
+                const uri = vscode.Uri.file(file);
+                opening.add(uri.fsPath);
+                try {
+                    await command('vscode.openWith',uri,TYPE,{viewColumn:existing?.group.viewColumn ?? anchor?.viewColumn ?? groups.activeTabGroup.viewColumn,preview:false});
+                    check();
+                    if (detach && (!existing || force)) {
+                        await place(uri.fsPath,anchor);
+                        anchor=tabFor(file)?.group;
+                    }
+                } finally {opening.delete(uri.fsPath);}
+            }
+        });
+    }
+    async function locate(file, record, hash, isCurrent=()=>true) {
+        const entry = entryFor(file);
+        if (!entry) throw new Error('PDF 已关闭。');
+        if (!isCurrent()) return;
+        entry.pending={record,hash,isCurrent};
+        await entry.deliver();
+    }
+    async function sync(args) {
+        const exe=vscode.workspace.getConfiguration('latex-workshop').get('synctex.path','synctex');
+        const {stdout}=await execute(exe,args,{env:environment(),windowsHide:true});
+        return stdout;
+    }
+    async function compiled(uri, jump) {
+        const editor=vscode.window.activeTextEditor;
+        if (!jump && uri?.scheme==='file' && /\.pdf$/i.test(uri.fsPath)) return open([uri.fsPath],{activate:true});
+        await workshop.activate();
+        const {lw}=nav.workshopModule(workshop,'lw.js');
+        await lw.root.find();
+        const root=(lw.root.subfiles.path && vscode.workspace.getConfiguration('latex-workshop').get('latex.rootFile.useSubFile')) ?
+            lw.root.subfiles.path : lw.root.file.path;
+        if (!root) throw new Error('没有找到 LaTeX 主文档。');
+        const file=lw.file.getPdfPath(root);
+        await open([file],{activate:true});
+        if (jump) {
+            if (!editor || editor.document.isDirty) throw new Error('请先保存需定位的源码。');
+            const pos=editor.selection.active, hash=digest(await fs.readFile(file));
+            const result=await sync(['view','-i',(pos.line+1)+':'+pos.character+':'+editor.document.fileName,'-o',file]);
+            await locate(file,nav.parseSync(result),hash);
+        }
+    }
+
+    async function returnToSource(entry,msg) {
+        const {file,hash,meta}=entry;
+        if (!vscode.workspace.isTrusted || hash!==msg.hash || hash!==digest(await fs.readFile(file)))
+            throw new Error('PDF 已更新，请重新定位。');
+        const root=vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))?.uri.fsPath;
+        if (!root) throw new Error('请在对应论文工作区定位。');
+        if (!Number.isInteger(msg.page)||msg.page<1||![msg.x,msg.y].every(Number.isFinite)) throw new Error('无效的反向定位坐标。');
+        const compiled=meta?.compiled_pdf || file;
+        if (!inside(root,compiled) || !inside(await fs.realpath(root),await fs.realpath(compiled))) throw new Error('定位文件越出工作区。');
+        const result=await sync(['edit','-o',msg.page+':'+msg.x+':'+msg.y+':'+compiled]);
+        const match=/^Input:(.+)\r?\nLine:(\d+)/m.exec(result);
+        if (!match) throw new Error('此处没有 SyncTeX 源码位置。');
+        let name=path.resolve(path.dirname(compiled),match[1].trim()),line=Number(match[2]),mapped;
+        if (meta) {
+            mapped=Object.entries(meta.reverse).find(([p])=>samePath(p,name))?.[1];
+            if (!mapped || !mapped.lines[line-1]) throw new Error('此处没有可靠的反向映射。');
+            name=mapped.file;line=mapped.lines[line-1];
+        }
+        if (!/\.tex$/i.test(name)||!inside(root,name)||!inside(await fs.realpath(root),await fs.realpath(name)))
+            throw new Error('此处没有项目内 TeX 源码。');
+        const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(name));
+        const pos=mapped ? doc.positionAt(nav.sourcePosition(doc.getText(),line,mapped.source_digest)) : new vscode.Position(line-1,0);
+        if (hash!==entry.hash || doc.isDirty) throw new Error('PDF 或源码已变化。');
+        const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false});
+        editor.selection=new vscode.Selection(pos,pos);
+        editor.revealRange(new vscode.Range(pos,pos),vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }
+
+    async function resolveCustomEditor(doc,panel) {
+        const file=doc.uri.fsPath;
+        const entry={file,panel,ready:false,revision:0};
+        entries.add(entry);
+        const send=msg=>panel.webview.postMessage(msg);
+        entry.deliver=async()=>{
+            const p=entry.pending;
+            if (!p || !entry.ready || !panel.visible) return;
+            if (entry.hash!==p.hash) {await reload();return;}
+            entry.pending=null;
+            if (p.isCurrent()) await send({type:'locate',hash:p.hash,record:p.record});
+        };
+        async function reload() {
+            const revision=++entry.revision;
+            if (!panel.visible || !entry.connected) {entry.changed=true;return;}
+            const bytes=await fs.readFile(file),hash=digest(bytes);
+            if (entry.revision!==revision) return;
+            const meta=await metadata(file,hash);
+            if (entry.revision!==revision) return;
+            entry.changed=false;
+            if (entry.hash===hash && entry.meta?.comparison===meta?.comparison) {
+                if (entry.pending && entry.pending.hash!==hash) {entry.pending=null;throw new Error('PDF 定位请求已过期。');}
+                return;
+            }
+            entry.worker?.terminate();
+            const generation=randomUUID();
+            Object.assign(entry,{hash,meta,ready:false,generation});
+            await send({type:'pdf',hash,generation,bytes:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length),
+                filename:path.basename(file),review:/-review\.pdf$/i.test(file)&&generated(file),paired:generated(file),
+                quotes:meta?.quotes,compare:meta?.compare_id,anchorText:meta?.anchorText,
+                session:meta?.session,versions:meta?.versions,options:meta?.options});
+            if (!meta?.marks?.length || entry.generation!==generation || !entries.has(entry)) return;
+            const worker=entry.worker=new Worker(path.join(__dirname,'pdf_marks.js'),{workerData:{
+                texscholarMarks:true, ranges:meta.marks,base:path.dirname(meta.document),
+                parser:path.join(workshop.extensionPath,'out/src/locate/synctex/synctexjs.js'),
+                sync:file.replace(/\.pdf$/i,'.synctex.gz'),digest:meta.synctex_digest}});
+            worker.once('message',pages=>{if (entry.worker===worker) send({type:'marks',hash,generation,pages});});
+            worker.once('error',report);
+        }
+        entry.refresh=()=>reload().catch(report);
+        const watch=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(file),path.basename(file)));
+        function changed(uri) {if(samePath(uri.fsPath,file))reload().catch(report);}
+        watch.onDidCreate(changed);watch.onDidChange(changed);
+        panel.onDidDispose(()=>{entry.revision++;entries.delete(entry);watch.dispose();entry.worker?.terminate();});
+        panel.onDidChangeViewState(()=>{
+            if (panel.visible && entry.changed) reload().catch(report);
+            else entry.deliver().catch(report);
+        });
+        async function sidebar(msg) {
+            const {meta,generation}=entry, {id,option,type,request}=msg;
+            const reply=body=>send({type:'result',generation:msg.generation,request,id,option,action:type,...body});
+            try {
+                if(!reviewAction) throw new Error('审核服务尚未就绪，请稍后重试。');
+                if(!vscode.workspace.isTrusted || !panel.visible || generation!==msg.generation ||
+                    !meta?.marks?.some(m=>m.id===id) || !inside(meta.repo,file) || !inside(meta.repo,meta.document) ||
+                    !samePath(file,path.join(path.dirname(meta.document),'.latex-build','review-diff','current',path.parse(meta.document).name+'-review.pdf')))
+                    throw new Error('审核 PDF 或项目已变化，请重新打开定位点。');
+                const [raw,current]=await Promise.all([fs.readFile(file),metadata(file,entry.hash)]);
+                if(entry.generation!==generation || digest(raw)!==entry.hash || current.comparison!==meta.comparison ||
+                    current.session!==meta.session || current.versions[id]!==meta.versions[id])
+                    throw new Error('PDF 已更新，请重新打开定位点。');
+                const result=await reviewAction(meta,id,type,option,msg.text);
+                return reply({result});
+            } catch(e) {
+                return reply({error:e.decisionUnknown?'接收结果待核对，请勿重复提交。'+e.message:e.message});
+            }
+        }
+        panel.webview.onDidReceiveMessage(async msg=>{
+            try {
+                if(msg.type==='ready') {
+                    entry.connected=true;entry.hash=undefined;
+                    await reload();
+                } else if(msg.type==='loaded' && msg.generation===entry.generation) {
+                    entry.ready=true;await entry.deliver();
+                } else if(msg.type==='error') throw new Error(msg.message);
+                else if(['review','accept','note'].includes(msg.type)) await sidebar(msg);
+                else if(msg.type==='reverse') await returnToSource(entry,msg);
+                else if(msg.type==='switch' && generated(file)) {
+                    const sibling=file.replace(/-(review|source)\.pdf$/i,(_,mode)=>mode==='review'?'-source.pdf':'-review.pdf');
+                    try {await fs.access(sibling);} catch(e){if(e.code!=='ENOENT')throw e;throw new Error('请先在审核页生成另一版 PDF。');}
+                    await open([sibling],{activate:true});
+                }
+            } catch(e) {report(e);}
+        });
+        panel.webview.html=await viewerHTML(vscode,panel,workshop);
+        if (!opening.has(file) && floating()) {
+            queue(async()=>{
+                if (!panel.active || !entries.has(entry)) return;
+                await place(file,await target());
+            }).catch(report);
+        }
+    }
+    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),bindReview:handler=>{reviewAction=handler;}});
+    context.subscriptions.push(
+        vscode.window.registerCustomEditorProvider(TYPE,{openCustomDocument:uri=>({uri,dispose(){}}),resolveCustomEditor},
+            {webviewOptions:{retainContextWhenHidden:true},supportsMultipleEditorsPerDocument:false}),
+        vscode.commands.registerCommand('localLatex.viewCompiledPDF',uri=>compiled(uri,false)),
+        vscode.commands.registerCommand('localLatex.syncCompiledPDF',uri=>compiled(uri,true)));
+}
+module.exports={activate,get,groupFor};

@@ -116,7 +116,7 @@ async function execute(vscode, context, root, operation, hasAuthority) {
         const info=await fs.lstat(file);if(!info.isFile()||info.isSymbolicLink())throw new Error('PDF 不是普通文件。');
         const realRoot=await fs.realpath(root),realFile=await fs.realpath(file),realRelative=path.relative(realRoot,realFile);
         if(!realRelative||realRelative==='..'||realRelative.startsWith('..'+path.sep)||path.isAbsolute(realRelative))throw new Error('PDF 实际路径越出项目。');
-        await vscode.commands.executeCommand('latex-workshop.view',vscode.Uri.file(file));
+        await vscode.commands.executeCommand('localLatex.viewCompiledPDF',vscode.Uri.file(file));
         return {status:'completed',file};
     }
     if(operation.action==='locate_question'){

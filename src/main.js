@@ -1,6 +1,7 @@
 'use strict';
 let reviewHost;
 exports.activate = async context => {
+    require('./pdf_viewer').activate(context, require('vscode'));
     require('./quick_actions').activate(context);
     try {reviewHost = await require('./review_host_bridge').activate(context);}
     catch (error) {require('vscode').window.showErrorMessage('审核宿主登记失败，外置状态的受控源码写入不可用：' + error.message);}
@@ -17,6 +18,7 @@ exports.activate = async context => {
     const writing = require('./writing').activate(context, undefined, mcp.ready);
     const pdf = require('./pdf_navigation').activate(context);
     const inline = require('./inline_review').activate(context);
+    require('./pdf_viewer').get(require('vscode')).bindReview(inline.pdfReview);
     if (reviewHost) context.subscriptions.push({dispose:reviewHost.onHeaderSettled(root => inline.headerSettled(root))});
     // Register every command before background discovery or a notification can wait.
     Promise.all([roles.ready, mcp.ready, writing.ready, pdf.ready]).catch(error => {

@@ -101,7 +101,14 @@ async function apply(vscode, context, rows, force = false) {
         const namedConflict = named && row.value.some(item => item.name && own.some(existing => existing.name === item.name && !equal(existing, item)));
         const merged = named ? [...own, ...row.value.filter(item => !own.some(existing => item.name && existing.name === item.name || equal(existing, item)))] : merge(own, row.value);
         // Augment maps/lists without overwriting author-owned scalar choices.
-        const owned = saved[id] && equal(own, saved[id].applied);
+        const formerPDF = row.key === 'workbench.editorAssociations' && row.value['*.pdf'] === 'texscholar.pdf';
+        if (formerPDF) {
+            for (const pattern of Object.keys(row.value)) {
+                if (own?.[pattern] === 'latex-workshop-pdf-hook') merged[pattern] = row.value[pattern];
+            }
+        }
+        const owned = saved[id] && equal(own, saved[id].applied) ||
+            row.key === 'latex-workshop.synctex.afterBuild.enabled' && own === true && row.value === false && !saved[id];
         const value = force || owned ? overlay(own, row.value, named) : merged;
         if (!force && !owned && namedConflict) result.conflicts.push(row.key);
         if (!force && !owned && own !== undefined && !equal(merged, row.value) && equal(own, merged) && !equal(own, row.value)) {
