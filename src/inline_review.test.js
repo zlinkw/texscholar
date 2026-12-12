@@ -125,7 +125,7 @@ test('uncertain batch reconciliation requires exact session, version and chosen 
 test('one PDF queue coalesces pending document updates and preserves running work and errors', async () => {
     const text = fs.readFileSync(require.resolve('./inline_review'), 'utf8');
     const scheduler = text.slice(text.indexOf('    function schedulePDF('), text.indexOf('    async function queueAcceptedPDF('));
-    const schedule = new Function('stopWarming', 'const pdfRequests = new Map(), pdfGenerations = new Map(), pdfRuns = new Map(); ' + scheduler + '; return schedulePDF;')(()=>{});
+    const schedule = new Function('stopWarming', 'const pdfRequests = new Map(), pdfGenerations = new Map(), pdfRuns = new Map(), preparingPDF = new Map(); ' + scheduler + '; return schedulePDF;')(()=>{});
     const events = []; let release, runningCurrent;
     const running = schedule('paper', async isCurrent => {runningCurrent = isCurrent; events.push('running'); await new Promise(r => {release = r;});});
     await Promise.resolve();
@@ -145,7 +145,7 @@ test('one PDF queue coalesces pending document updates and preserves running wor
     assert.equal(events.at(-1),'other project');releaseOther();await held;
 });
 
-function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode, trimHistory, beforeFeedback} = {}) {
+function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode, trimHistory, beforeFeedback, afterPDFReceipt} = {}) {
     const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'review-list-'));
     const file = path.join(root, tex ? 'paper.tex' : 'main.js'), owner = path.join(root, 'reply.tex');
     let value = tex ? '\\documentclass{article}\n😀 First sentence. Second sentence.' : 'const x = 1;';
@@ -259,7 +259,16 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             if (target.edit.status === 'accepted') value = value.replace(target.original, target.options.find(o => o.label === args[args.indexOf('--option') + 1]).after);
             return '{}';}
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
-            if (args.includes('--batch') && batchPDFHook) return JSON.stringify(await batchPDFHook(args,input));
+            const reply=result=>{
+                if (!args.includes('--prepare')) return JSON.stringify(result);
+                for (const row of Array.isArray(result)?result:[{result}]) {
+                    if (row.result) row.result.output ||= path.join(root,'primary');
+                }
+                onReceipt(result);
+                if (afterPDFReceipt) return afterPDFReceipt(args,warmSignal);
+                return '[]';
+            };
+            if (args.includes('--batch') && batchPDFHook) return reply(await batchPDFHook(args,input));
             const fixtureResult = pdfHook && await pdfHook(args,input,warmSignal);
             if (args.includes('--warm')) {
                 const id=args[args.indexOf('--id')+1];
@@ -269,7 +278,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             fs.mkdirSync(directory, {recursive:true});
             const navigation = path.join(directory, 'review.json'), pdf = path.join(directory, 'review.pdf');
             fs.writeFileSync(navigation, JSON.stringify({document: file,...fixtureResult?.navigationMetadata}), 'utf8'); fs.writeFileSync(pdf, 'viewer fixture', 'utf8');
-            return JSON.stringify({pdf, navigation, shown_ids: ['1'], ...fixtureResult});
+            return reply({pdf, navigation, shown_ids: ['1'], ...fixtureResult});
         }
         throw new Error('Unexpected backend operation: ' + args.join(' '));
     };
@@ -2639,6 +2648,27 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     assert.equal(input.option,'B'); assert.equal(input.side,'candidate');
     assert.equal(input.quote,f.data.options[1].after);
     assert.equal(input.expected_session,'batch');
+});
+test('PDF build returns the primary receipt before alternatives, and foreground notes can cancel them',async t=>{
+    let release,signal,argv;
+    const held=new Promise(resolve=>release=resolve);
+    const f=hostFixture({sidecar:true,autoPDF:false,afterPDFReceipt:async(args,cancel)=>{
+        argv=args;signal=cancel;await held;return '[]';
+    }});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    try {
+        const {c}=f.ui.records.get('1');
+        const result=await f.ui.preview(c);
+        assert.equal(result.status,'completed');
+        assert.equal(argv[argv.indexOf('--prepare')+1],'1');
+        assert.equal(signal.aborted,false);
+        const meta={repo:f.root,state:c.owner,session:'batch',document:f.file,versions:{1:'v1'},
+            options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+        const note=await f.ui.pdfReview(meta,'1','note','A','test');
+        assert.equal(note.text,'test');
+        assert(signal.aborted);
+    } finally {release();await f.ui.whenPDFIdle();}
 });
 test('PDF viewport prepares alternatives before opening the sidebar, retaining every other selection',async t=>{
     const f=hostFixture({sidecar:true,autoPDF:false}), view=new AbortController();

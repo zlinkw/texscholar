@@ -40,8 +40,13 @@ main{padding:6px 10px}
 h3{font-size:14px}h4{font-size:13px}
 .reviewHeading .optionActions{font-size:12px}
 #options,.questionOptions{gap:7px;align-items:start}
-article,.questionOption{border:1px solid var(--vscode-panel-border);border-radius:3px;box-shadow:none;padding:6px;background:var(--vscode-editor-background)}
+article,.questionOption{border:1px solid var(--vscode-panel-border);border-radius:6px;box-shadow:none;padding:6px;background:var(--vscode-editor-background)}
 article.selected,.questionOption.selected{outline:1px solid var(--vscode-focusBorder);background:var(--vscode-editor-background)}
+article.selected .optionHeading,.questionOption.selected .optionHeading{border-color:var(--vscode-focusBorder)}
+.ribbonTabs button[aria-pressed=true]{box-shadow:inset 0 -2px var(--vscode-focusBorder)}
+.optionActions button:enabled:hover,#primaryNavigation button:enabled:hover,#acceptRecommended:enabled:hover{background:var(--vscode-button-hoverBackground);color:var(--vscode-button-foreground)}
+.optionActions button.secondary:enabled:hover,.more>summary:hover{background:var(--vscode-button-secondaryHoverBackground);color:var(--vscode-button-secondaryForeground)}
+textarea:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:1px}
 #options .optionHeading{flex-direction:row;align-items:center;gap:4px;padding-bottom:4px;border-bottom:1px solid var(--vscode-panel-border);margin-bottom:6px}
 #options .optionActions{margin-left:auto;gap:3px}
 main button,main .more>summary{font-size:var(--card-button-font,11px);min-height:var(--card-button-height,24px);padding:2px var(--card-button-padding,6px)}

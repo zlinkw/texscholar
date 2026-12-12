@@ -15,8 +15,8 @@ import stat
 import signal
 from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import nullcontext, contextmanager
-from threading import Lock
+from contextlib import nullcontext, contextmanager, ExitStack
+from threading import Event, Lock, Thread
 from types import MappingProxyType
 
 from source_review import Review, PENDING, Conflict, WriterBusy, body, locate, digest, writer_lock_at, read_snapshot_bytes
@@ -103,7 +103,7 @@ def display_style(value=None):
     return style, colors + macros, legend if style['showLegend'] else ''
 
 
-def command(args, cwd, log, cancel=None, background=False):
+def command(args, cwd, log, cancel=None, background=False, on_started=None):
     env = {k: v for k, v in os.environ.items() if k.upper() not in
            {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'}}
     env.update(LC_ALL='C', LC_CTYPE='C', LANG='C')
@@ -112,6 +112,8 @@ def command(args, cwd, log, cancel=None, background=False):
                           creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS if background and os.name == 'nt' else 0,
                           start_new_session=os.name != 'nt') as process:
         try:
+            if on_started:
+                on_started()
             while True:
                 if cancel:
                     cancel()
@@ -1153,7 +1155,7 @@ def stable_review(repo, state, git, wait_publication, check_request=lambda: None
     return review
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None, overlay=False, warm=None):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None, overlay=False, warm=None, prepare=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
@@ -1168,14 +1170,17 @@ def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=
     parent.mkdir(parents=True, exist_ok=True)
     if not parent.resolve(strict=True).is_relative_to(review.repo):
         raise ValueError('审核 PDF 输出越出论文目录。')
+    if prepare and publish_lock is None:
+        prepare.reserve(parent, document, review)
+        publish_lock = Lock()
     with (writer_lock_at(parent) if publish_lock is None else nullcontext()), ThreadPoolExecutor(max_workers=2) as differences:
-        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm)
+        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm, prepare)
 
 
-def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None, overlay=False, warm=None):
+def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None, overlay=False, warm=None, prepare=None):
     context = {'stage': '状态协调', 'file': document.relative_to(review.repo).as_posix(), 'id': '不涉及' if source_only else id_}
     try:
-        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm)
+        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm, prepare)
     except (ValueError, OSError) as error:
         count = re.search(r'\((\d+) matches\)', str(error))
         reason = ('未找到位置；' if count[1] == '0' else '存在多个匹配；') if count else ''
@@ -1235,7 +1240,7 @@ def project_candidates(source, edits, side='after'):
     return layout, lines
 
 
-def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm):
+def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm, prepare=None):
     relative = document.relative_to(review.repo)
     data = {'edit': {'file': relative.as_posix()}} if source_only or not id_ else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
@@ -1367,6 +1372,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 items[item_id]['span'] = list(positions[item_id])
         return items, positions, conflicts
     inputs['items'], located, inputs['conflicts'] = render_items(review)
+
+    def start_alternatives():
+        if prepare and id_ in inputs['items']:
+            prepare.start(data['options'], inputs['items'][id_]['option'], choices, review.repo, review.state_rel, document,
+                          id_, version, review.git_exe, latexdiff, latexmk, style, compare_id, files, publish_lock)
     context.update(stage='预览源码生成', file=relative.as_posix(), id='不涉及' if source_only else id_)
     def assert_request():
         if warm:
@@ -1425,6 +1435,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         sync = visible.with_suffix('.synctex.gz')
         if visible.is_file() and digest(visible.read_bytes()) == nav['pdf_digest'] and sync.is_file() and digest(sync.read_bytes()) == nav.get('synctex_digest'):
             assert_current()
+            start_alternatives()
             return {**previous_result, 'id': id_, 'version': version, 'reused_pdf': True}
 
     def publish(nav, pdf_raw, sync_raw):
@@ -1540,6 +1551,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             else:
                 # publish rechecks the live request, state and source under the writer.
                 publish(nav, pdf_raw, sync_raw)
+                start_alternatives()
             return {**saved, 'id': id_, 'version': version, 'reused_pdf': True}
     assert_request()
     if publish_lock is None and overlay:
@@ -1833,7 +1845,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     assert_request()
     command([latexmk, '-pdf', '-gt', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-jobname=review',
              '-outdir=' + str(pdf_dir), str(derived)], derived.parent, out / 'compile',
-            **({'cancel':assert_request, 'background':True} if warm else {'cancel':assert_request} if request_file else {}))
+            **({'cancel':assert_request, 'background':True} if warm else {'cancel':assert_request} if request_file else {}),
+            **({'on_started': start_alternatives} if prepare else {}))
     pdf = pdf_dir / 'review.pdf'
     if not pdf.is_file():
         raise ValueError('编译没有生成完整审核 PDF。')
@@ -1989,7 +2002,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         publish(nav, pdf_raw, sync_raw)
     else:
         assert_request()
-    (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    # Readers in a sibling build must see a complete manifest or the building marker.
+    manifest = out / 'comparison.tmp'
+    manifest.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(manifest, out / 'comparison.json')
     if overlay:
         (out / 'variant.json').write_bytes(raw)
     if publish_lock is None:
@@ -2000,7 +2016,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     return result
 
 
-def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choices=None, overlay=False):
+def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choices=None, overlay=False, prepare=None):
     """Keep the existing cache lock while isolated generations compile concurrently."""
     repo = Path(repo).resolve(strict=True)
     publish_lock = Lock()
@@ -2023,7 +2039,8 @@ def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choice
         try:
             result = preview(repo, state, job['document'], job.get('id', ''), job.get('version', ''),
                              git, latexdiff, latexmk, style=style, choices=choices,
-                             source_only=job['source_only'], publish_lock=publish_lock, frozen_files=batch_files, overlay=overlay)
+                             source_only=job['source_only'], publish_lock=publish_lock, frozen_files=batch_files, overlay=overlay,
+                             prepare=prepare if job is priority else None)
             return {'document': job['document'], 'source_only': job['source_only'], 'result': result, 'started': started, 'finished': time.monotonic()}
         except (ValueError, OSError) as error:
             return {'document': job['document'], 'source_only': job['source_only'], 'error': str(error), 'started': started, 'finished': time.monotonic()}
@@ -2041,6 +2058,8 @@ def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choice
             groups.setdefault(parent, []).append((index, job, document))
         except (ValueError, OSError) as error:
             results[index] = {'document':job['document'], 'source_only':job['source_only'], 'error':str(error)}
+    priority = next((job for job in jobs if prepare and not job['source_only'] and job.get('id') == prepare.id), None)
+
     def run_group(entry):
         parent, group = entry
         try:
@@ -2050,10 +2069,13 @@ def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choice
             parent.mkdir(parents=True, exist_ok=True)
             if not parent.resolve(strict=True).is_relative_to(repo):
                 raise ValueError('审核 PDF 输出越出论文目录。')
-            with writer_lock_at(parent):
+            retained = next((doc for _, job, doc in group if job is priority), None)
+            if retained:
+                prepare.reserve(parent, retained, FormalSource(repo, state, git))
+            with (nullcontext() if retained else writer_lock_at(parent)):
                 with ThreadPoolExecutor(max_workers=len(group)) as pool:
                     rows = list(pool.map(run, (job for _, job, _ in group)))
-                if all('result' in row for row in rows):
+                if not retained and all('result' in row for row in rows):
                     try:
                         prune_build_cache(FormalSource(repo, state, git), parent, group[0][2])
                     except (ValueError, OSError) as error:
@@ -2068,6 +2090,53 @@ def preview_batch(repo, state, jobs, git, latexdiff, latexmk, style=None, choice
             for index, result in group:
                 results[index] = result
     return results
+
+
+class ParallelOptions:
+    """Keep the PDF cache lease until the last isolated compiler exits, never the review writer."""
+
+    def __init__(self, item, stack, cancelled):
+        self.id = item
+        self.stack = stack
+        self.cancelled = cancelled
+        self.cache = None
+        self.futures = []
+
+    def reserve(self, parent, document, review):
+        self.stack.enter_context(writer_lock_at(parent))
+        self.cache = (review, parent, document)
+        prune_build_cache(*self.cache)
+
+    def start(self, options, selected, choices, repo, state, document, item, version, git, latexdiff, latexmk,
+              style, compare_id, files, publish_lock):
+        def check():
+            if self.cancelled.is_set():
+                raise ValueError('已停止后台预生成。')
+
+        def build(label):
+            check()
+            selection = {**choices, item: {'version': version, 'option': label}}
+            result = preview(repo, state, document, item, version, git, latexdiff, latexmk,
+                             style=style, choices=selection, compare_id=compare_id, publish_lock=publish_lock,
+                             frozen_files=lambda: files, overlay=True, warm=check)
+            return {'option': label, 'output': result['output'], 'reused': result['reused_pdf']}
+
+        if self.cancelled.is_set():
+            return
+        pool = self.stack.enter_context(ThreadPoolExecutor(max_workers=2))
+        self.stack.callback(self.cancelled.set)
+        self.futures = [(o['label'], pool.submit(build, o['label'])) for o in options if o['label'] != selected]
+
+    def finish(self):
+        results = []
+        for label, task in self.futures:
+            try:
+                results.append(task.result())
+            except (ValueError, OSError) as error:
+                results.append({'option': label, 'error': str(error)})
+        if self.cache:
+            prune_build_cache(*self.cache)
+        return results
 
 
 if __name__ == '__main__':
@@ -2087,39 +2156,51 @@ if __name__ == '__main__':
     parser.add_argument('--batch', action='store_true', help='Read isolated document/purpose jobs and choices from standard input')
     parser.add_argument('--overlay', action='store_true', help='Keep review labels out of TeX and publish SyncTeX ranges')
     parser.add_argument('--warm', action='store_true', help='Prepare a sidebar choice without publishing it')
+    parser.add_argument('--prepare', help='Prepare alternatives for this review item alongside the primary build')
     parser.add_argument('--overlay-original', dest='overlay', action='store_const', const='original',
                         help='Show the original text beneath the review layer')
     args = vars(parser.parse_args())
     batch = args.pop('batch')
     warm = args.pop('warm')
+    priority = args.pop('prepare')
     args['id_'] = args.pop('id')
     try:
-        if warm:
-            if batch or args['source_only'] or args['overlay'] is not True or args['request_file']:
-                parser.error('previews can only warm individual revised overlays')
-            from threading import Event, Thread
-            if os.name != 'nt':
-                os.nice(10)
-            # The parent keeps stdin open until superseded. Do not orphan a TeX
-            # subprocess or publish speculative results when the editor closes.
-            args['choices'] = json.loads(sys.stdin.buffer.readline())
+        if warm or priority:
+            if args['source_only'] or args['overlay'] is not True or (warm and (priority or batch or args['request_file'])):
+                parser.error('preparation requires a revised review PDF')
+            if priority and not batch and priority != args['id_']:
+                parser.error('preparation requires the current item')
+            packet = json.loads(sys.stdin.buffer.readline())
             cancelled = Event()
+
             def watch_editor():
                 os.read(sys.stdin.fileno(), 1)
                 cancelled.set()
             Thread(target=watch_editor, daemon=True).start()
-            def check_warm():
-                if cancelled.is_set():
-                    raise ValueError('已停止后台预生成。')
-            args['warm'] = check_warm
-        if batch:
+            if warm:
+                if os.name != 'nt':
+                    os.nice(10)
+                args['choices'] = packet
+
+                def check_warm():
+                    if cancelled.is_set():
+                        raise ValueError('已停止后台预生成。')
+                args['warm'] = check_warm
+        elif batch:
             packet = json.load(sys.stdin)
-            result = preview_batch(args['repo'], args['state'], packet['jobs'], args['git'], args['latexdiff'], args['latexmk'], args['style'], packet.get('choices'), args['overlay'])
-        else:
-            if not all(args[name] for name in ('document', 'id_', 'version')):
-                parser.error('single preview requires --document, --id and --version')
-            result = preview(**args)
-        print(json.dumps(result, ensure_ascii=False))
+        with ExitStack() as stack:
+            prepare = ParallelOptions(priority, stack, cancelled) if priority else None
+            if batch:
+                result = preview_batch(args['repo'], args['state'], packet['jobs'], args['git'], args['latexdiff'],
+                                       args['latexmk'], args['style'], packet.get('choices'), args['overlay'], prepare)
+            else:
+                if not all(args[name] for name in ('document', 'id_', 'version')):
+                    parser.error('single preview requires --document, --id and --version')
+                result = preview(**args, prepare=prepare)
+            # The foreground result is complete and visible before either speculative job has to finish.
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+            if prepare:
+                print(json.dumps(prepare.finish(), ensure_ascii=False))
     except (ValueError, OSError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)

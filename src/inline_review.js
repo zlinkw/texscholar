@@ -302,7 +302,12 @@ function createInlineReview(vscode, context, execute = run) {
     const pdfGenerations = new Map();
     const pdfRuns = new Map();
     let warming;
-    const stopWarming = () => warming?.controller.abort();
+    const preparingPDF = new Map();
+    let lastPrepared;
+    const stopWarming = () => {
+        warming?.controller.abort();
+        for (const job of preparingPDF.values()) job.controller.abort();
+    };
     context.subscriptions.push({dispose:stopWarming});
     let pdfRequestWrites = Promise.resolve();
     const automaticPDFIntents = new Map();
@@ -1974,6 +1979,41 @@ function createInlineReview(vscode, context, execute = run) {
     // A plan belongs to one verified PDF generation. Only warm one review item
     // per physical page, changing a single choice in the full displayed selection.
     const warmPlans=new WeakMap();
+    // A primary receipt releases the viewer immediately. Only the PDF lane stays
+    // occupied while the low-priority compilers finish using its cache directory.
+    function compilePDF(pick,document,command,args,repo,input) {
+        const record=pick && records.get(pick.id);
+        if (!record || record.c.version!==pick.version || record.c.owner!==pick.owner ||
+            !sameFile(record.c.repo,repo) || !record.data.source_match || record.displayConflict ||
+            !OPEN.has(record.data.edit.status) || record.data.options.length<2 ||
+            busy || acceptanceJobs || acceptedPDFPreparations.size || !vscode.workspace.isTrusted ||
+            anchorText()!=='revised' || !config().get('reviewPDF.followPreview',true))
+            return execute(command,args,repo,input).then(JSON.parse);
+        const controller=new AbortController(), id=pick.id;
+        const job={controller,id,document,version:pick.version,session:pdfSession(pick),variants:new Map()};
+        preparingPDF.set(repo,job);
+        return new Promise((resolve,reject)=>{
+            const published=result=>{
+                const main=Array.isArray(result) ? result.find(row=>!row.source_only && row.document===document)?.result : result;
+                if (main) job.comparison=path.join(main.output,'comparison.json');
+                resolve(result);
+            };
+            job.finished=execute(command,[...args,'--prepare',id],repo,input || {},undefined,published,controller.signal)
+                .then(output=>{
+                    for (const row of JSON.parse(output)) {
+                        if (row.error) {
+                            if (!controller.signal.aborted) diagnostics?.appendLine('PDF 预生成失败：'+row.error);
+                        } else {
+                            job.variants.set(row.option,path.join(row.output,'comparison.json'));
+                            diagnostics?.appendLine(JSON.stringify({stage:'pdf_warm',id,label:row.option,reused:row.reused}));
+                        }
+                    }
+                }).catch(error=>{
+                    if (job.comparison) diagnostics?.appendLine('PDF 已生成，后台准备失败：'+error.message);
+                    reject(error);
+                });
+        });
+    }
     async function warmPDFPages(meta,groups,signal,previous) {
         await startup;
         if (signal.aborted) return;
@@ -1989,8 +2029,10 @@ function createInlineReview(vscode, context, execute = run) {
         }
         const plan={groups,signal,done};
         warmPlans.set(meta,plan);
-        const run=pdfRuns.get(meta.repo);
+        const run=pdfRuns.get(meta.repo), preparing=preparingPDF.get(meta.repo) || lastPrepared;
         if (run && (!warming || warming.controller.signal.aborted)) await run;
+        if (preparing?.comparison && preparing.comparison===meta.comparison && preparing.session===meta.session &&
+            preparing.version===meta.versions[preparing.id]) done.set(preparing.id,preparing.variants);
         if (warmPlans.get(meta)===plan && !signal.aborted) warmAlternatives(meta,plan);
     }
 
@@ -2100,7 +2142,11 @@ function createInlineReview(vscode, context, execute = run) {
             // foreground request still validates the entire combination before use.
             const matching=warming?.meta===meta && warming.c===c && warming.label===option &&
                 !warming.controller.signal.aborted ? warming : undefined;
+            const parallel=preparingPDF.get(c.repo);
             if (matching) matching.claimed=true;
+            else if(parallel?.id===id && parallel.version===c.version && session===parallel.session &&
+                sameFile(parallel.document,meta.document) && parallel.comparison===meta.comparison)
+                parallel.claimed=option;
             else stopWarming();
             // A reopened PDF can have non-default selections on other cards.
             for(const [key,label] of Object.entries(meta.options)) {
@@ -2626,10 +2672,11 @@ function createInlineReview(vscode, context, execute = run) {
                 .map(row => [row.c.id, {version:row.c.version, option:selectedOption(row.c)}]));
             const jobs = targets.map(target => ({document:target.document, id:target.item?.id || '', version:target.item?.version || '', source_only:target.sourceOnly}));
             pdfStatus(c, '正在更新 ' + jobs.length + ' 个 PDF 目标；可以继续审核');
-            const output = await execute(cfg.get('pythonPath', 'python'), ['-X','utf8',path.join(__dirname,'review_pdf.py'),
+            const priority=targets.find(t=>!t.sourceOnly && t.item?.id===c.id) ||
+                targets.find(t=>!t.sourceOnly && t.item);
+            const results = await compilePDF(priority?.item,priority?.document,cfg.get('pythonPath', 'python'), ['-X','utf8',path.join(__dirname,'review_pdf.py'),
                 '--batch',overlayFlag(),'--repo',c.repo,'--state',c.owner,'--git',cfg.get('gitPath','git'),
                 '--latexdiff',cfg.get('latexdiffPath'),'--latexmk',cfg.get('latexmkPath'),'--style',JSON.stringify(style())], c.repo, {jobs,choices});
-            const results = JSON.parse(output);
             if (!valid()) throw new Error('PDF 构建期间审核批次或决定已变化，请重新核对。');
             for (const row of results) if (row.result && !row.source_only) await rememberPDFResult(c, session, row.result);
             return results;
@@ -2767,11 +2814,12 @@ function createInlineReview(vscode, context, execute = run) {
             const result=await schedulePDF((sourceOnly ? 'source|' : '') + document, async isCurrent => {
                 if (!isCurrent() || pdfIntents.get(intentKey) !== intent || pdfSession(c) !== session) return;
                 pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 正在更新；可以继续审核');
-                const result=await generatePDF(c, document, {requestFile, sourceOnly, openPDF:force, session,
+                const result=await generatePDF(c, document, {requestFile, sourceOnly, openPDF:force, session, sidebarDocument,
                     isCurrent:() => isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session});
                 if (isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session) pdfStatus(c, sourceOnly ? '正式 PDF 最新；不含未接收候选' : 'PDF 最新');
                 return result;
-            }, c.repo, sidebarDocument && warming?.claimed && warming.c===c && warming.label===option);
+            }, c.repo, sidebarDocument && ((warming?.claimed && warming.c===c && warming.label===option) ||
+                preparingPDF.get(c.repo)?.claimed===option));
             if (pdfIntents.get(intentKey)===intent && pdfSession(c)===session) return result;
         } catch (error) {
             if (pdfIntents.get(intentKey)!==intent || pdfSession(c)!==session) return;
@@ -2801,6 +2849,12 @@ function createInlineReview(vscode, context, execute = run) {
                     const value = await request.action();
                     for (const waiter of request.waiters) waiter.resolve(value);
                 } catch (error) {for (const waiter of request.waiters) waiter.reject(error);}
+                const preparation=preparingPDF.get(repo);
+                if (preparation) {
+                    await preparation.finished;
+                    if (preparation.comparison) lastPrepared=preparation;
+                    preparingPDF.delete(repo);
+                }
             }
         }).finally(() => {pdfRuns.delete(repo); if ([...pdfRequests.values()].some(request => request.repo === repo)) startPDFQueue(repo);}));
     }
@@ -2899,16 +2953,17 @@ function createInlineReview(vscode, context, execute = run) {
         }, c.repo);
     }
     async function generatePDF(c, document, {automatic = false, requestFile, sourceOnly = false, openPDF = false,
-        isCurrent, session, requestToken}) {
+        isCurrent, session, requestToken, sidebarDocument}) {
         const started = performance.now();
         const cfg = config();
         return await vscode.window.withProgress({location: vscode.ProgressLocation.Notification,
             title: sourceOnly ? '编译正式源码 PDF（不应用未接收候选）' : automatic ? '接收后更新审核 PDF（后台，不阻塞下一项）' : '生成／更新完整论文审核 PDF'}, async () => {
-            const result = JSON.parse(await execute(cfg.get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_pdf.py'),
+            const pick=automatic || sourceOnly || sidebarDocument ? undefined : c;
+            const result = await compilePDF(pick,document,cfg.get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_pdf.py'),
                 overlayFlag(), '--repo', c.repo, '--state', c.owner, '--document', document, '--id', c.id, '--version', c.version,
                 '--git', cfg.get('gitPath', 'git'), '--latexdiff', cfg.get('latexdiffPath'), '--latexmk', cfg.get('latexmkPath'),
                 '--style', JSON.stringify(style()), ...(sourceOnly ? ['--source-only'] : []), ...(automatic ? ['--refresh-accepted','--wait-publication','--request-token',requestToken] : []), ...(requestFile ? ['--request-file', requestFile] :
-                    ['--choices', JSON.stringify(Object.fromEntries(orderedRecords().filter(r => r.c.repo === c.repo).map(r => [r.c.id, {version: r.c.version, option: selectedOption(r.c)}])))])], c.repo));
+                    ['--choices', JSON.stringify(Object.fromEntries(orderedRecords().filter(r => r.c.repo === c.repo).map(r => [r.c.id, {version: r.c.version, option: selectedOption(r.c)}])))])], c.repo);
             diagnostics?.appendLine(JSON.stringify({stage:'pdf_build',id:c.id,version:c.version,ms:performance.now()-started,automatic,
                 reused:result.reused_pdf,chapters:result.reused_chapters}));
             if (!isCurrent()) return;

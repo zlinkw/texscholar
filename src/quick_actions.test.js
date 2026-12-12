@@ -8,12 +8,14 @@ const {activate, GROUPS} = require('./quick_actions');
 test('full activation registers sidebar targets while background discovery is pending', async () => {
     const calls=[], errors=[], modules=new Map(); let reject;
     const pending=new Promise((_,r)=>{reject=r;});
-    const inline={headerSettled(){}};
+    const inline={headerSettled(){},pdfReview(){},warmPDFPages(){}};
+    let bound;
     const host={onHeaderSettled:()=>()=>{},close:async()=>{}};
     const module={exports:{}};
     require('node:vm').runInNewContext(fs.readFileSync(require.resolve('./main'),'utf8'),{
         exports:module.exports, require:name=>{
             if(name==='vscode')return {window:{showErrorMessage:message=>errors.push(message)}};
+            if(name==='./pdf_viewer')return {activate(){calls.push(name);},get:()=>({bindReview(...args){bound=args;}})};
             if(!modules.has(name)) modules.set(name,{activate:(...args)=>{
                 calls.push(name);
                 if(name==='./writing')assert.equal(args[2],pending);
@@ -26,6 +28,7 @@ test('full activation registers sidebar targets while background discovery is pe
     });
     const result=await module.exports.activate({subscriptions:[]});
     assert.equal(result,inline);
+    assert.deepEqual(bound,[inline.pdfReview,inline.warmPDFPages]);
     for(const name of ['menu_commands','backup','questions','document_roles','mcp_setup','updates','writing','pdf_navigation','inline_review'])
         assert(calls.includes('./'+name));
     reject(Error('discovery failed'));

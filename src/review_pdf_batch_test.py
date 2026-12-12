@@ -11,6 +11,43 @@ import review_pdf
 
 
 class BatchPDF(unittest.TestCase):
+    def test_only_focused_review_prepares_siblings_and_keeps_the_snapshot_and_other_choices(self):
+        root = Path(tempfile.mkdtemp(prefix='pdf-pair-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        document = root / 'paper.tex'
+        document.write_text('example', encoding='utf-8')
+        jobs = [{'document':str(document), 'id':'34', 'version':'v1', 'source_only':source} for source in (False,True)]
+        choices = {'34':{'version':'v1','option':'B'},'9':{'version':'v2','option':'C'}}
+        running = threading.Barrier(3)
+        shared, seen = [], []
+        def build(repo,state,doc,item,version,git,latexdiff,latexmk,**kwargs):
+            files = kwargs['frozen_files']()
+            shared.append(files)
+            if 'warm' in kwargs:
+                selected = kwargs['choices']
+                seen.append(selected)
+                running.wait()
+                if selected['34']['option']=='C':
+                    raise ValueError('isolated error')
+                return {'output':'cached','reused_pdf':False}
+            if kwargs['source_only']:
+                self.assertIsNone(kwargs['prepare'])
+            else:
+                kwargs['prepare'].start([{'label':key} for key in 'ABC'],'B',choices,repo,state,doc,item,
+                                         version,git,latexdiff,latexmk,None,None,files,kwargs['publish_lock'])
+                running.wait()
+            return {'pdf':str(doc)}
+        with contextlib.ExitStack() as stack, patch.object(review_pdf,'preview',build):
+            preparation=review_pdf.ParallelOptions('34',stack,threading.Event())
+            rows=review_pdf.preview_batch(root,'state',jobs,'git','latexdiff','latexmk',choices=choices,overlay=True,prepare=preparation)
+            self.assertTrue(all('result' in row for row in rows))
+            variants=preparation.finish()
+        self.assertEqual({row['34']['option'] for row in seen},{'A','C'})
+        self.assertTrue(all(row['9']==choices['9'] for row in seen))
+        self.assertTrue(all(row is shared[0] for row in shared))
+        self.assertEqual(choices['34']['option'],'B')
+        self.assertEqual(variants[0]['output'],'cached')
+        self.assertEqual(variants[1]['error'],'isolated error')
+
     def test_one_batch_shares_one_frozen_asset_snapshot(self):
         root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
         for name in ('paper.tex','reply.tex'):
