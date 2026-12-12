@@ -43,6 +43,8 @@ PREVIEW_MACROS = r'''
     \edef\CRrestore{\unexpanded\expandafter{\CRrestore}\noexpand\setcounter{##1}{\number\csname c@##1\endcsname}}\fi}%
   \cl@@ckpt
   \let\label\@gobble
+  % amsmath restores \label from this copy inside floats and displays.
+  \let\ltx@label\@gobble
   \def\addcontentsline##1##2##3{}%
   \def\hyper@anchorstart##1{}\def\hyper@anchorend{}%
   \renewcommand{\DIFadd}[1]{{\color{red}\ifmmode ##1\else\sout{##1}\fi}}%
@@ -126,7 +128,9 @@ def command(args, cwd, log, cancel=None):
     log.with_suffix('.stderr.log').write_bytes(stderr)
     if process.returncode:
         output = (stdout + stderr).decode('utf-8', errors='replace')
-        first_error = next((line.strip() for line in output.splitlines() if line.startswith('! ') or ': LaTeX Error:' in line), '')
+        first_error = next((line.strip() for line in output.splitlines()
+                            if line.startswith('! ') or ': LaTeX Error:' in line
+                            or re.search(r':\d+: (?:Paragraph ended before |File ended while scanning use of )', line)), '')
         detail = f' {first_error}' if first_error else ''
         raise ValueError(f'审核 PDF 工具失败，退出码 {process.returncode}。{detail}\n完整日志：{log.with_suffix(".stdout.log")}；{log.with_suffix(".stderr.log")}')
     return stdout
@@ -1296,6 +1300,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         spans = []
         slot_boundaries = None
         preamble_code = visible_tex(preamble)
+        cas = re.search(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{cas-(?:dc|sc)\}', preamble_code)
         for edit in sorted(edits, key=lambda e: e['start']):
             slot = False
             if review.sidecar and edit['start'] == edit['end']:
@@ -1464,13 +1469,25 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 option_label = ' / ' + ','.join(o['label'] for o in variants) + ' (original vs ' + selected_label + ')' if variants else ' / ' + ', '.join(
                     (id__ + ':' if multiple else '') + inputs['items'][id__]['option'] for id__ in unit['ids'])
                 option_label += ' / ' + ', '.join((id__ + ':' if multiple else '') + 'v' + str(review.state['edits'][id__].get('generation', len(review.state['edits'][id__]['versions']))) for id__ in unit['ids'])
-                chunks.append('\n\n% TEXSCHOLAR-SYNC-BEGIN ' + label + '\n\\par\\smallskip\\noindent\\textbf{[' + label + ']}\\enspace{\\footnotesize ' + option_label + ' | ' + type_label + ' | ' + association
+                comparison = ('\n\n% TEXSCHOLAR-SYNC-BEGIN ' + label + '\n\\par\\smallskip\\noindent\\textbf{[' + label + ']}\\enspace{\\footnotesize ' + option_label + ' | ' + type_label + ' | ' + association
                               + '}\\par\\nobreak\n\\begin{codexreviewold}\n' + old_marked
                               + '\n\\end{codexreviewold}\n\\par\\nobreak\\smallskip\\noindent{\\color[rgb]{0.65,0.65,0.65}\\rule{\\linewidth}{0.3pt}}\\par\\nobreak\\smallskip\n'
                               + proposed + '\n\\par\\smallskip\n% TEXSCHOLAR-SYNC-END ' + label + '\n\n')
+                # CAS saves only the last highlights box for \maketitle. Keep
+                # both lists and their review ID together in that one box.
+                if (cas and any(s.strip().startswith(r'\begin{highlights}') and s.strip().endswith(r'\end{highlights}')
+                                for s in (old_sentence, new_sentence))
+                        and not re.search(r'\\begin\{highlights\}\s*\[', comparison)):
+                    lists = comparison.replace(r'\begin{highlights}', r'\begin{itemize}').replace(r'\end{highlights}', r'\end{itemize}')
+                    comparison = '\\begin{highlights}\n\\item[]' + lists + '\\end{highlights}\n'
+                chunks.append(comparison)
                 shown.extend(unit['ids'])
             display = ''.join(chunks)
             reviewed = reviewed[:a] + display + reviewed[b:]
+        # CAS looks ahead for an optional title before starting its verbatim
+        # abstract writer. Neither a blank line nor \par can be its first token.
+        reviewed = re.sub(r'\\begin\{abstract\}(?=(?:\s|%[^\n]*\n)*% TEXSCHOLAR-SYNC-BEGIN )',
+                          r'\g<0>\\relax', reviewed)
         write_review_file(source_dir / rel, reviewed.encode('utf-8'), previous / 'source' / working / rel if previous else None)
     if header is None and id_ and not refresh_accepted and not source_only and not any(Path(inputs['items'][item_id]['file']) in excerpt_files for item_id in located):
         raise ValueError('没有可预览的待审正文修改。')

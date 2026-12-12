@@ -1639,6 +1639,82 @@ class ReviewPDF(unittest.TestCase):
                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), refresh_accepted=True)
         self.assertEqual(Path(pdf['pdf']).read_bytes(), stable)
 
+    def test_first_abstract_change_does_not_feed_a_paragraph_to_the_template_reader(self):
+        main = self.root / 'main.tex'
+        # Model the optional argument and non-long first token reader in CAS.
+        source = r"""\documentclass{article}
+\def\ReadFirst#1{#1}
+\RenewDocumentEnvironment{abstract}{o}{\ReadFirst}{\par}
+\begin{document}
+\begin{abstract}
+% Author note
+Original opening. Context stays.
+\end{abstract}
+% 段落计划：保留注释。
+Body stays.
+\end{document}
+"""
+        main.write_text(source, encoding='utf-8', newline='')
+        self.apply('begin', 'abstract-start', ['main.tex', 'reply.tex'])
+        item = self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript',
+                                      'before': 'Original opening.', 'after': 'Revised opening.'})
+        version = self.review().inspect(item['id'])['version']
+        result = preview(self.root, 'reply.tex', main, item['id'], version, 'missing-git',
+                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        derived = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
+        self.assertIn('% 段落计划：保留注释。', derived)
+        self.assertEqual(main.read_text(encoding='utf-8'), source)
+        self.assertEqual(result['shown_ids'], [item['id']])
+        text = ' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        for phrase in ('Original', 'Revised', 'Context stays.', 'Body stays.'):
+            self.assertIn(phrase, text)
+
+    def test_template_reader_error_precedes_secondary_unicode_error(self):
+        import sys
+        from review_pdf import command
+        output = ('paper.tex:198: Paragraph ended before \\verbatim@start was complete.\n'
+                  'paper.tex:818: LaTeX Error: Unicode character')
+        with self.assertRaisesRegex(ValueError, 'paper.tex:198: Paragraph ended before') as caught:
+            command([sys.executable, '-c', f'print({output!r}); raise SystemExit(1)'], self.root, self.root / 'failure')
+        self.assertNotIn('paper.tex:818', str(caught.exception))
+
+    def test_cas_title_keeps_both_highlight_lists_and_only_the_new_figure_label(self):
+        # Like CAS, each highlights environment replaces the saved title box.
+        (self.root / 'cas-dc.cls').write_text(r"""\ProvidesClass{cas-dc}
+\LoadClass{article}
+\newbox\savedhighlights
+\newenvironment{highlights}{\global\setbox\savedhighlights=\vbox\bgroup\begin{itemize}}
+  {\end{itemize}\egroup}
+\renewcommand{\maketitle}{\unvbox\savedhighlights}
+""", encoding='utf-8')
+        main = self.root / 'main.tex'
+        main.write_text(r"""\documentclass{cas-dc}
+\usepackage{amsmath,hyperref}
+\begin{document}
+\begin{highlights}
+\item Baseline result.
+\end{highlights}
+\maketitle
+
+\begin{figure*}
+\caption{Initial diagram.}
+\label{fig:diagram}
+\end{figure*}
+\end{document}
+""", encoding='utf-8')
+        self.apply('begin', 'title-box', ['main.tex', 'reply.tex'])
+        for old, new in [('Baseline', 'Updated'), ('Initial', 'Revised')]:
+            self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
+        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        text = ' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
+        self.assertIn('Baseline', text)
+        self.assertIn('Updated', text)
+        aux = (Path(result['output']) / 'pdf/review.aux').read_text(encoding='utf-8')
+        labels = [line for line in aux.splitlines() if line.startswith(r'\newlabel{fig:diagram}')]
+        self.assertEqual(len(labels), 1)
+        self.assertIn('Revised', labels[0])
+
     def test_abstract_and_quote_keep_their_wrappers_once_and_compare_only_modified_sentences(self):
         main = self.root / 'main.tex'
         source = (r'\documentclass[twocolumn]{article}' + '\n' +
