@@ -1211,6 +1211,14 @@ def report_version(server, *, launcher_pid=None, reconnect=False):
         print('TeXScholar MCP version report failed: ' + str(error), file=sys.stderr, flush=True)
 
 
+def interface(server, protocol):
+    """Compare the client-visible handshake and catalog independently of the release number."""
+    init = server.message({'id': 0, 'method': 'initialize', 'params': {'protocolVersion': protocol}})['result']
+    catalog = server.message({'id': 0, 'method': 'tools/list'})['result']
+    identity = {**init, 'serverInfo': {k: v for k, v in init['serverInfo'].items() if k != 'version'}}
+    return identity, catalog
+
+
 def on_demand(packet):
     """Handle exactly one private launcher request, with the original MCP checks."""
     server = Server(packet['registrations'])
@@ -1222,11 +1230,7 @@ def on_demand(packet):
 
     if packet['version'] != VERSION:
         return refused('插件登记与实际版本不符，请在新版 VS Code 插件中重新核对连接')
-    init = server.message({'id': 0, 'method': 'initialize', 'params': {'protocolVersion': packet['protocol']}})['result']
-    catalog = server.message({'id': 0, 'method': 'tools/list'})['result']
-    # Bind all calls to what the client negotiated. Omit only the plugin version,
-    # so each worker can compare a small receipt instead of rereading the whole tool list from STDIN.
-    identity = {**init, 'serverInfo': {k: v for k, v in init['serverInfo'].items() if k != 'version'}}
+    identity, catalog = interface(server, packet['protocol'])
     contract = digest(json.dumps([identity, catalog], sort_keys=True, ensure_ascii=False).encode('utf-8'))
     changed = packet['contract'] is not None and packet['contract'] != contract
     report_version(server, launcher_pid=server.pid, reconnect=changed)

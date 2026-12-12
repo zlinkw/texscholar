@@ -2635,6 +2635,99 @@ class MCP(unittest.TestCase):
         bad = server.message({'id': 3, 'method': 'tools/call', 'params': {'name': 'read_context', 'arguments': {'project': str(self.root.parent)}}})
         self.assertTrue(bad['result']['isError'])
 
+    def test_startup_update_switches_idle_and_busy_connections_in_place(self):
+        src = Path(__file__).resolve().parent
+        storage = self.root / '启动更新'
+        registrations = storage / 'mcp-workspaces'
+        registrations.mkdir(parents=True)
+        launcher = storage / 'texscholar-mcp.py'
+        launcher.write_bytes((src / 'mcp_session.py').read_bytes())
+        (storage / 'texscholar_mcp_io.py').write_bytes((src / 'review_state_io.py').read_bytes())
+        target, log = storage / 'connection.json', storage / 'imports'
+
+        def install(version, extra=''):
+            root = storage / version
+            folder = root / 'src'
+            folder.mkdir(parents=True)
+            (root / 'package.json').write_text(json.dumps({'version': version}), encoding='utf-8')
+            server = folder / 'mcp_server.py'
+            # Observe module imports and actual runtime publication without polling.
+            probe = f"""import sys, os
+with open({str(log)!r}, 'a', encoding='utf-8') as stream:
+    print(os.getpid(), {version!r}, file=stream)
+"""
+            server.write_text(probe + (src / server.name).read_text(encoding='utf-8') + '\n' + extra, encoding='utf-8')
+            (folder / 'mcp_runtime.py').write_text((src / 'mcp_runtime.py').read_text(encoding='utf-8') +
+                "\n    print(version, file=sys.stderr, flush=True)\n", encoding='utf-8')
+            # A lazy sibling import must change along with the entry point.
+            (folder / 'paper_background.py').write_text((src / 'paper_background.py').read_text(encoding='utf-8') + f"""
+import sys
+original_read = read_personal
+def read_personal(storage):
+    if (storage / 'hold').is_file():
+        print('entered', file=sys.stderr, flush=True)
+        sys.stdin.readline()
+    return {{'fixture': {version!r}, 'revision': original_read(storage)['revision']}}
+""", encoding='utf-8')
+            temporary = storage / ('activate-' + version)
+            temporary.write_text(json.dumps({'registrations': str(registrations), 'server': str(server),
+                                             'version': version}), encoding='utf-8')
+            os.replace(temporary, target)
+
+        install('1.0.0')
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(src), os.environ.get('PYTHONPATH','')]))
+        with subprocess.Popen([sys.executable, '-B', '-X', 'utf8', str(launcher)], cwd=storage, env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, encoding='utf-8') as child:
+            def expect_event(expected):
+                self.assertEqual(child.stderr.readline().strip(), expected)
+
+            def send(i, method='tools/call'):
+                params = {'name':'read_personal_prompts', 'arguments':{}} if method == 'tools/call' else {'protocolVersion':'2025-03-26'}
+                child.stdin.write(json.dumps({'jsonrpc':'2.0', 'method':method, 'id':i, 'params':params}) + '\n')
+                child.stdin.flush()
+
+            def reply(i):
+                line = child.stdout.readline()
+                if not line:
+                    self.fail(child.stderr.read())
+                data = json.loads(line)
+                self.assertEqual(data['id'], i)
+                return data
+
+            expect_event('1.0.0')
+            send(1, 'initialize')
+            self.assertEqual(reply(1)['result']['serverInfo']['version'], '1.0.0')
+            for i in (2, 3):
+                send(i)
+                self.assertEqual(reply(i)['result']['structuredContent']['fixture'], '1.0.0')
+            install('1.0.1')
+            expect_event('1.0.1')  # No new Codex message has been sent.
+            status = json.loads((storage / 'mcp-runtime.json').read_bytes())
+            self.assertEqual((status['mode'], status['pid'], status['version']), ('session', child.pid, '1.0.1'))
+            (storage / 'hold').write_bytes(b'')
+            send(4)
+            expect_event('entered')
+            install('1.0.2')
+            child.stdin.write('release\n')
+            child.stdin.flush()
+            self.assertEqual(reply(4)['result']['structuredContent'], {'fixture':'1.0.1', 'plugin_version':'1.0.1', 'revision':0})
+            expect_event('1.0.2')
+            send(5)
+            expect_event('entered')
+            child.stdin.write('release\n')
+            child.stdin.flush()
+            self.assertEqual(reply(5)['result']['structuredContent'], {'fixture':'1.0.2', 'plugin_version':'1.0.2', 'revision':0})
+            install('1.0.3', 'TOOLS = TOOLS[:-1]')
+            expect_event('1.0.3')
+            self.assertIn('重新连接', child.stderr.readline())
+            send(6)
+            self.assertIn('本次请求未执行', reply(6)['error']['message'])
+            self.assertEqual(json.loads((storage / 'mcp-runtime.json').read_bytes())['mode'], 'reconnect')
+            self.assertEqual(log.read_text(encoding='utf-8').splitlines(), [f'{child.pid} 1.0.{i}' for i in range(4)])
+            child.stdin.close()
+            self.assertEqual(child.wait(), 0)
+
     def test_on_demand_stdio_switches_workers_between_requests_without_replaying_writes(self):
         from mcp_runtime import process_alive
         src = Path(__file__).resolve().parent

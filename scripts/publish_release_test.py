@@ -24,6 +24,8 @@ class Publish(unittest.TestCase):
                                      ('review_host_legacy.js', 'profile_transition_check.py'),
                                      ('profile_transition_check.py', 'review_header_migration.py'),
                                      ('mcp_setup.js', 'mcp_launcher.py'),
+                                     ('mcp_setup.js', 'mcp_session.py'),
+                                     ('mcp_setup.js', 'review_state_io.py'),
                                      ('mcp_setup.js', 'preferences_ui.js')):
             with self.subTest(consumer=consumer):
                 self.assertIn(consumer, RUNTIME)

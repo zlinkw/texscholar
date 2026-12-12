@@ -57,6 +57,10 @@ test('idle on-demand connections await the next call while incompatible or legac
     assert.equal(idle.verified, 1);
     assert.match(idle.reason, /下次工具调用/);
     assert.doesNotMatch(idle.reason, /重启/);
+    const switching = await inspect({...previous, mode:'session'});
+    assert.equal(switching.state, 'unknown');
+    assert.match(switching.reason, /VS Code 启动更新/);
+    assert.doesNotMatch(switching.reason, /下次工具调用|重启/);
     assert.equal((await inspect(previous, {...previous, pid: 3, mode: undefined})).state, 'mismatch');
     const incompatible = await inspect({...current, mode: 'reconnect'});
     assert.equal(incompatible.state, 'mismatch');
@@ -459,8 +463,12 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         globalState: {get: (key, fallback) => state.get(key) ?? fallback, update: async (key, value) => state.set(key, value)},
         workspaceState: {get: key => workspaceState.get(key), update: async (key, value) => workspaceState.set(key, value)}};
     try {
-        await require('./mcp_setup').activate(context, vscode, {scanClients: async () => ({available: true, clients: [{pid: process.pid, client: desktopClient ? 'desktop' : 'vscode'}]}),
-            readRoles:async () => ({status:roleStatus,authority:'paper',files:[{file:'paper.tex',roles:['manuscript'],root:'paper.tex'}]})}).ready;
+        let scans = 0;
+        const setupMCP = require('./mcp_setup').activate(context, vscode, {scanClients: async () => {
+            scans++;
+            return {available: true, clients: [{pid: process.pid, client: desktopClient ? 'desktop' : 'vscode'}]};
+        }, readRoles:async () => ({status:roleStatus,authority:'paper',files:[{file:'paper.tex',roles:['manuscript'],root:'paper.tex'}]})});
+        await setupMCP.ready;
         const seed = "from paper_background import write,write_personal; import sys; write(sys.argv[1],sys.argv[2],'reply.tex',0,[{'kind':'other','text':'迁移历史哨兵','evidence':'source','source':'legacy:1'}]); write_personal(sys.argv[1],None,0,[{'category':'writing','text':'个人习惯哨兵','enabled':True}])";
         require('node:child_process').execFileSync(process.env.LOCAL_LATEX_PYTHON || 'python', ['-B','-X','utf8','-c',seed,storage,paper], {cwd:__dirname});
         assert(!notices.some(text => text.includes('MCP 运行版本待核验')), 'startup without a report is a quiet pending state');
@@ -545,11 +553,22 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         vscode.window.showInformationMessage = messages;
         const configured = await fs.readFile(path.join(home, 'config.toml'), 'utf8');
         assert(configured.includes(unrelated.trim())); assert(configured.includes('[mcp_servers.texscholar]'));
-        assert.deepEqual(await fs.readFile(path.join(storage, 'texscholar-mcp.py')), await fs.readFile(path.join(__dirname, 'mcp_launcher.py')));
+        assert.equal(scans, 1, 'ordinary task handoffs must not rescan MCP clients');
+        assert.deepEqual(await fs.readFile(path.join(storage, 'texscholar-mcp.py')), await fs.readFile(path.join(__dirname, 'mcp_session.py')));
+        assert.deepEqual(await fs.readFile(path.join(storage, 'texscholar_mcp_io.py')), await fs.readFile(path.join(__dirname, 'review_state_io.py')));
+        assert.equal(require('./mcp_setup').launcher, await fs.readFile(path.join(__dirname, 'mcp_launcher.py'), 'utf8'));
         assert.deepEqual(JSON.parse(await fs.readFile(path.join(storage, 'connection.json'), 'utf8')), {
             server: path.join(__dirname, 'mcp_server.py'), version: require('../package.json').version,
             registrations: path.join(storage, 'mcp-workspaces')
         });
+        const target = path.join(storage, 'connection.json'), registered = await fs.readFile(target, 'utf8');
+        const newerWindow = JSON.stringify({...JSON.parse(registered), version: '9.9.9'});
+        await fs.writeFile(target, newerWindow, 'utf8');
+        await setupMCP.register(false);
+        await setupMCP.register(true);
+        assert.equal(await fs.readFile(target, 'utf8'), newerWindow, 'older window must not undo the startup update');
+        assert.equal(scans, 1);
+        await fs.writeFile(target, registered, 'utf8');
         const runtimeFile = path.join(storage, 'mcp-runtime.json');
         await fs.writeFile(runtimeFile, JSON.stringify({pid: process.pid, version: '0.0.1', server: path.join(__dirname, 'mcp_server.py')}), 'utf8');
         copyChoice = undefined;

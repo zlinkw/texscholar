@@ -41,7 +41,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                     await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(target));
                     installedPending = result.version;
                 });
-                const choice = await vscode.window.showInformationMessage('新版 TeXScholar 已安装。请等待当前 AI 操作结束并保留未发送输入，保存并重载 VS Code 以启用新版。已使用按需启动器的 MCP 将在下次调用时核验更新。若窗口重载曾使 Codex 界面启动失败，请完整退出 VS Code 后重开。', '保存文件，准备完整重启', '保存文件并重载 VS Code');
+                const choice = await vscode.window.showInformationMessage('新版 TeXScholar 已安装。请等待当前 AI 操作结束并保留未发送输入，保存并重载 VS Code 以启用新版。已迁移的 MCP 连接会在插件启动时自动切换到兼容新版。若窗口重载曾使 Codex 界面启动失败，请完整退出 VS Code 后重开。', '保存文件，准备完整重启', '保存文件并重载 VS Code');
                 if (choice === '保存文件，准备完整重启') await vscode.commands.executeCommand('localLatex.reloadForMCP', {saveOnly: true});
                 else if (choice === '保存文件并重载 VS Code') await vscode.commands.executeCommand('localLatex.reloadForMCP');
                 return {status:'installed',version:release.tag_name.replace(/^v/, '')};

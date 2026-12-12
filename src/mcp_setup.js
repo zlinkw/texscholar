@@ -4,7 +4,6 @@ const {run} = require('./backup');
 const {LABELS} = require('./document_roles');
 const roleLabels = roles => roles.map(role => LABELS[role]).join('、');
 const EXCLUDE = '**/{.git,.codex-review,.latex-build,node_modules,clean_dir}/**';
-const launcher = require('node:fs').readFileSync(path.join(__dirname, 'mcp_launcher.py'), 'utf8');
 async function write(file, text) {
     let previous;
     try {const info = await fs.lstat(file); if (!info.isFile() || info.isSymbolicLink()) throw new Error('MCP 登记目标不是普通文件。'); previous = await fs.readFile(file, 'utf8');}
@@ -191,6 +190,7 @@ async function chooseTask(context, vscode, readRoles) {
 }
 function activate(context, vscode = require('vscode'), dependencies = {}) {
     let chain = Promise.resolve();
+    let startup, runtime;
     const scanClients = dependencies.scanClients || (async storage => {
         const cfg = vscode.workspace.getConfiguration('localLatex');
         const python = require('./tools').discover(key => cfg.get(key)).found.pythonPath;
@@ -216,6 +216,7 @@ with HostSession(sys.argv[3]) as host:
         if (!vscode.workspace.isTrusted || !(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) return {state: 'not_applicable'};
         const version = require('./mcp_version');
         const status = await version.inspect(context.globalStorageUri.fsPath, undefined, await scanClients(context.globalStorageUri.fsPath));
+        runtime = status;
         version.publish(status);
         const signature = JSON.stringify([status.expected, status.state, status.actual, status.pid, status.clients, status.reconnect]);
         if (status.state === 'matched') {
@@ -237,7 +238,7 @@ with HostSession(sys.argv[3]) as host:
         }
         return status;
     }
-    async function register(connect = false) {
+    async function register(connect = false, repair = false) {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任本地 LaTeX 工作区。');
         const roots = [];
         for (const folder of vscode.workspace.workspaceFolders || []) {
@@ -249,8 +250,6 @@ with HostSession(sys.argv[3]) as host:
         const cfg = vscode.workspace.getConfiguration('localLatex');
         const python = require('./tools').discover(key => cfg.get(key)).found.pythonPath;
         if (!python) throw new Error('请先配置可用的 Python 3.12+，再连接 Codex。');
-        const version = /Python (\d+)\.(\d+)/.exec(await require('./tools').version(python));
-        if (!version || +version[1] !== 3 || +version[2] < 12) throw new Error('连接 Codex 需要 Python 3.12+；请先更新 Python，再继续写作任务。');
         const storage = context.globalStorageUri.fsPath;
         await fs.mkdir(path.join(storage, 'mcp-workspaces'), {recursive: true});
         for (const folder of [storage, path.join(storage, 'mcp-workspaces')]) {
@@ -259,16 +258,30 @@ with HostSession(sys.argv[3]) as host:
         let id = context.workspaceState.get('mcpWorkspaceId');
         if (!id) {id = crypto.randomUUID(); await context.workspaceState.update('mcpWorkspaceId', id);}
         await write(path.join(storage, 'mcp-workspaces', id + '.json'), JSON.stringify({roots, git: cfg.get('gitPath', 'git')}));
-        await write(path.join(storage, 'connection.json'), JSON.stringify({server: path.join(__dirname, 'mcp_server.py'),
-            version: require('../package.json').version, registrations: path.join(storage, 'mcp-workspaces')}));
-        const script = path.join(storage, 'texscholar-mcp.py'); await write(script, launcher);
+        // Workspace registration may change during a session. An older window
+        // must never repoint the shared launcher when handing off a later task.
+        const script = path.join(storage, 'texscholar-mcp.py');
         const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+        const configured = !repair && startup?.python === python && startup.home === home;
+        if (configured && !connect)
+            return {connected: startup.connected, changed: false, runtime};
+        if (!configured) {
+            const version = /Python (\d+)\.(\d+)/.exec(await require('./tools').version(python));
+            if (!version || +version[1] !== 3 || +version[2] < 12) throw new Error('连接 Codex 需要 Python 3.12+；请先更新 Python，再继续写作任务。');
+        }
+        if (!startup || repair) {
+            await write(path.join(storage, 'texscholar_mcp_io.py'), await fs.readFile(path.join(__dirname, 'review_state_io.py'), 'utf8'));
+            await write(script, await fs.readFile(path.join(__dirname, 'mcp_session.py'), 'utf8'));
+            await write(path.join(storage, 'connection.json'), JSON.stringify({server: path.join(__dirname, 'mcp_server.py'),
+                version: require('../package.json').version, registrations: path.join(storage, 'mcp-workspaces')}));
+        }
         const result = JSON.parse(await run(python, ['-X', 'utf8', path.join(__dirname, 'mcp_config.py'), '--home', home, '--launcher', script, '--python', python, ...(connect ? ['--connect'] : [])], storage));
         await context.workspaceState.update('texscholarMCPConfigured', result.connected);
-        const runtime = await checkVersion();
+        if (!startup || repair) runtime = await checkVersion();
+        startup = {python, home, connected:result.connected};
         return {...result, runtime};
     }
-    const queued = connect => {const task = chain.then(() => register(connect)); chain = task.catch(() => {}); return task;};
+    const queued = (connect, repair) => {const task = chain.then(() => register(connect, repair)); chain = task.catch(() => {}); return task;};
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.reloadForMCP', async (options = {}) => {
         try {
             const checkReview = async () => {
@@ -293,8 +306,8 @@ with HostSession(sys.argv[3]) as host:
         runtimeWatcher.onDidCreate(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))),
         runtimeWatcher.onDidChange(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))),
         runtimeWatcher.onDidDelete(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))));
-    context.subscriptions.push(vscode.commands.registerCommand('localLatex.connectCodex', () => queued(true).then(() =>
-        vscode.window.showInformationMessage('TeXScholar MCP 连接配置已核对。首次使用按需启动器时请重新连接 texscholar，后续兼容更新在下次调用时生效。')).catch(error => vscode.window.showErrorMessage(error.message))));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.connectCodex', () => queued(true, true).then(() =>
+        vscode.window.showInformationMessage('TeXScholar MCP 连接配置已核对。旧连接首次迁移时请重新连接 texscholar，后续兼容更新在 VS Code 加载插件时生效。')).catch(error => vscode.window.showErrorMessage(error.message))));
     const personalPreferences = (action, input) =>
         require('./preferences_ui').personalPreferences(vscode, context.globalStorageUri.fsPath, action, input);
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.personalPrompts', async () => {
@@ -556,4 +569,5 @@ with HostSession(sys.argv[3]) as host:
     context.subscriptions.push(watcher, watcher.onDidCreate(file => {if (file.scheme === 'file' && !/(?:^|[\\/])(?:\.git|\.codex-review|\.latex-build|node_modules|clean_dir)(?:[\\/]|$)/.test(file.fsPath)) return queued(false).catch(error => vscode.window.showErrorMessage(error.message));}));
     return {ready: queued(false).catch(error => vscode.window.showErrorMessage('TeXScholar MCP 登记失败：' + error.message)), register: queued};
 }
-module.exports = {activate, launcher, taskRequest, chooseTask, TASKS};
+module.exports = {activate, taskRequest, chooseTask, TASKS,
+    get launcher() {return require('node:fs').readFileSync(path.join(__dirname, 'mcp_launcher.py'), 'utf8');}};
