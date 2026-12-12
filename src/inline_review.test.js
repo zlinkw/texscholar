@@ -2625,6 +2625,7 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     for(const change of [{repo:path.join(f.root,'other')},{state:'another.tex'},{session:'old'},{versions:{1:'v0'}},{quotes:{1:'stale'}}]){
         await assert.rejects(call(change,'note'));
         await assert.rejects(call(change,'accept'));
+        await assert.rejects(call(change,'preview'));
     }
     await assert.rejects(call({},'accept','D'));
     assert(!f.backendCalls.some(x=>x.args.includes('decide-batch')||x.args.includes('feedback')));
@@ -2634,6 +2635,81 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     assert.equal(input.option,'B'); assert.equal(input.side,'candidate');
     assert.equal(input.quote,f.data.options[1].after);
     assert.equal(input.expected_session,'batch');
+});
+test('PDF sidebar coalesces preview choices without blocking notes or opening another viewer',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:path.join(f.root,'paper.tex'),
+        versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    const preview=label=>f.ui.pdfReview(meta,'1','preview',label);
+    const builds=[];
+    let start,release;
+    const entered=new Promise(r=>start=r),gate=new Promise(r=>release=r);
+    f.pdfHook=async args=>{
+        const packet=JSON.parse(fs.readFileSync(args[args.indexOf('--request-file')+1],'utf8'));
+        builds.push(packet.choices['1']);
+        if(builds.length===1){start();await gate;}
+    };
+    const first=preview('B');
+    await entered;
+    let last;
+    try {
+        const saved=await f.ui.pdfReview(meta,'1','note','B','独立批注');
+        assert.equal(saved.text,'独立批注');
+        assert.equal(f.backendCalls.find(row=>row.args.includes('feedback')).input.quote,f.data.options[1].after);
+        last=preview('C');
+    } finally {release();}
+    assert.equal((await first).status,'superseded');
+    assert.equal((await last).status,'updated');
+    assert.deepEqual(builds,[{version:'v1',option:'B'},{version:'v1',option:'C'}]);
+    assert(!f.backendCalls.some(row=>row.args.includes('decide-batch')));
+    assert(!f.calls.some(args=>args.includes('vscode.openWith')));
+    f.pdfHook=async()=>{throw new Error('preview compile failed');};
+    await assert.rejects(preview('A'),/preview compile failed/);
+});
+test('PDF sidebar respects the original projection and follow switch, and refuses a different root',async t=>{
+    const f=hostFixture({sidecar:true});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:path.join(f.root,'different.tex'),
+        versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.original},anchorText:'original'};
+    const config=f.vscode.workspace.getConfiguration, settings={'reviewPDF.anchorText':'original'};
+    f.vscode.workspace.getConfiguration=()=>({get:(key,fallback)=>settings[key]??config().get(key,fallback)});
+    const preview=()=>f.ui.pdfReview(meta,'1','preview','B');
+    assert.equal((await preview()).status,'original');
+    settings['reviewPDF.anchorText']='revised';settings['reviewPDF.followPreview']=false;
+    assert.equal((await preview()).status,'manual');
+    settings['reviewPDF.followPreview']=true;
+    await assert.rejects(preview(),/编译入口/);
+    assert(!f.backendCalls.some(row=>row.args.some(arg=>String(arg).endsWith('review_pdf.py'))));
+});
+test('PDF sidebar receipt does not await a running option preview',async t=>{
+    const f=hostFixture({autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(f.root,'reply.tex'))).digest('hex');
+    f.data.sha256=digest;
+    f.cardsTransform=packet=>({...packet,sha256:digest});
+    await f.ui.refresh({repo:f.root,owner:'reply.tex'});
+    const meta={repo:f.root,state:'reply.tex',session:'batch',versions:{1:'v1'},options:{1:'A'},
+        document:f.file,quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    let start,release;
+    const entered=new Promise(r=>start=r),gate=new Promise(r=>release=r);
+    f.pdfHook=async()=>{start();await gate;};
+    f.batchHook=async (_args,input,onReceipt)=>{
+        assert.deepEqual(input.items,[{id:'1',version:'v1',option:'B'}]);
+        f.data.edit.status='accepted';
+        onReceipt({type:'durable',applied:true,session:'batch',base_state:digest,items:input.items});
+        return {accepted:['1']};
+    };
+    const pending=f.ui.pdfReview(meta,'1','preview','B');
+    await entered;
+    try {
+        assert.deepEqual(await f.ui.pdfReview(meta,'1','accept','B'),{accepted:true});
+        await waitUntil(()=>!f.ui.records.has('1'));
+    } finally {release();}
+    assert.equal((await pending).status,'superseded');
 });
 test('PDF acceptance confirms the selected option at durable receipt before card refresh',async t=>{
     const f=hostFixture({autoPDF:false});

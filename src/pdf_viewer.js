@@ -45,6 +45,9 @@ async function viewerHTML(vscode, panel, workshop) {
         '<link rel="resource" type="application/l10n" href="'+uri(dir,'locale','locale.json')+'">'+
         '<link rel="stylesheet" href="'+uri(dir,'viewer.css')+'">'+
         '<link rel="stylesheet" href="'+uri(dir,'latexworkshop.css')+'">'+
+        '<link rel="stylesheet" href="'+uri(__dirname,'vendor','katex','katex.min.css')+'">'+
+        '<script nonce="'+nonce+'" src="'+uri(__dirname,'vendor','katex','katex.min.js')+'"></script>'+
+        '<script nonce="'+nonce+'" src="'+uri(__dirname,'review_math.js')+'"></script>'+
         '<script id="ts-client" type="module" nonce="'+nonce+'" data-dist="'+asUri(dist)+'" data-viewer="'+uri(dir,'viewer.mjs')+'" src="'+uri(__dirname,'pdf_viewer_client.js')+'"></script>';
     return html.replace(/<head>[\s\S]*?<\/head>/i,()=>'<head>'+head+'</head>');
 }
@@ -216,6 +219,7 @@ function activate(context, vscode) {
             if (panel.visible && entry.changed) reload().catch(report);
             else entry.deliver().catch(report);
         });
+        const previews=new Map();
         async function sidebar(msg) {
             const {meta,generation}=entry, {id,option,type,request}=msg;
             const reply=body=>send({type:'result',generation:msg.generation,request,id,option,action:type,...body});
@@ -225,7 +229,9 @@ function activate(context, vscode) {
                     !meta?.marks?.some(m=>m.id===id) || !inside(meta.repo,file) || !inside(meta.repo,meta.document) ||
                     !samePath(file,path.join(path.dirname(meta.document),'.latex-build','review-diff','current',path.parse(meta.document).name+'-review.pdf')))
                     throw new Error('审核 PDF 或项目已变化，请重新打开定位点。');
+                if(type==='preview') previews.set(id,request);
                 const [raw,current]=await Promise.all([fs.readFile(file),metadata(file,entry.hash)]);
+                if(type==='preview' && previews.get(id)!==request) return;
                 if(entry.generation!==generation || digest(raw)!==entry.hash || current.comparison!==meta.comparison ||
                     current.session!==meta.session || current.versions[id]!==meta.versions[id])
                     throw new Error('PDF 已更新，请重新打开定位点。');
@@ -243,7 +249,7 @@ function activate(context, vscode) {
                 } else if(msg.type==='loaded' && msg.generation===entry.generation) {
                     entry.ready=true;await entry.deliver();
                 } else if(msg.type==='error') throw new Error(msg.message);
-                else if(['review','accept','note'].includes(msg.type)) await sidebar(msg);
+                else if(['review','accept','note','preview'].includes(msg.type)) await sidebar(msg);
                 else if(msg.type==='reverse') await returnToSource(entry,msg);
                 else if(msg.type==='switch' && generated(file)) {
                     const sibling=file.replace(/-(review|source)\.pdf$/i,(_,mode)=>mode==='review'?'-source.pdf':'-review.pdf');

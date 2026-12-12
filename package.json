@@ -2,7 +2,7 @@
   "name": "latex-writing-tools",
   "displayName": "TeXScholar · 本地论文写作与审核",
   "publisher": "local-research",
-  "version": "0.9.147",
+  "version": "0.9.148",
   "description": "本地 LaTeX 写作、逐处审核、批注返修、完整审核 PDF 与私有 GitHub 备份；自动配置，适配 Windows 11 / macOS。",
   "license": "MIT",
   "engines": {
@@ -960,7 +960,7 @@
         "localLatex.reviewPDF.followPreview": {
           "type": "boolean",
           "default": true,
-          "description": "固定审核页切换预览方案或保存当前预览候选后，后台合并请求更新同一完整审核 PDF。点击底部论文评论条目只切换审核页，点击「定位 PDF」才跳转。关闭此设置后需手动更新。接收后的更新由 autoUpdateAfterAccept 独立控制。"
+          "description": "在审核页或 PDF 侧栏切换方案时，后台合并请求更新审核 PDF，保留页码和缩放。原文模式下侧栏切换不改正文。点击「定位 PDF」才跳转。关闭此设置后需手动更新。接收后的更新由 autoUpdateAfterAccept 独立控制。"
         },
         "localLatex.reviewStyle.fontFamily": {
           "type": "string",

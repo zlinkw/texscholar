@@ -1980,6 +1980,23 @@ function createInlineReview(vscode, context, execute = run) {
         }
         const choice=data.options.find(o=>o.label===option);
         if(!choice) throw new Error('方案已变化，未执行。');
+        if(action==='preview') {
+            // A reopened PDF can have non-default selections on other cards.
+            for(const [key,label] of Object.entries(meta.options)) {
+                const peer=records.get(key);
+                if(peer && peer.c.version===meta.versions[key] && peer.data.options.some(o=>o.label===label) &&
+                    previewChoices.get(choiceKey(peer.c))?.version!==peer.c.version)
+                    previewChoices.set(choiceKey(peer.c),{version:peer.c.version,option:label});
+            }
+            previewChoices.set(choiceKey(c),{version:c.version,option});
+            if(!config().get('reviewPDF.followPreview',true)) {
+                pdfStatus(c,'PDF 待更新：'+id+' · '+option);
+                return {status:'manual'};
+            }
+            if(anchorText()==='original' && meta.anchorText==='original') return {status:'original'};
+            const updated=await buildWorkbenchPDF(c,option,meta.compare_id===id,false,false,meta.document);
+            return {status:updated?'updated':'superseded'};
+        }
         if(action==='note') {
             if(typeof text!=='string' || !text.trim()) throw new Error('请填写批注。');
             if(durablePending.has(uncertaintyKey({...c,session}))) await waitForIdle();
@@ -2581,7 +2598,7 @@ function createInlineReview(vscode, context, execute = run) {
             pdfStatus(c,'PDF 更新失败：'+error.message);
         }
     }
-    async function buildWorkbenchPDF(c, option, compare, force, sourceOnly = false) {
+    async function buildWorkbenchPDF(c, option, compare, force, sourceOnly = false, sidebarDocument) {
         const session = pdfSession(c);
         const intentKey = (sourceOnly ? 'source|' : '') + c.repo;
         let intent;
@@ -2591,8 +2608,10 @@ function createInlineReview(vscode, context, execute = run) {
             if (!force && !config().get('reviewPDF.followPreview', true)) return;
             intent = crypto.randomUUID(); pdfIntents.set(intentKey, intent);
             const document = await resolvePDFDocument(c, sourceOnly);
+            if (pdfIntents.get(intentKey) !== intent || pdfSession(c)!==session) return;
+            if (sidebarDocument && (!document || !sameFile(document,sidebarDocument)))
+                throw new Error('当前编译入口与打开的审核 PDF 不一致，请在审核页核对主文档。');
             if (!document) return;
-            if (pdfIntents.get(intentKey) !== intent) return;
             if (!sourceOnly) await invalidateAutomaticPDF(c.repo, document);
             if (pdfIntents.get(intentKey) !== intent) return;
             const write = pdfRequestWrites.then(async () => {
@@ -2615,14 +2634,20 @@ function createInlineReview(vscode, context, execute = run) {
             pdfRequestWrites = write.catch(() => {}); // The caller below reports the original write error.
             const requestFile = await write;
             if (!requestFile || pdfIntents.get(intentKey) !== intent) return;
-            await schedulePDF((sourceOnly ? 'source|' : '') + document, async isCurrent => {
+            const result=await schedulePDF((sourceOnly ? 'source|' : '') + document, async isCurrent => {
                 if (!isCurrent() || pdfIntents.get(intentKey) !== intent || pdfSession(c) !== session) return;
                 pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 正在更新；可以继续审核');
-                await generatePDF(c, document, {requestFile, sourceOnly, openPDF:force, session,
+                const result=await generatePDF(c, document, {requestFile, sourceOnly, openPDF:force, session,
                     isCurrent:() => isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session});
                 if (isCurrent() && pdfIntents.get(intentKey) === intent && pdfSession(c) === session) pdfStatus(c, sourceOnly ? '正式 PDF 最新；不含未接收候选' : 'PDF 最新');
+                return result;
             }, c.repo);
-        } catch (error) {if (pdfIntents.get(intentKey) === intent) pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 更新失败；已有 PDF 为旧版：' + error.message);}
+            if (pdfIntents.get(intentKey)===intent && pdfSession(c)===session) return result;
+        } catch (error) {
+            if (pdfIntents.get(intentKey)!==intent || pdfSession(c)!==session) return;
+            pdfStatus(c, (sourceOnly ? '正式 PDF' : '审核 PDF') + ' 更新失败；已有 PDF 为旧版：' + error.message);
+            if (sidebarDocument) throw error;
+        }
     }
     function schedulePDF(document, action, repo) {
         const generation = (pdfGenerations.get(document) || 0) + 1;

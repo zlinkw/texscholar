@@ -11,6 +11,7 @@ function reviewSidebar(container,view,redraw,state) {
     side.setAttribute('aria-label','修改对照');
     side.innerHTML='<div class="ts-header"><strong id="ts-id"></strong>修改对照 <small id="ts-page"></small>'+
         '<div id="ts-options"></div><button id="ts-close" aria-label="收起对照">×</button></div>'+
+        '<div id="ts-preview" role="status" hidden></div>'+
         '<div id="ts-body"><section><h3>原文</h3><div class="ts-text" id="ts-before"></div></section>'+
         '<section class="ts-candidate"><h3 id="ts-label"></h3><div class="ts-text" id="ts-after"></div></section>'+
         '<section><h3>修改说明</h3><div id="ts-reason"></div></section>'+
@@ -20,7 +21,7 @@ function reviewSidebar(container,view,redraw,state) {
         '<button id="ts-accept">接收</button></div></footer>';
     document.body.append(side);
     const note=byId('ts-note'),save=byId('ts-save'),accept=byId('ts-accept'),status=byId('ts-status');
-    let pdf, card, choice, active, waiting, accepted=false;
+    let pdf, card, choice, active, waiting, preview, accepted=false;
     const drafts=state.drafts ||= {};
     function key() {return JSON.stringify([pdf.session,active.id,pdf.versions[active.id],choice.label]);}
     function message(text,error=false) {
@@ -38,16 +39,35 @@ function reviewSidebar(container,view,redraw,state) {
     }
     const prose=s=>s.replace(/^[ \t]*%[^\r\n]*(?:\r?\n|$)/gm,'').trim()
         .replace(/\x60\x60/g,'“').replace(/''/g,'”').replace(/([^\n])\r?\n(?=[^\r\n])/g,'$1 ');
+    function render(node,text) {
+        const model=globalThis.TeXScholarMath.render(node,text,[],'readonly','preview',globalThis.katex);
+        for(const f of model.formulas) {
+            const error=f.node.querySelector('.math-error');
+            if(error) error.textContent=f.tex;
+            else f.anchor.removeAttribute('title');
+        }
+    }
+    function progress(text='',error=false) {
+        const bar=byId('ts-preview');
+        bar.hidden=!text;bar.textContent=text;bar.classList.toggle('error',error);
+    }
+    function previewOption(item) {
+        select(item);
+        // Preview does not take the note/decision slot. A later click supersedes it.
+        preview={type:'preview',request:crypto.randomUUID(),id:active.id,option:item.label,generation:pdf.generation};
+        progress('正在后台更新 PDF · '+item.label);
+        send(preview);
+    }
     function select(item) {
         choice=item;
         for(const b of byId('ts-options').children) b.setAttribute('aria-pressed',String(b.textContent===item.label));
         byId('ts-label').textContent='修改稿 '+item.label;
-        byId('ts-after').textContent=prose(item.after) || '删除这段内容';
-        byId('ts-reason').textContent=item.reason || '暂无修改说明';
+        render(byId('ts-after'),prose(item.after) || '删除这段内容');
+        render(byId('ts-reason'),item.reason || '暂无修改说明');
         byId('ts-history').replaceChildren();
         for(const n of card.notes) {
             const row=document.createElement('p');
-            row.textContent=(n.option?'方案 '+n.option:'整项')+' · '+n.text;
+            render(row,(n.option?'方案 '+n.option:'整项')+' · '+n.text);
             byId('ts-history').append(row);
         }
         note.value=drafts[key()] || '';
@@ -83,10 +103,11 @@ function reviewSidebar(container,view,redraw,state) {
         if(['auto','page-width','page-fit'].includes(scale)) view.currentScaleValue=scale;
         view.update();
     }
-    byId('ts-close').onclick=()=>{active=card=choice=waiting=undefined;layout(false);redraw();};
+    byId('ts-close').onclick=()=>{active=card=choice=waiting=preview=undefined;layout(false);redraw();};
     function show(id,page) {
         if(waiting && waiting.type!=='review') return;
         active={id,page}; accepted=false;card=choice=undefined;
+        preview=undefined;progress();
         byId('ts-id').textContent=id;
         byId('ts-page').textContent=page?'第 '+page+' 页':'';
         byId('ts-options').replaceChildren();
@@ -95,12 +116,28 @@ function reviewSidebar(container,view,redraw,state) {
         layout(true);redraw();request('review');
     }
     function receive(m) {
+        if(m.action==='preview') {
+            if(!preview || preview.request!==m.request || preview.generation!==m.generation ||
+                preview.id!==m.id || preview.option!==m.option) return;
+            if(m.error) {
+                preview=undefined;
+                progress('PDF 未更新：'+m.error,true);
+            } else if(m.result.status==='manual' || m.result.status==='original') {
+                preview=undefined;
+                progress(m.result.status==='manual'?'自动跟随已关闭，请手动更新 PDF。':'原文模式 · 正文保留原文');
+            } else if(m.result.status==='superseded') {
+                preview=undefined;
+                progress('预览已被其他更新替代，请核对 PDF。');
+            } else if(pdf.options[m.id]===m.option) {
+                preview=undefined;progress();
+            }
+            return;
+        }
         if(!waiting || waiting.request!==m.request || waiting.id!==m.id || waiting.generation!==m.generation ||
             waiting.type!==m.action || waiting.option!==m.option) return;
         const pending=waiting;
         waiting=undefined;
-        if(m.generation!==pdf.generation) {
-            card=undefined;
+        if(m.generation!==pdf.generation && !card) {
             if(!m.error && m.action==='note') {delete drafts[pending.draft];host.setState(state);note.value='';}
             message((m.error || (m.action==='accept'?'已接收 '+m.option:'批注已保存'))+'。PDF 已更新，请重新点击编号。',!!m.error);
             controls();return;
@@ -110,10 +147,10 @@ function reviewSidebar(container,view,redraw,state) {
             card=m.result;
             byId('ts-body').hidden=false;
             byId('ts-body').scrollTop=0;
-            byId('ts-before').textContent=prose(card.original) || '在此处新增';
+            render(byId('ts-before'),prose(card.original) || '在此处新增');
             for(const item of card.options) {
                 const b=document.createElement('button');
-                b.textContent=item.label;b.onclick=()=>select(item);
+                b.textContent=item.label;b.onclick=()=>previewOption(item);
                 byId('ts-options').append(b);
             }
             select(card.options.find(o=>o.label===pdf.options[m.id]));
@@ -123,18 +160,26 @@ function reviewSidebar(container,view,redraw,state) {
             select(choice);
             message(m.id+' · 方案 '+m.option+' 批注已保存');
         } else if(m.result.accepted) {
-            accepted=true;
+            accepted=true;preview=undefined;progress();
             message(m.id+' · 已接收 '+m.option);
         }
         controls();
     }
     return {show,receive,active:()=>active?.id,update(msg){
         if(active && !accepted) {
-            if(waiting?.type==='review') waiting=undefined;
-            if(!waiting) {
+            const id=active.id, rendered=card?.options.find(o=>o.label===msg.options?.[id]);
+            const same=rendered && msg.session===pdf.session && msg.versions[id]===pdf.versions[id] &&
+                msg.quotes?.[id]===(msg.anchorText==='original'?card.original:rendered.after);
+            if(same && (preview || rendered.label===choice.label)) {
+                if(preview && rendered.label===preview.option) {preview=undefined;progress();}
+            } else {
+                preview=undefined;progress();
                 card=undefined;
-                message('PDF 已更新，请重新点击编号核对。',true);
-                controls();
+                if(waiting?.type==='review') waiting=undefined;
+                if(!waiting) {
+                    message('PDF 已更新，请重新点击编号核对。',true);
+                    controls();
+                }
             }
         }
         pdf={session:msg.session,versions:msg.versions,options:msg.options,generation:msg.generation};
@@ -174,6 +219,10 @@ async function start() {
         '.ts-highlight.active{background:#4085f544;box-shadow:inset 3px 0 #205aad}',
         '#ts-sidebar{position:fixed;z-index:10;right:0;top:var(--toolbar-height,32px);width:min(412px,46vw);bottom:0;color:#263246;background:#f7f9fc;border-left:1px solid #cdd6e5;box-shadow:-3px 0 14px #19284b10;font:13px/1.5 system-ui,sans-serif;flex-direction:column;overflow:auto;overflow-wrap:anywhere}',
         '#ts-sidebar:not([hidden]){display:flex}#ts-sidebar *{box-sizing:border-box}',
+        '#ts-preview{padding:5px 16px;background:#e4edff;color:#204d91;max-height:6em;overflow:auto;flex-shrink:0}',
+        '#ts-preview.error,#ts-sidebar .math-error{color:#992c24;background:#fff1ee}',
+        '#ts-sidebar .math-preview{white-space:normal;overflow-wrap:normal;word-break:normal}#ts-sidebar .display-formula{display:block;overflow-x:auto;padding:3px 0}',
+        '#ts-sidebar .katex-display{margin:.25em 0}#ts-sidebar .katex{font-size:1.06em}',
         '#ts-sidebar button{cursor:pointer;padding:4px 10px;border:1px solid #cbd7e8;background:white;border-radius:5px;font:13px system-ui;color:#334968}',
         '#ts-sidebar button:hover:enabled{border-color:#205aad}#ts-sidebar button:disabled{opacity:.55;cursor:default}',
         '#ts-sidebar button[aria-pressed=true],#ts-sidebar #ts-accept,#ts-id{background:#205aad;color:white;border-color:#205aad}',
@@ -229,11 +278,25 @@ async function start() {
             runs.push({span,start:text.length,end:text.length+part.length});
             text+=part;
         }
-        return quote=>{
-            const value=normalize(quote.replace(/^[ \t]*%[^\n]*/gm,'').replace(/\\[A-Za-z@]+\*?/g,''));
+        const plain=s=>normalize(s.replace(/\\[A-Za-z@]+\*?/g,''));
+        function unique(value) {
             const at=text.indexOf(value);
-            if(!value || at<0 || text.indexOf(value,at+1)>=0)return [];
-            return runs.filter(r=>r.start<at+value.length && r.end>at).map(r=>r.span.getBoundingClientRect());
+            if(value && at>=0 && text.indexOf(value,at+1)<0) return {start:at,end:at+value.length};
+        }
+        return quote=>{
+            const source=globalThis.TeXScholarMath.projection(quote).text;
+            const full=unique(plain(source));
+            let spans;
+            if(full) spans=[full];
+            else {
+                // Math fonts can map to private glyphs. Never infer their width or
+                // paint the gap: each prose fragment must match uniquely in order.
+                const parts=globalThis.TeXScholarMath.segments(source);
+                if(!parts.some(p=>p.math))return [];
+                spans=parts.filter(p=>!p.math).map(p=>plain(source.slice(p.start,p.end))).filter(Boolean).map(unique);
+                if(spans.some((s,i)=>!s || i>0 && s.start<spans[i-1].end))return [];
+            }
+            return runs.filter(r=>spans.some(s=>r.start<s.end && r.end>s.start)).map(r=>r.span.getBoundingClientRect());
         };
     }
     function draw(page) {
