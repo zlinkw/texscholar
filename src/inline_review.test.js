@@ -125,7 +125,7 @@ test('uncertain batch reconciliation requires exact session, version and chosen 
 test('one PDF queue coalesces pending document updates and preserves running work and errors', async () => {
     const text = fs.readFileSync(require.resolve('./inline_review'), 'utf8');
     const scheduler = text.slice(text.indexOf('    function schedulePDF('), text.indexOf('    async function queueAcceptedPDF('));
-    const schedule = new Function('const pdfRequests = new Map(), pdfGenerations = new Map(), pdfRuns = new Map(); ' + scheduler + '; return schedulePDF;')();
+    const schedule = new Function('stopWarming', 'const pdfRequests = new Map(), pdfGenerations = new Map(), pdfRuns = new Map(); ' + scheduler + '; return schedulePDF;')(()=>{});
     const events = []; let release, runningCurrent;
     const running = schedule('paper', async isCurrent => {runningCurrent = isCurrent; events.push('running'); await new Promise(r => {release = r;});});
     await Promise.resolve();
@@ -197,7 +197,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             }}},
     };
     const allCards = {'1': data};
-    const backend = async (_, args, cwd, input, _env, onReceipt) => {
+    const backend = async (_, args, cwd, input, _env, onReceipt, warmSignal) => {
         backendCalls.push({args, input, cwd});
         if (args.includes('trim-history')) return JSON.stringify(trimHistory ? await trimHistory(args) : {changed:false});
         if (finalHook && args.some(x=>String(x).endsWith('paper_background.py') || String(x).endsWith('final_review.py'))) return JSON.stringify(await finalHook(args));
@@ -260,7 +260,8 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
             return '{}';}
         if (args.some(x => String(x).endsWith('review_pdf.py'))) {
             if (args.includes('--batch') && batchPDFHook) return JSON.stringify(await batchPDFHook(args,input));
-            const fixtureResult = pdfHook && await pdfHook(args);
+            const fixtureResult = pdfHook && await pdfHook(args,input,warmSignal);
+            if (args.includes('--warm')) return JSON.stringify({reused_pdf:false});
             const directory = path.join(path.dirname(file), '.latex-build', 'review-diff');
             fs.mkdirSync(directory, {recursive:true});
             const navigation = path.join(directory, 'review.json'), pdf = path.join(directory, 'review.pdf');
@@ -2635,6 +2636,60 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     assert.equal(input.option,'B'); assert.equal(input.side,'candidate');
     assert.equal(input.quote,f.data.options[1].after);
     assert.equal(input.expected_session,'batch');
+});
+test('PDF sidebar warms unpublished alternatives and yields to a foreground note',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:path.join(f.root,'paper.tex'),
+        pdf:path.join(f.root,'.latex-build','review-diff','current','paper-review.pdf'),
+        versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    let entered,release;
+    const started=new Promise(resolve=>entered=resolve), held=new Promise(resolve=>release=resolve);
+    const calls=[];
+    f.pdfHook=async(args,input,signal)=>{
+        calls.push(input);entered({args,signal});await held;
+    };
+    try {
+        await f.ui.pdfReview(meta,'1','review');
+        const {args,signal}=await started;
+        assert(args.includes('--warm'));
+        assert.deepEqual(calls[0]['1'],{version:'v1',option:'B'});
+        assert.equal(signal.aborted,false);
+        const saved=await f.ui.pdfReview(meta,'1','note','A','保持用语');
+        assert.equal(saved.text,'保持用语');
+        assert.equal(signal.aborted,true);
+    } finally {release();await f.ui.whenPDFIdle();}
+    assert.equal(calls.length,1);
+});
+test('PDF sidebar can finish an in-flight choice and still validates the foreground selection',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',document:path.join(f.root,'paper.tex'),
+        pdf:path.join(f.root,'.latex-build','review-diff','current','paper-review.pdf'),
+        versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    let entered,release;
+    const started=new Promise(resolve=>entered=resolve), held=new Promise(resolve=>release=resolve);
+    const calls=[];
+    f.pdfHook=async(args,input,signal)=>{
+        if(args.includes('--warm')) {calls.push('warm '+input['1'].option);entered(signal);await held;}
+        else {
+            const request=JSON.parse(fs.readFileSync(args[args.indexOf('--request-file')+1],'utf8'));
+            calls.push('show '+request.choices['1'].option);
+        }
+    };
+    await f.ui.pdfReview(meta,'1','review');
+    const signal=await started;
+    const result=f.ui.pdfReview(meta,'1','preview','B');
+    try {
+        await waitUntil(()=>fs.existsSync(path.join(f.root,'.latex-build','review-diff','paper-selection.json')));
+        assert.equal(signal.aborted,false);
+    } finally {release();}
+    assert.equal((await result).status,'updated');
+    await new Promise(resolve=>setImmediate(resolve));
+    await f.ui.whenPDFIdle();
+    assert.deepEqual(calls,['warm B','show B','warm C']);
 });
 test('PDF sidebar coalesces preview choices without blocking notes or opening another viewer',async t=>{
     const f=hostFixture({sidecar:true,autoPDF:false});

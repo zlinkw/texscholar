@@ -103,11 +103,13 @@ def display_style(value=None):
     return style, colors + macros, legend if style['showLegend'] else ''
 
 
-def command(args, cwd, log, cancel=None):
+def command(args, cwd, log, cancel=None, background=False):
     env = {k: v for k, v in os.environ.items() if k.upper() not in
            {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'}}
     env.update(LC_ALL='C', LC_CTYPE='C', LANG='C')
-    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    # stdin belongs to the extension's cancellation channel, never to latexmk.
+    with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS if background and os.name == 'nt' else 0,
                           start_new_session=os.name != 'nt') as process:
         try:
             while True:
@@ -298,6 +300,77 @@ def cache_tree(path, device):
     return found
 
 
+def preview_variants(parent):
+    """Only completed clean overlays can be restored with their own SyncTeX paths."""
+    for folder in parent.iterdir():
+        if not re.fullmatch(r'[0-9a-z]+-[a-z0-9_]{8}', folder.name):
+            continue
+        manifest = folder / 'comparison.json'
+        if (folder.is_symlink() or folder.is_junction() or not folder.is_dir()
+                or not (folder / 'variant.json').is_file() or manifest.is_symlink() or not manifest.is_file()):
+            continue
+        saved = json.loads(manifest.read_bytes())
+        if saved.get('variant_digest') and saved.get('output') == str(folder):
+            yield folder, saved
+
+
+def variant_data(folder, saved):
+    if not saved or not saved.get('variant_digest'):
+        return None
+    file = folder / 'variant.json'
+    if file.is_symlink() or not file.is_file():
+        return None
+    raw = file.read_bytes()
+    return json.loads(raw) if digest(raw) == saved['variant_digest'] else None
+
+
+def dependencies_current(saved):
+    if not saved or 'dependencies' not in saved:
+        return False
+    for name, stamp in saved['dependencies'].items():
+        try:
+            info = Path(name).stat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or [info.st_mtime_ns, info.st_size] != stamp:
+            return False
+    return True
+
+
+def chapter_projection(source, edits, side, headings, previous):
+    """Split only between complete lines and never inside a validated edit."""
+    edits = sorted(edits, key=lambda e: (e['start'], e['end']))
+    cuts = sorted({source.rfind('\n', 0, h['start']) + 1 for h in headings} - {0})
+    layout, lines, chunks = ReviewLayout(), [1], {}
+    start = index = reused = 0
+    for end in [*cuts, len(source)]:
+        first = index
+        while index < len(edits) and (edits[index]['start'] < end or end == len(source)):
+            index += 1
+        if index > first and edits[index - 1]['end'] > end:
+            index = first
+            continue
+        text = source[start:end]
+        local = [dict(e, start=e['start'] - start, end=e['end'] - start) for e in edits[first:index]]
+        key = digest(json.dumps([text, [(e['id'], e['start'], e['end'], e['item'][side]) for e in local]],
+                                ensure_ascii=False).encode('utf-8'))
+        chunk = previous.get(key)
+        if chunk is None:
+            part, mapping = project_candidates(text, local, side)
+            chunk = [''.join(part.parts), part.ranges, mapping]
+        else:
+            reused += 1
+        chunks[key] = chunk
+        rendered, ranges, mapping = chunk
+        offset, original = layout.line - 1, lines[-1] - 1
+        layout.ranges.extend((a + offset, b + offset, ids, options) for a, b, ids, options in ranges)
+        layout.parts.append(rendered)
+        layout.line += len(mapping) - 1
+        lines[-1:] = [original + n for n in mapping]
+        start = end
+    return layout, lines, chunks, reused
+
+
 def prune_build_cache(review, parent, document):
     """Rotate owned generations under the PDF cache lock, never review objects."""
     current = parent / 'current'
@@ -315,6 +388,13 @@ def prune_build_cache(review, parent, document):
             raise ValueError('审核 PDF 的缓存引用越出专用目录。')
         navigation[file] = raw
         protected.add(owner)
+    # Keep the published generation and two alternatives per document (A/B/C).
+    alternatives = {}
+    for folder, saved in preview_variants(parent):
+        if folder not in protected:
+            alternatives.setdefault(saved['navigation'], []).append(folder)
+    for folders in alternatives.values():
+        protected.update(sorted(folders, key=lambda p: (p / 'comparison.json').stat().st_mtime_ns, reverse=True)[:2])
     targets = []
     for folder in parent.iterdir():
         if folder == current or folder in protected:
@@ -393,6 +473,8 @@ def seed_compiler_cache(previous, out):
     for source in (previous / 'pdf').rglob('*'):
         if source.is_symlink() or source.is_junction():
             raise ValueError('审核 PDF 辅助缓存不能包含链接。')
+        if source.parent == previous / 'pdf' and source.name in ('review.pdf', 'review.synctex.gz'):
+            continue  # A new TeX pass must emit this pair together.
         target = out / 'pdf' / source.relative_to(previous / 'pdf')
         if source.is_dir():
             target.mkdir(parents=True, exist_ok=True)
@@ -1071,7 +1153,7 @@ def stable_review(repo, state, git, wait_publication, check_request=lambda: None
     return review
 
 
-def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None, overlay=False):
+def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, publish_lock=None, wait_publication=True, request_token=None, frozen_files=None, overlay=False, warm=None):
     # Forward and reverse fragments have separate inputs/logs and no shared
     # mutable state. Two workers bound local CPU/process use for personal review.
     state_path = Path(repo) / '.codex-review' / 'state.json'
@@ -1087,13 +1169,13 @@ def preview(repo, state, document, id_, version, git, latexdiff, latexmk, style=
     if not parent.resolve(strict=True).is_relative_to(review.repo):
         raise ValueError('审核 PDF 输出越出论文目录。')
     with (writer_lock_at(parent) if publish_lock is None else nullcontext()), ThreadPoolExecutor(max_workers=2) as differences:
-        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files, overlay)
+        return _preview(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm)
 
 
-def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None, overlay=False):
+def _preview(review, document, id_, version, latexdiff, latexmk, differences, style=None, refresh_accepted=False, choices=None, compare_id=None, request_file=None, source_only=False, parent=None, publish_lock=None, wait_publication=False, request_token=None, frozen_files=None, overlay=False, warm=None):
     context = {'stage': '状态协调', 'file': document.relative_to(review.repo).as_posix(), 'id': '不涉及' if source_only else id_}
     try:
-        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay)
+        return _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm)
     except (ValueError, OSError) as error:
         count = re.search(r'\((\d+) matches\)', str(error))
         reason = ('未找到位置；' if count[1] == '0' else '存在多个匹配；') if count else ''
@@ -1153,7 +1235,7 @@ def project_candidates(source, edits, side='after'):
     return layout, lines
 
 
-def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay):
+def _render(review, document, id_, version, latexdiff, latexmk, differences, style, refresh_accepted, choices, compare_id, request_file, source_only, context, parent, publish_lock, wait_publication, request_token, frozen_files, overlay, warm):
     relative = document.relative_to(review.repo)
     data = {'edit': {'file': relative.as_posix()}} if source_only or not id_ else review.inspect(id_, version, source=True)
     allowed = PENDING | {'accepted'} if refresh_accepted else PENDING
@@ -1187,11 +1269,14 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     if not isinstance(choices, dict):
         raise ValueError('PDF choices must be an ID-to-version/option object')
     context.update(stage='预览源码生成')
+    if warm:
+        warm()
     files = frozen_files() if frozen_files else snapshot_assets(review.repo)
     if relative not in files:
         raise ValueError('主文档没有进入源码快照，请检查文件类型与路径。')
     previous = previous_build(parent, document, source_only)
-    if publish_lock is None:
+    overlay = False if source_only else overlay
+    if publish_lock is None and not overlay:
         prune_build_cache(review, parent, document)
     previous_diff = None
     previous_result = None
@@ -1242,11 +1327,16 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     # The first build discovers actual binary/style inputs from TeX's recorder.
     bibliography = {rel for rel in files if rel.suffix.lower() in {'.bib', '.bst'}}
     tracked_files = scope | bibliography | {Path(name) for name in (previous_result or {}).get('tracked_files', [])}
-    overlay = False if source_only else overlay
+    hashes = {}
+    def file_versions(paths):
+        for rel in paths:
+            if rel in normalized_files and rel not in hashes:
+                hashes[rel] = digest(normalized_files[rel])
+        return {rel.as_posix(): hashes[rel] for rel in paths if rel in hashes}
     side = 'before' if overlay == 'original' else 'after'
     inputs = {'renderer': digest(Path(__file__).read_bytes()), 'document': relative.as_posix(), 'source_only': source_only, 'overlay': overlay,
               'commands': [latexdiff, *DIFF_OPTIONS, latexmk], 'style': appearance,
-              'files': {rel.as_posix(): digest(normalized_files[rel]) for rel in tracked_files if rel in normalized_files}, 'items': {}, 'compare_id': compare_id}
+              'files': file_versions(tracked_files), 'items': {}, 'compare_id': compare_id}
     inputs['excerpt_blocks'] = {rel.as_posix():{identity:[row['start'],row['end']] for identity,row in blocks.items()}
                                 for rel,blocks in external_excerpt_blocks.items()}
     def render_items(current):
@@ -1279,6 +1369,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     inputs['items'], located, inputs['conflicts'] = render_items(review)
     context.update(stage='预览源码生成', file=relative.as_posix(), id='不涉及' if source_only else id_)
     def assert_request():
+        if warm:
+            warm()
         if request_file:
             try:
                 unchanged = request_path.read_bytes() == request_raw
@@ -1318,18 +1410,10 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 current, raw = normalize(current), normalize(raw)
             if current != raw:
                 raise ValueError('编译期间源码发生变化：' + rel.as_posix() + '；此旧任务未替换 PDF。')
-    dependency_stamps = previous_result.get('dependencies') if previous_result else None
-    dependencies_unchanged = dependency_stamps is not None
-    for name, stamp in (dependency_stamps or {}).items():
-        dependency = Path(name)
-        if not dependency.is_file():
-            dependencies_unchanged = False
-            break
-        stat = dependency.stat()
-        if [stat.st_mtime_ns, stat.st_size] != stamp:
-            dependencies_unchanged = False
-            break
-    if (previous_result and previous_result.get('inputs') == inputs and dependencies_unchanged
+    if overlay:
+        inputs['session'] = review.state.get('session')
+        inputs['assets'] = sorted(rel.as_posix() for rel in files)
+    if (previous_result and previous_result.get('inputs') == inputs and dependencies_current(previous_result)
             and (source_only or 'included_files' in previous_result)):
         if not source_only and data['edit']['file'] not in previous_result.get('included_files', []):
             raise ValueError('所选主文档没有包含该修改所在文件；请选择实际所属的手稿或回复信主文档。')
@@ -1342,6 +1426,122 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if visible.is_file() and digest(visible.read_bytes()) == nav['pdf_digest'] and sync.is_file() and digest(sync.read_bytes()) == nav.get('synctex_digest'):
             assert_current()
             return {**previous_result, 'id': id_, 'version': version, 'reused_pdf': True}
+
+    def publish(nav, pdf_raw, sync_raw):
+        current = parent / 'current'
+        for component in (parent.parent, parent, current):
+            if component.is_symlink() or component.is_junction():
+                raise ValueError('审核 PDF 输出目录不能是链接。')
+        current.mkdir(exist_ok=True)
+        if not current.resolve(strict=True).is_relative_to(review.repo):
+            raise ValueError('审核 PDF 输出越出论文目录。')
+        visible = current / (document.stem + ('-source.pdf' if source_only else '-review.pdf'))
+        if visible.is_symlink() or visible.is_junction() or (visible.exists() and not visible.is_file()):
+            raise ValueError('审核 PDF 目标不是普通文件。')
+        navigation = visible.with_suffix('.json')
+        if navigation.is_symlink() or navigation.is_junction():
+            raise ValueError('审核 PDF 导航元数据不能是链接。')
+        sync = visible.with_suffix('.synctex.gz')
+        if sync.is_symlink() or sync.is_junction() or (sync.exists() and not sync.is_file()):
+            raise ValueError('审核 PDF 的 SyncTeX 目标不是普通文件。')
+        with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.pdf.tmp', dir=current, delete=False) as stream:
+            stream.write(pdf_raw)
+            temporary_pdf = Path(stream.name)
+        with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.synctex.tmp', dir=current, delete=False) as stream:
+            stream.write(sync_raw)
+            temporary_sync = Path(stream.name)
+        with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.json.tmp', dir=current, delete=False) as stream:
+            stream.write(json.dumps(nav, ensure_ascii=False).encode('utf-8'))
+            temporary = Path(stream.name)
+        prior_metadata = {target: target.read_bytes() if target.exists() else None for target in (navigation, sync)}
+        published = []
+        context.update(stage='替换')
+        @contextmanager
+        def publication_writer():
+            # Manual and automatic builds both wait for a short source transaction.
+            # Keep the existing bound and recheck the request before every attempt.
+            deadline = time.monotonic() + 10
+            while True:
+                assert_request()
+                lock = review.writer_lock()
+                try:
+                    lock.__enter__()
+                except WriterBusy:
+                    if not wait_publication or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.25)
+                else:
+                    break
+            try:
+                yield
+            finally:
+                lock.__exit__(*sys.exc_info())
+        try:
+            with (publish_lock if publish_lock is not None else nullcontext()), publication_writer():
+                assert_current(locked=True)
+                os.replace(temporary, navigation); published.append(navigation)
+                os.replace(temporary_sync, sync); published.append(sync)
+                os.replace(temporary_pdf, visible)
+        except OSError as error:
+            # A locked Windows PDF must not leave the old viewer pointing at a new
+            # generation's SyncTeX files, which the next cache rotation could remove.
+            for target in reversed(published):
+                if prior_metadata[target] is None:
+                    continue
+                suffix = '.json.tmp' if target == navigation else '.synctex.tmp'
+                with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix=suffix, dir=current, delete=False) as stream:
+                    stream.write(prior_metadata[target]); restore = Path(stream.name)
+                os.replace(restore, target)
+            raise OSError('审核 PDF 发布失败，已保留上一份 PDF 及已有定位信息：' + str(error)) from error
+
+    visible = parent / 'current' / (document.stem + ('-source.pdf' if source_only else '-review.pdf'))
+    navigation = visible.with_suffix('.json')
+    seed = previous
+    if overlay:
+        for folder, saved in preview_variants(parent):
+            if folder == previous or saved['navigation'] != str(navigation):
+                continue
+            # Each choice can load a different set of assets. Compare with that
+            # generation's recorder, never just the last option's dependency set.
+            required = scope | bibliography | {Path(p) for p in saved['tracked_files']}
+            expected = file_versions(required)
+            # During speculative B -> C builds the public PDF is still A. Seed
+            # from the most recent completed sibling on the same source snapshot.
+            if (warm and saved['inputs']['files'] == expected and saved['inputs']['renderer'] == inputs['renderer']
+                    and saved['inputs']['commands'] == inputs['commands']
+                    and saved['inputs']['session'] == inputs['session'] and dependencies_current(saved)
+                    and (folder / 'pdf').resolve() == folder / 'pdf'
+                    and (not seed or not (seed / 'comparison.json').is_file()
+                         or (folder / 'comparison.json').stat().st_mtime_ns > (seed / 'comparison.json').stat().st_mtime_ns)):
+                seed = folder
+            if (saved['inputs'] != {**inputs, 'files': expected} or not dependencies_current(saved)
+                    or data['edit']['file'] not in saved['included_files']):
+                continue
+            cached = variant_data(folder, saved)
+            if not cached:
+                continue
+            nav = cached['nav']
+            compiled = folder / 'pdf' / 'review.pdf'
+            sync = compiled.with_suffix('.synctex.gz')
+            if (nav['compiled_pdf'] != str(compiled) or nav['pdf'] != str(visible)
+                    or nav['state'] != review.state_rel or nav['session'] != review.state.get('session')
+                    or nav['comparison'] != str(folder / 'comparison.json')
+                    or any(p.is_symlink() or p.is_junction() for p in (compiled.parent, compiled, sync))
+                    or not compiled.is_file() or not sync.is_file()):
+                continue
+            pdf_raw, sync_raw = compiled.read_bytes(), sync.read_bytes()
+            if digest(pdf_raw) != nav['pdf_digest'] or digest(sync_raw) != nav['synctex_digest']:
+                continue
+            tracked_files = required
+            if warm:
+                assert_current()
+            else:
+                # publish rechecks the live request, state and source under the writer.
+                publish(nav, pdf_raw, sync_raw)
+            return {**saved, 'id': id_, 'version': version, 'reused_pdf': True}
+    assert_request()
+    if publish_lock is None and overlay:
+        prune_build_cache(review, parent, document)
     out = Path(tempfile.mkdtemp(prefix=(id_ or 'clean') + '-', dir=parent))
     kind = 'formal-source' if source_only else 'full-paper-sentence-review'
     (out / 'comparison.json').write_text(json.dumps({'kind': kind, 'output': str(out),
@@ -1351,9 +1551,12 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     while working and any(rel.parts[0] == working for rel in files):
         working += '_'
     source_dir = snapshot / working
+    projected = {Path(item['file']) for item in inputs['items'].values()} & render_scope if overlay else set()
     for rel, raw in files.items():
         destination = source_dir / rel
         destination.parent.mkdir(parents=True, exist_ok=True)
+        if rel in projected:
+            continue  # Written once below, with the selected text.
         write_review_file(destination, normalized_files[rel],
                           previous / 'source' / working / rel if previous else None)
     if excerpt_files:
@@ -1414,6 +1617,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             grouped.setdefault(rel, []).append({'id': id__, 'start': start, 'end': end, 'item': item,
                                                'block_id': edit.get('block_id'),
                                                'deferred': edit.get('deferred', False), 'whole_response': whole_response})
+    prior = variant_data(previous, previous_result) if overlay else None
+    prior_chunks = prior['chapters'] if prior else {}
+    chunks, reused_chapters = {}, 0
     header, reused_fragments = None, 0
     layouts, projection_lines, boundaries = {}, {}, set()
     for rel, edits in grouped.items():
@@ -1434,7 +1640,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             edit['end'] = edit['start'] + len(edit['item']['before'])
         blocks = []
         spans = []
-        ranges = environment_ranges(original, containers)
+        ranges = [] if overlay else environment_ranges(original, containers)
         slot_boundaries = None
         preamble_code = visible_tex(preamble)
         for edit in sorted(edits, key=lambda e: e['start']):
@@ -1517,7 +1723,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     if inside <= span['start'] <= closing and span['end'] >= end:
                         span['end'] = closing
         if overlay:
-            layout, projection_lines[rel] = project_candidates(live, projection, side)
+            layout, projection_lines[rel], chunks[rel.as_posix()], hits = chapter_projection(
+                live, projection, side, chapters.files[rel.as_posix()]['headings'], prior_chunks.get(rel.as_posix(), {}))
+            reused_chapters += hits
             layouts[rel] = layout
             shown.extend(edit['id'] for edit in edits)
             boundaries.update(edit['id'] for edit in edits if not edit['item'][side].strip())
@@ -1616,12 +1824,14 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     write_review_file(derived, derived_text.encode('utf-8'),
                       previous / derived.relative_to(out) if previous else None)
     pdf_dir = out / 'pdf'; pdf_dir.mkdir()
-    seed_compiler_cache(previous, out)
+    seed_compiler_cache(seed, out)
     # A fresh generation needs fresh SyncTeX paths. -gt requests one
     # TeX pass, not forced BibTeX/all rules; latexmk still settles real changes.
     context.update(stage='LaTeX 编译', file=relative.as_posix(), id='不涉及' if source_only else ','.join(located) or id_)
+    assert_request()
     command([latexmk, '-pdf', '-gt', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-jobname=review',
-             '-outdir=' + str(pdf_dir), str(derived)], derived.parent, out / 'compile', **({'cancel':assert_request} if request_file else {}))
+             '-outdir=' + str(pdf_dir), str(derived)], derived.parent, out / 'compile',
+            **({'cancel':assert_request, 'background':True} if warm else {'cancel':assert_request} if request_file else {}))
     pdf = pdf_dir / 'review.pdf'
     if not pdf.is_file():
         raise ValueError('编译没有生成完整审核 PDF。')
@@ -1674,29 +1884,11 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     if Path(data['edit']['file']) not in included:
         raise ValueError('所选主文档没有包含该修改所在文件；请选择实际所属的手稿或回复信主文档。')
     shown = [id__ for id__ in dict.fromkeys(shown) if Path(review.state['edits'][id__]['file']) in included]
-    inputs['files'] = {rel.as_posix(): digest(normalized_files[rel]) for rel in tracked_files if rel in normalized_files}
+    inputs['files'] = file_versions(tracked_files)
     context.update(stage='结果协调')
     assert_current()
-    # Keep the viewer on one stable artifact. Failed builds never replace the
-    # last successful PDF; snapshots/logs still belong to their own generation.
-    current = parent / 'current'
-    for component in (parent.parent, parent, current):
-        if component.is_symlink() or component.is_junction():
-            raise ValueError('审核 PDF 输出目录不能是链接。')
-    current.mkdir(exist_ok=True)
-    if not current.resolve(strict=True).is_relative_to(review.repo):
-        raise ValueError('审核 PDF 输出越出论文目录。')
-    visible = current / (document.stem + ('-source.pdf' if source_only else '-review.pdf'))
-    if visible.is_symlink() or visible.is_junction() or (visible.exists() and not visible.is_file()):
-        raise ValueError('审核 PDF 目标不是普通文件。')
-    with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.pdf.tmp', dir=current, delete=False) as stream:
-        pdf_raw = pdf.read_bytes()
-        stream.write(pdf_raw)
-        temporary_pdf = Path(stream.name)
+    pdf_raw = pdf.read_bytes()
     pdf = visible
-    navigation = visible.with_suffix('.json')
-    if navigation.is_symlink() or navigation.is_junction():
-        raise ValueError('审核 PDF 导航元数据不能是链接。')
     targets, reverse, option_targets, marks = {}, {}, {}, []
     for rel in included:
         # The recorder also lists binary figures and fonts.
@@ -1762,13 +1954,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     if not overlay:
                         reverse[file]['review_lines'][str(start + offset)] = entry
         reverse[str(tex)] = {'file': str(review.repo / rel), 'review_lines': review_lines, **mapping}
-    sync = visible.with_suffix('.synctex.gz')
-    if sync.is_symlink() or sync.is_junction() or (sync.exists() and not sync.is_file()):
-        raise ValueError('审核 PDF 的 SyncTeX 目标不是普通文件。')
     sync_raw = (pdf_dir / 'review.synctex.gz').read_bytes()
-    with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.synctex.tmp', dir=current, delete=False) as stream:
-        stream.write(sync_raw)
-        temporary_sync = Path(stream.name)
     nav = {'pdf': str(pdf), 'document': str(document), 'state': review.state_rel, 'pdf_digest': digest(pdf_raw), 'synctex_digest': digest(sync_raw),
            'session': review.state.get('session'), 'comparison': str(out / 'comparison.json'),
            'reverse': reverse, 'compiled_pdf': str(pdf_dir / 'review.pdf'), 'targets': targets,
@@ -1783,49 +1969,6 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if compare_id in targets:
             options = inputs['items'][compare_id]['payload']['comparison_options']
             option_targets[compare_id] = {v['label']: targets[compare_id] for v in options}
-    with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix='.json.tmp', dir=current, delete=False) as stream:
-        stream.write(json.dumps(nav, ensure_ascii=False).encode('utf-8'))
-        temporary = Path(stream.name)
-    prior_metadata = {target: target.read_bytes() if target.exists() else None for target in (navigation, sync)}
-    published = []
-    context.update(stage='替换')
-    @contextmanager
-    def publication_writer():
-        # Manual and automatic builds both wait for a short source transaction.
-        # Keep the existing bound and recheck the request before every attempt.
-        deadline = time.monotonic() + 10
-        while True:
-            assert_request()
-            lock = review.writer_lock()
-            try:
-                lock.__enter__()
-            except WriterBusy:
-                if not wait_publication or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.25)
-            else:
-                break
-        try:
-            yield
-        finally:
-            lock.__exit__(*sys.exc_info())
-    try:
-        with (publish_lock if publish_lock is not None else nullcontext()), publication_writer():
-            assert_current(locked=True)
-            os.replace(temporary, navigation); published.append(navigation)
-            os.replace(temporary_sync, sync); published.append(sync)
-            os.replace(temporary_pdf, visible)
-    except OSError as error:
-        # A locked Windows PDF must not leave the old viewer pointing at a new
-        # generation's SyncTeX files, which the next cache rotation could remove.
-        for target in reversed(published):
-            if prior_metadata[target] is None:
-                continue
-            suffix = '.json.tmp' if target == navigation else '.synctex.tmp'
-            with tempfile.NamedTemporaryFile(prefix=document.stem + '-', suffix=suffix, dir=current, delete=False) as stream:
-                stream.write(prior_metadata[target]); restore = Path(stream.name)
-            os.replace(restore, target)
-        raise OSError('审核 PDF 发布失败，已保留上一份 PDF 及已有定位信息：' + str(error)) from error
     result = {'pdf': str(pdf), 'navigation': str(navigation), 'output': str(out), 'id': id_, 'version': version, 'kind': kind, 'shown_ids': shown,
               'reused_fragments': reused_fragments, 'reused_auxiliary': previous is not None, 'diff_command': [latexdiff, *DIFF_OPTIONS],
               'inputs': inputs, 'dependencies': dependencies, 'tracked_files': [p.as_posix() for p in tracked_files],
@@ -1836,7 +1979,17 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     if unmapped:
         warning = '模板未提供可核对的 SyncTeX 位置，已停用这些候选的跳转：' + '、'.join(unmapped)
         result['warning'] = '\n'.join(filter(None, (result.get('warning'), warning)))
+    if overlay:
+        raw = json.dumps({'nav': nav, 'chapters': chunks}, ensure_ascii=False).encode('utf-8')
+        result['variant_digest'] = digest(raw)
+        result['reused_chapters'] = reused_chapters
+    if not warm:
+        publish(nav, pdf_raw, sync_raw)
+    else:
+        assert_request()
     (out / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    if overlay:
+        (out / 'variant.json').write_bytes(raw)
     if publish_lock is None:
         try:
             result['removed_cache'] = prune_build_cache(review, parent, document)
@@ -1931,12 +2084,32 @@ if __name__ == '__main__':
     parser.add_argument('--source-only', action='store_true', help='Compile formal source without applying or locating review candidates')
     parser.add_argument('--batch', action='store_true', help='Read isolated document/purpose jobs and choices from standard input')
     parser.add_argument('--overlay', action='store_true', help='Keep review labels out of TeX and publish SyncTeX ranges')
+    parser.add_argument('--warm', action='store_true', help='Prepare a sidebar choice without publishing it')
     parser.add_argument('--overlay-original', dest='overlay', action='store_const', const='original',
                         help='Show the original text beneath the review layer')
     args = vars(parser.parse_args())
     batch = args.pop('batch')
+    warm = args.pop('warm')
     args['id_'] = args.pop('id')
     try:
+        if warm:
+            if batch or args['source_only'] or args['overlay'] is not True or args['request_file']:
+                parser.error('previews can only warm individual revised overlays')
+            from threading import Event, Thread
+            if os.name != 'nt':
+                os.nice(10)
+            # The parent keeps stdin open until superseded. Do not orphan a TeX
+            # subprocess or publish speculative results when the editor closes.
+            args['choices'] = json.loads(sys.stdin.buffer.readline())
+            cancelled = Event()
+            def watch_editor():
+                os.read(sys.stdin.fileno(), 1)
+                cancelled.set()
+            Thread(target=watch_editor, daemon=True).start()
+            def check_warm():
+                if cancelled.is_set():
+                    raise ValueError('已停止后台预生成。')
+            args['warm'] = check_warm
         if batch:
             packet = json.load(sys.stdin)
             result = preview_batch(args['repo'], args['state'], packet['jobs'], args['git'], args['latexdiff'], args['latexmk'], args['style'], packet.get('choices'), args['overlay'])

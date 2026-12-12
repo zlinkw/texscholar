@@ -14,6 +14,23 @@ EXE = '.exe' if os.name == 'nt' else ''
 
 
 class ReviewUnits(unittest.TestCase):
+    def test_chapter_reuse_rebases_lines_and_preserves_slots_and_spanning_edits(self):
+        from review_pdf import chapter_projection, project_candidates
+        text = 'Intro\r\n\\section{One}\r\nBody\r\n\\section{Two}\r\nTail'
+        headings = [{'start': text.index(r'\section')}, {'start': text.rindex(r'\section')}]
+        edits = [{'id':'1', 'start':text.index('Body'), 'end':text.index('Body')+4, 'item':{'after':'New'}},
+                 {'id':'2', 'start':len(text), 'end':len(text), 'item':{'after':'\nExtra'}}]
+        _, _, chunks, _ = chapter_projection(text, edits, 'after', headings, {})
+        edits[0]['item']['after'] = 'New\nline'
+        for spanning in [False, True]:
+            if spanning:
+                edits[0]['end'] = text.index('Tail')
+            layout, lines, _, hits = chapter_projection(text, edits, 'after', headings, chunks)
+            expected, mapping = project_candidates(text, edits)
+            self.assertEqual((''.join(layout.parts), layout.ranges, lines),
+                             (''.join(expected.parts), expected.ranges, mapping))
+            self.assertEqual(hits, 1 if spanning else 2)
+
     def test_clean_projection_keeps_only_candidate_bytes_and_line_anchors(self):
         from review_pdf import project_candidates
         layout, lines = project_candidates('one\ntwo\nthree\nend', [
@@ -1593,6 +1610,43 @@ class ReviewPDF(unittest.TestCase):
                     review_pdf.prune_build_cache(self.review(), parent, self.root / 'main.tex')
         self.assertFalse(first.exists())
         self.assertTrue(second.exists(), 'newly referenced generation is never deleted')
+
+    def test_overlay_restores_whole_choice_with_sync_and_warms_without_publishing(self):
+        import review_pdf
+        from unittest.mock import patch
+        options = [{'label': k, 'after': f'The model has property {k}.', 'reason': k} for k in 'ABC']
+        item = self.apply('propose', {'file':'main.tex', 'kind':'manuscript',
+                          'before':'The model is strong and fast.', 'options':options})['id']
+        version = self.review().inspect(item)['version']
+        def show(label, **extra):
+            return preview(self.root, 'reply.tex', self.root / 'main.tex', item, version, 'unused-git',
+                           str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), overlay=True,
+                           choices={item:{'version':version,'option':label}}, **extra)
+        first = show('A')
+        files = [Path(first['pdf']), Path(first['navigation']), Path(first['pdf']).with_suffix('.synctex.gz')]
+        snapshot = [p.read_bytes() for p in files]
+        second = show('B', warm=lambda: None)
+        self.assertFalse(second['reused_pdf'])
+        self.assertEqual(snapshot, [p.read_bytes() for p in files])
+        third = show('C')
+        self.assertFalse(third['reused_pdf'])
+        with patch.object(review_pdf, 'command', side_effect=AssertionError('unexpected TeX pass')):
+            for label, saved in [('B', second), ('C', third), ('A', first)]:
+                result = show(label)
+                self.assertTrue(result['reused_pdf'])
+                self.assertEqual(saved['output'], result['output'])
+                nav = json.loads(files[1].read_bytes())
+                self.assertEqual(nav['options'][item], label)
+                self.assertEqual(Path(nav['compiled_pdf']).read_bytes(), files[0].read_bytes())
+                self.assertEqual(Path(nav['compiled_pdf']).with_suffix('.synctex.gz').read_bytes(), files[2].read_bytes())
+            self.assertEqual(snapshot, [p.read_bytes() for p in files])
+        (Path(second['output']) / 'pdf/review.synctex.gz').write_bytes(b'invalid')
+        with patch.object(review_pdf, 'command', side_effect=ValueError('needs rebuild')):
+            with self.assertRaisesRegex(ValueError, 'needs rebuild'):
+                show('B')
+            with self.assertRaisesRegex(ValueError, 'needs rebuild'):
+                show('C', style={'addedColor':'#008844'})
+        self.assertEqual(snapshot, [p.read_bytes() for p in files])
 
     def test_selected_B_and_all_options_reuse_one_pdf_with_precise_reverse_metadata(self):
         import review_pdf
