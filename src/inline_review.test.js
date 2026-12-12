@@ -1469,6 +1469,7 @@ test('a failed batch without a durable receipt is never announced as accepted', 
     await f.receive({type:'acceptBatch',instance:'page',id:'1',version:'v1',session:'batch',items:[{id:'1',version:'v1',option:'B'}]});
     await waitUntil(()=>f.notices.some(message=>message.includes('save failed before receipt')));
     assert(!f.packets.some(packet=>packet.type==='batchAccepted'));
+    assert.deepEqual(f.ui.closedPDFItems({repo:f.root,state:'reply.tex',session:'batch',versions:{1:'v1'}}),[]);
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -2926,21 +2927,49 @@ test('PDF acceptance confirms the selected option at durable receipt before card
     f.data.sha256=digest;
     f.cardsTransform=packet=>({...packet,sha256:digest});await f.ui.refresh({repo:f.root,owner:'reply.tex'});
     const meta={repo:f.root,state:'reply.tex',session:'batch',versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.original},anchorText:'original'};
+    const updates=[];
+    t.mock.method(require('./pdf_viewer'),'get',()=>({syncDecisions:()=>updates.push(f.ui.closedPDFItems(meta))}));
     let release,finish;
     const gate=new Promise(resolve=>{release=resolve;});
     const finished=new Promise(resolve=>{finish=resolve;});
     f.batchHook=async (_args,input,onReceipt)=>{
         assert.deepEqual(input.items,[{id:'1',version:'v1',option:'C'}]);
+        assert.deepEqual(f.ui.closedPDFItems(meta),[]);
         f.data.edit.status='accepted';
         onReceipt({type:'durable',applied:true,session:'batch',base_state:digest,items:input.items});
         await gate;finish();return {accepted:['1']};
     };
     try {
         assert.deepEqual(await f.ui.pdfReview(meta,'1','accept','C'),{accepted:true});
+        assert.deepEqual(updates,[['1']]);
+        assert.deepEqual(f.ui.closedPDFItems({...meta,versions:{1:'other'}}),[]);
         await assert.rejects(f.ui.pdfReview(meta,'1','accept','C'));
     } finally {release();}
     await finished;
     await waitUntil(()=>!f.ui.records.has('1'));
+});
+
+test('reopened PDF hides only closed items from the matching review, even with hidden dirty cards',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',versions:{
+        1:'v1',2:'v2',3:'v3',4:'v4',5:'v5',6:'v6'
+    }};
+    f.document.isDirty=true;
+    f.cardsTransform=packet=>{
+        Object.assign(packet.edits,{
+            2:{...f.edit,status:'accepted',versions:['v2']},
+            3:{...f.edit,status:'accepted',versions:[],accepted_fact:{version:'v3',option:'B'}},
+            4:{...f.edit,status:'rejected',versions:['v4']},
+            5:{...f.edit,status:'accepted',versions:['newer']}
+        });
+        return packet;
+    };
+    await f.ui.refresh({repo:f.root,owner:meta.state});
+    assert.deepEqual(f.ui.closedPDFItems(meta),['2','3','4','6']);
+    for(const change of [{repo:path.join(f.root,'other')},{session:'another'},{state:'main.tex'}])
+        assert.deepEqual(f.ui.closedPDFItems({...meta,...change}),[]);
 });
 
 test('note reuses an unchanged card and binds its source and session', async () => {

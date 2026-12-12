@@ -89,7 +89,7 @@ function activate(context, vscode) {
     const nav = require('./pdf_navigation');
     const groups = vscode.window.tabGroups;
     const entries = new Set(), opening = new Set();
-    let floatingGroup, reviewAction, warmPages, watchTranslations, serial = Promise.resolve();
+    let floatingGroup, reviewAction, warmPages, watchTranslations, closedItems, serial = Promise.resolve();
     const queue = fn => {
         const task = serial.then(fn,fn);
         serial = task.catch(()=>{});
@@ -217,6 +217,15 @@ function activate(context, vscode) {
         }
         entries.add(entry);
         const send=msg=>panel.webview.postMessage(msg);
+        // The displayed PDF can outlive a decision, even across a failed build.
+        // Keep the overlay update independent from PDF bytes and the SyncTeX worker.
+        entry.syncDecisions=async (reveal=false)=>{
+            if (!entry.meta?.marks?.length || !closedItems) return;
+            const count=entry.closed.size;
+            for (const id of closedItems(entry.meta)) entry.closed.add(id);
+            if (panel.visible && entry.closed.size && (reveal || count!==entry.closed.size))
+                await send({type:'closed',generation:entry.generation,ids:[...entry.closed]});
+        };
         entry.deliver=async()=>{
             const p=entry.pending;
             if (!p || !entry.ready || !panel.visible) return;
@@ -239,10 +248,11 @@ function activate(context, vscode) {
             entry.worker?.terminate();
             const generation=randomUUID();
             stopPages();
-            Object.assign(entry,{previous:entry.meta,hash,meta,ready:false,generation,pages:undefined,page:undefined});
+            const closed=new Set(meta?.marks?.length && closedItems ? closedItems(meta) : []);
+            Object.assign(entry,{previous:entry.meta,hash,meta,ready:false,generation,pages:undefined,page:undefined,closed});
             await send({type:'pdf',hash,generation,bytes:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length),
                 filename:path.basename(file),review:/-review\.pdf$/i.test(file)&&generated(file),paired:generated(file),
-                quotes:meta?.quotes,compare:meta?.compare_id,anchorText:meta?.anchorText,
+                quotes:meta?.quotes,compare:meta?.compare_id,anchorText:meta?.anchorText,closed:[...closed],
                 session:meta?.session,versions:meta?.versions,options:meta?.options});
             if (!meta?.marks?.length || entry.generation!==generation || !entries.has(entry)) return;
             const worker=entry.worker=new Worker(path.join(__dirname,'pdf_marks.js'),{workerData:{
@@ -269,6 +279,7 @@ function activate(context, vscode) {
         panel.onDidDispose(()=>{closeReview();stopPages();entry.revision++;entries.delete(entry);watch.dispose();entry.worker?.terminate();});
         panel.onDidChangeViewState(()=>{
             if (!panel.visible) return stopPages();
+            entry.syncDecisions(true).catch(report);
             translations?.refresh().catch(report);
             if (entry.changed) reload().then(preparePages).catch(report);
             else {
@@ -282,7 +293,7 @@ function activate(context, vscode) {
             const reply=body=>send({type:'result',generation:msg.generation,request,id,option,action:type,...body});
             try {
                 if(!reviewAction) throw new Error('审核服务尚未就绪，请稍后重试。');
-                if(generation!==msg.generation || !reviewVisible(meta) || !meta.marks.some(m=>m.id===id))
+                if(generation!==msg.generation || !reviewVisible(meta) || entry.closed.has(id) || !meta.marks.some(m=>m.id===id))
                     throw new Error('审核 PDF 或项目已变化，请重新打开定位点。');
                 if(type==='review') {closeReview();reviewRequest=request;}
                 if(type==='preview') previews.set(id,request);
@@ -337,8 +348,12 @@ function activate(context, vscode) {
             }).catch(report);
         }
     }
-    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),bindReview(handler,warm,watch) {
-        reviewAction=handler;warmPages=warm;watchTranslations=watch;
+    function syncDecisions() {
+        for (const entry of entries) entry.syncDecisions().catch(report);
+    }
+    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),syncDecisions,bindReview(handler,warm,watch,closed) {
+        reviewAction=handler;warmPages=warm;watchTranslations=watch;closedItems=closed;
+        syncDecisions();
     }});
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(TYPE,{openCustomDocument:uri=>({uri,dispose(){}}),resolveCustomEditor},

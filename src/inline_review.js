@@ -294,7 +294,11 @@ function createInlineReview(vscode, context, execute = run) {
     const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
     const completedDecisions = new Map();let decisionSequence=0;
     const decisionKey=(c,session)=>JSON.stringify([c.repo,c.owner,session,c.id,c.version]);
-    const rememberDecisions=(items,session)=>{for(const item of items) completedDecisions.set(decisionKey(item,session),++decisionSequence);workbench.decisionsCompleted(items,session);};
+    function rememberDecisions(items, session) {
+        for (const item of items) completedDecisions.set(decisionKey(item,session),++decisionSequence);
+        workbench.decisionsCompleted(items,session);
+        require('./pdf_viewer').get(vscode)?.syncDecisions();
+    }
     const synchronizedVersions = new Map();
     const synchronizationConflicts = new Map();
     const shownPanels = new Set(), openedPDFs = new Set(), pdfMetadata = new Map();
@@ -1071,6 +1075,7 @@ function createInlineReview(vscode, context, execute = run) {
             pdfMetadata.clear(); previewChoices.clear(); workbenchPDFStatus.clear(); records.clear();
         }
         batch = state.session;queueChanged();
+        require('./pdf_viewer').get(vscode)?.syncDecisions();
         for (const [file,text] of Object.entries(state.sources)) {
             const absolute=path.join(c.repo,file);
             if (![...seenSources.keys()].some(item=>sameFile(item,absolute)))
@@ -2108,6 +2113,20 @@ function createInlineReview(vscode, context, execute = run) {
             if([...pdfRequests.values()].some(request=>request.repo===repo)) startPDFQueue(repo);
         });
         pdfRuns.set(repo,task);
+    }
+
+    // A receipt can precede the next cards packet. On reopen use the full edit
+    // history, not visible cards (dirty buffers can temporarily hide an open item).
+    function closedPDFItems(meta) {
+        if (!latestReviewScope || !meta.session || latestReviewState.session!==meta.session ||
+            latestReviewScope.owner!==meta.state || !sameFile(latestReviewScope.repo,meta.repo)) return [];
+        return Object.keys(meta.versions).filter(id=>{
+            const version=meta.versions[id], edit=latestReviewState.edits[id];
+            if (completedDecisions.has(decisionKey({...latestReviewScope,id,version},meta.session))) return true;
+            if (!edit) return true; // Deleted or trimmed in the same batch. IDs are never reused.
+            const current=edit.versions.at(-1) || edit.accepted_fact?.version;
+            return !OPEN.has(edit.status) && (!current || current===version);
+        });
     }
 
     function watchPDFTranslations(meta, id, card, visible, send) {
@@ -3611,7 +3630,7 @@ function createInlineReview(vscode, context, execute = run) {
         throw new Error('未知审核操作。');
     });
     startup = enableReview().catch(error => {vscode.window.showErrorMessage(error.message);});
-    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview, warmPDFPages, watchPDFTranslations,
+    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview, warmPDFPages, watchPDFTranslations, closedPDFItems,
         headerSettled: root => {
             if (activeScope && sameFile(root, activeScope.repo))
                 return refresh(activeScope, false, true).catch(error => vscode.window.showErrorMessage('迁移后审核列表刷新失败：' + error.message));

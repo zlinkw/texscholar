@@ -24,7 +24,7 @@ function reviewSidebar(container,view,redraw,state) {
     document.body.append(side);
     const note=byId('ts-note'),save=byId('ts-save'),accept=byId('ts-accept'),status=byId('ts-status');
     const purpose=byId('ts-purpose'),agent=byId('ts-agent');
-    let pdf, card, choice, active, waiting, preview, accepted=false;
+    let pdf, card, choice, active, waiting, preview, completed=false;
     const drafts=state.drafts ||= {};
     const draftPurposes=state.draftPurposes ||= {};
     function key() {return JSON.stringify([pdf.session,active.id,pdf.versions[active.id],choice.label]);}
@@ -33,7 +33,7 @@ function reviewSidebar(container,view,redraw,state) {
         status.classList.toggle('error',error);
     }
     function controls() {
-        const blocked=!card || !!waiting || accepted;
+        const blocked=!card || !!waiting || completed;
         const writing=!!note.value.trim();
         note.disabled=purpose.disabled=blocked;
         save.disabled=blocked || !writing;
@@ -145,7 +145,7 @@ function reviewSidebar(container,view,redraw,state) {
     };
     function show(id,page) {
         if(waiting && waiting.type!=='review') return;
-        active={id,page}; accepted=false;card=choice=undefined;
+        active={id,page}; completed=false;card=choice=undefined;
         preview=undefined;progress();
         byId('ts-id').textContent=id;
         byId('ts-page').textContent=page?'第 '+page+' 页':'';
@@ -157,7 +157,7 @@ function reviewSidebar(container,view,redraw,state) {
     }
     function receive(m) {
         if(m.type==='translations') {
-            if(!card || accepted || m.request!==active.request || m.id!==active.id) return;
+            if(!card || completed || m.request!==active.request || m.id!==active.id) return;
             card.translations=m.entries;
             translation(byId('ts-before-zh'),m.entries.original);
             translation(byId('ts-after-zh'),m.entries[choice.label]);
@@ -217,13 +217,21 @@ function reviewSidebar(container,view,redraw,state) {
             if(pending.handoff) return request('handoff');
             message(m.id+' · 方案 '+m.option+' 批注已保存');
         } else if(m.result.accepted) {
-            accepted=true;preview=undefined;progress();
+            completed=true;preview=undefined;progress();
             message(m.id+' · 已接收 '+m.option);
         }
         controls();
     }
-    return {show,receive,active:()=>active?.id,update(msg){
-        if(active && !accepted) {
+    function finish(closed) {
+        if(!active || completed || !closed.has(active.id)) return;
+        completed=true;preview=undefined;progress();
+        send({type:'closeReview',request:active.request});
+        if(waiting?.type==='review') waiting=undefined;
+        if(!waiting) message(active.id+' · 此项已结束审核');
+        controls();
+    }
+    return {show,receive,finish,active:()=>completed?undefined:active?.id,update(msg){
+        if(active && !completed) {
             const id=active.id, rendered=card?.options.find(o=>o.label===msg.options?.[id]);
             const same=rendered && msg.session===pdf.session && msg.versions[id]===pdf.versions[id] &&
                 msg.quotes?.[id]===(msg.anchorText==='original'?card.original:rendered.after);
@@ -311,7 +319,7 @@ async function start() {
         '#openFile,#secondaryOpenFile,#openFileButton,#secondaryOpenFileButton{display:none!important}'
     ].join('\n');
     document.head.append(style);
-    let hash, generation, pages={}, quotes={}, loading=false, reportedPage;
+    let hash, generation, pages={}, quotes={}, closed=new Set(), loading=false, reportedPage;
     const state=host.getState() || {};
     const sidebar=reviewSidebar(container,view,redraw,state);
     const tool=(label,click)=>{
@@ -375,7 +383,7 @@ async function start() {
         layer.className='ts-layer';
         const rows=[], drawn=new Set(), find=textRuns(div), box=div.getBoundingClientRect();
         for(const m of items) {
-            if(drawn.has(m.id))continue;
+            if(closed.has(m.id) || drawn.has(m.id))continue;
             drawn.add(m.id);
             const rects=m.deleted||m.inserted?[]:find(quotes[m.id]);
             for(const rect of sidebar.active() && m.id!==sidebar.active()?[]:rects) {
@@ -420,6 +428,14 @@ async function start() {
         toggle.setAttribute('aria-pressed',String(!state.hidden));
         for(const page of view.getCachedPageViews()) draw(page);
     }
+    function dismiss(ids) {
+        const previous=closed.size;
+        for(const id of ids) closed.add(id);
+        if(closed.size===previous) return;
+        sidebar.finish(closed);
+        if(closed.has(compare.dataset.id)) compare.hidden=true;
+        redraw();
+    }
     bus.on('pagerendered',e=>draw(e.source));
     bus.on('textlayerrendered',e=>draw(view.getPageView(e.pageNumber-1)));
     bus.on('updateviewarea',()=>{
@@ -458,11 +474,12 @@ async function start() {
     });
     async function open(msg) {
         loading=true;
-        hash=msg.hash;generation=msg.generation;pages={};quotes=msg.quotes || {};
+        hash=msg.hash;generation=msg.generation;pages={};quotes=msg.quotes || {};closed=new Set(msg.closed);
         sidebar.update(msg);
+        sidebar.finish(closed);
         toggle.hidden=!msg.quotes; pair.hidden=!msg.paired;
         toggle.title='定位点显示'+(msg.anchorText==='original'?'原文':'修后内容');
-        compare.hidden=!msg.compare || !msg.quotes;
+        compare.hidden=!msg.compare || !msg.quotes || closed.has(msg.compare);
         compare.textContent=msg.compare+' · 对照';
         compare.dataset.id=msg.compare;
         pair.textContent=msg.review?'原版':'审核版';
@@ -486,6 +503,7 @@ async function start() {
         if(msg.type==='result' || msg.type==='translations') {sidebar.receive(msg);return;}
         pending=pending.then(async()=>{
             if(msg.type==='pdf') await open(msg);
+            else if(msg.generation===generation && msg.type==='closed') dismiss(msg.ids);
             else if(msg.generation===generation && msg.type==='marks') {pages=msg.pages;redraw();}
             else if(msg.hash===hash && msg.type==='locate') locate(msg.record);
         }).catch(report);
