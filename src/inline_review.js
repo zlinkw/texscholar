@@ -1887,6 +1887,7 @@ function createInlineReview(vscode, context, execute = run) {
         return '审核项的位置、摘录或依据已变化';
     }
     const captureAcceptance=(item,session,record)=>({key:intentKey(item,session),item,session,sha256:record.data.sha256,
+        follow:require('./pdf_viewer').get(vscode)?.captureAdvance(item,session,workbench.capturePDFAdvance),
         file:record.data.edit.file,source:record.data.source.text,snapshot:acceptanceSnapshot({...latestReviewState,
             edits:{...latestReviewState.edits,[item.id]:record.data.edit},sources:{...latestReviewState.sources,[record.data.edit.file]:record.data.source.text}},item.id,record.data)});
     const intentKey = (c,session) => JSON.stringify([c.repo,c.owner,session,c.id]);
@@ -1957,7 +1958,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const guard={...acceptanceGuard(fresh,items),onDurable:run.onDurable,
                     snapshots:Object.fromEntries(run.entries.map(row=>[row.item.id,row.snapshot]))};await waitForIdle();checkCancelled();verify();
                 run.started=true;waitingAcceptances.delete(run);writingAcceptances.add(run);queueChanged();run.progressDone?.();
-                return await exclusive(async release=>{
+                const result=await exclusive(async release=>{
                     const completed=(saved,state)=>{
                     const after=saved.cards_packet;
                     if (after?.session===run.session) for(const pending of acceptanceIntents.values()) {
@@ -1982,6 +1983,11 @@ function createInlineReview(vscode, context, execute = run) {
                         return await acceptBatch(items,run.session,verify,false,completed,guard);
                     }
                 });
+                // The durable receipt has already gone out. Only now are the
+                // remaining cards authoritative for choosing the next PDF item.
+                if (!result.refresh_error) for (const row of run.entries)
+                    if (row.follow && result.accepted.includes(row.item.id)) row.follow(items.find(item=>item.id===row.item.id).option);
+                return result;
             } catch(error) {
                 finishWrite();
                 if(run.cancelled && !run.started) {const cancelled=new Error(run.cancelled);cancelled.cancelled=true;throw cancelled;}

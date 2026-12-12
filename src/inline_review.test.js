@@ -2993,7 +2993,11 @@ test('PDF acceptance confirms the selected option at durable receipt before card
     f.cardsTransform=packet=>({...packet,sha256:digest});await f.ui.refresh({repo:f.root,owner:'reply.tex'});
     const meta={repo:f.root,state:'reply.tex',session:'batch',versions:{1:'v1'},options:{1:'A'},quotes:{1:f.data.original},anchorText:'original'};
     const updates=[];
-    t.mock.method(require('./pdf_viewer'),'get',()=>({syncDecisions:()=>updates.push(f.ui.closedPDFItems(meta))}));
+    const followed=[];
+    t.mock.method(require('./pdf_viewer'),'get',()=>({
+        syncDecisions:()=>updates.push(f.ui.closedPDFItems(meta)),
+        captureAdvance:(c,session)=>option=>followed.push([c.id,session,option,f.ui.records.has(c.id)])
+    }));
     let release,finish;
     const gate=new Promise(resolve=>{release=resolve;});
     const finished=new Promise(resolve=>{finish=resolve;});
@@ -3007,11 +3011,13 @@ test('PDF acceptance confirms the selected option at durable receipt before card
     try {
         assert.deepEqual(await f.ui.pdfReview(meta,'1','accept','C'),{accepted:true});
         assert.deepEqual(updates,[['1']]);
+        assert.deepEqual(followed,[]);
         assert.deepEqual(f.ui.closedPDFItems({...meta,versions:{1:'other'}}),[]);
         await assert.rejects(f.ui.pdfReview(meta,'1','accept','C'));
     } finally {release();}
     await finished;
     await waitUntil(()=>!f.ui.records.has('1'));
+    assert.deepEqual(followed,[['1','batch','C',false]]);
 });
 
 test('reopened PDF hides only closed items from the matching review, even with hidden dirty cards',async t=>{

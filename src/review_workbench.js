@@ -244,10 +244,10 @@ function createWorkbench(vscode, context, services) {
     const options = data => data.options || [{label: 'A', after: data.candidate, reason: '已有单方案', changes: data.changes}];
     const queueKey = c => JSON.stringify([c.repo, c.owner, services.session(c)]);
     const postponed = c => context.workspaceState.get('reviewPostponed', {})[queueKey(c)] || [];
-    const directory = (scope = active) => {
+    const directory = (scope = active, records = lastRecords) => {
         const set = new Set(scope && services.session && context.workspaceState ? postponed(scope) : []);
-        return services.directory().filter(item => lastRecords.has(item.id) && !services.acceptPending?.(scope,item.id)).map(item => {
-            const record = lastRecords.get(item.id), unbound = !(record.data.edit.questions || []).length;
+        return services.directory().filter(item => records.has(item.id) && !services.acceptPending?.(scope,item.id)).map(item => {
+            const record = records.get(item.id), unbound = !(record.data.edit.questions || []).length;
             return {...item, postponed: set.has(item.id), ...(unbound && record.c.version === item.version ? {versions:record.data.edit.versions, generation:record.data.edit.generation, card:{original:record.data.original,options:options(record.data),fact_evidence:record.data.fact_evidence || [],excerpt_views:record.data.excerpt_views || [],excerpt_conflict:record.data.excerpt_conflict,postponed:set.has(item.id)}} : {})};
         });
     };
@@ -466,42 +466,75 @@ function createWorkbench(vscode, context, services) {
                 start: span.start, end: span.end, quote: span.quote,
                 ...(question ? {question} : {}), ...(value.side === 'translation' ? {provider: value.provider} : {})}};
     }
-    function captureAdvance(c) {
-        const list = filterItems(directory(c), {...navigationFilter, queue:'active'}), index = list.findIndex(r => r.id === c.id);
+    function captureAdvance(c, records = lastRecords, filter = navigationFilter) {
+        const list = filterItems(directory(c,records), {...filter, queue:'active'}), index = list.findIndex(r => r.id === c.id);
         const rows = questionTable(c);
         const original = rows.find(row => row.key === questionPosition && row.entries.some(entry => entry.id === c.id)) ||
             rows.find(row => row.entries.some(entry => entry.id === c.id));
-        return {c, list, index, original, request:showRequest, kind:lastRecords.get(c.id)?.data.edit.kind};
+        return {c, list, index, original, request:showRequest, kind:records.get(c.id)?.data.edit.kind};
     }
-    async function advanceAfter(ticket, action) {
-        const {c, list, index, original, request, kind} = ticket;
-        if (request !== showRequest) return;
-        const eligible = filterItems(directory(c), {...navigationFilter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && lastRecords.has(r.id) && !services.acceptPending?.(c,r.id));
-        const row = original && questionTable(c).find(item => item.key === original.key);
+    function nextTarget({c,list,index,original,kind}, remaining, filter, available) {
+        const eligible = filterItems(remaining, {...filter, queue:'active'}).filter(r => r.id !== c.id && r.source_match !== false && available(r));
+        const rows = original && questionTable(c);
+        const row = rows && rows.find(item => item.key === original.key);
         const related = row && eligible.filter(item => row.entries.some(entry => entry.id === item.id));
         let next = related?.find(item => item.kind === kind);
         if (!next) next = related?.find(item => item.kind === 'manuscript');
         if (!next) next = related?.find(item => item.kind === 'response');
         if (!next && original) {
-            const following = nextQuestionItem(questionTable(c), eligible, original.key, directory(c), navigationFilter);
-            if (following) {
-                next = following.item; questionPosition = following.row.key;
-                const positions = {...context.workspaceState.get('reviewQuestionPosition', {})};
-                positions[JSON.stringify([c.repo,c.owner])] = {session:services.session(c), key:questionPosition};
-                await context.workspaceState.update('reviewQuestionPosition', positions);
-                if (request !== showRequest) return;
-                if (!next) {
-                    hasPending = false;
-                    return post({type:'responsePhase', questionKey:following.row.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(following.row)});
-                }
-            }
+            const following = nextQuestionItem(rows, eligible, original.key, remaining, filter);
+            if (following) return {next:following.item, following:following.row};
         }
         if (!next) {
-            const associated = new Set(questionTable(c).flatMap(item => item.entries.map(entry => entry.id)));
-            next = list.slice(index + 1).find(r => eligible.some(item => item.id === r.id) && (!original || !associated.has(r.id)));
+            const associated = new Set(rows?.flatMap(item => item.entries.map(entry => entry.id)));
+            const current = new Map(eligible.map(item=>[item.id,item]));
+            for (const item of list.slice(index + 1)) {
+                if (!associated.has(item.id) && current.has(item.id)) return {next:current.get(item.id)};
+            }
+        }
+        return {next};
+    }
+    function capturePDFAdvance(c) {
+        // The PDF also works without an open workbench. Use the live cards in that case.
+        const session = services.session(c);
+        const filter = active && active.repo===c.repo && active.owner===c.owner ? navigationFilter : {query:''};
+        const ticket = captureAdvance(c,services.records,filter);
+        return available => {
+            if (services.session(c)!==session) return;
+            const target = nextTarget(ticket,directory(c,services.records),filter,item=>{
+                const record=services.records.get(item.id);
+                return !record.displayConflict && record.data.source_match!==false && available(item);
+            });
+            if (!target.next) return;
+            return {id:target.next.id, sync:()=>{
+                // A linked, unchanged workbench can follow without taking focus
+                // from the PDF or starting another preview.
+                if (active && key(active)===key(c) && ticket.request===showRequest)
+                    advanceAfter(ticket,'pdf',target).catch(error=>vscode.window.showErrorMessage(
+                        '接收已保存，但审核页未能进入下一项：'+error.message));
+            }};
+        };
+    }
+    async function advanceAfter(ticket, action, target) {
+        const {c,request} = ticket;
+        const linked = action==='pdf';
+        const interrupted=()=>linked && (dirty || noteDirty || handling || !panel || closedScope ||
+            lastRecords.get(target.next.id)?.c.version!==target.next.version || services.acceptPending(c,target.next.id));
+        if (request !== showRequest || interrupted()) return;
+        const {next,following} = target || nextTarget(ticket,directory(c),navigationFilter,()=>true);
+        if (following) {
+            questionPosition = following.key;
+            const positions = {...context.workspaceState.get('reviewQuestionPosition', {})};
+            positions[JSON.stringify([c.repo,c.owner])] = {session:services.session(c), key:questionPosition};
+            await context.workspaceState.update('reviewQuestionPosition', positions);
+            if (request !== showRequest || interrupted()) return;
+            if (!next) {
+                hasPending = false;
+                return post({type:'responsePhase', questionKey:following.key, questions:questionTable(c), unavailable:true, message:questionPhaseMessage(following)});
+            }
         }
         hasPending = false;
-        if (next) await show(lastRecords.get(next.id).c, undefined, true);
+        if (next) await show(lastRecords.get(next.id).c, undefined, true, linked, interrupted, undefined, linked);
         else {const items = directory(); post({type: 'unavailable', message: `当前筛选范围没有下一活跃项；暂缓 ${items.filter(i => i.postponed).length} 项，定位冲突 ${items.filter(i => i.source_match === false).length} 项。未判定科学问题完成。`});}
     }
     async function decideAndAdvance(c, action, option) {
@@ -662,7 +695,10 @@ function createWorkbench(vscode, context, services) {
             ready=false; panel.reveal();
             const asset=name=>panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname,'vendor','katex',name))).toString();
             panel.webview.html=html(crypto.randomBytes(16).toString('hex'),{source:panel.webview.cspSource,css:asset('katex.min.css'),script:asset('katex.min.js')});
-        } else {panel.reveal(); sendContent();}
+        } else {
+            if (!advance || !suppressPDFFollow) panel.reveal();
+            sendContent();
+        }
         const selected = services.activeChanged?.(active, !suppressPDFFollow);
         if (advance) Promise.resolve(selected).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
         else await selected;
@@ -1703,7 +1739,7 @@ function createWorkbench(vscode, context, services) {
                 token.items.every(expected=>items.some(item=>item.id===expected.id && item.version===expected.version && item.option===expected.option))) releaseBatch(token);
         },
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
-        advanceAfter,
+        advanceAfter, capturePDFAdvance,
         coordinating(scope, busy) {
             if (busy) coordinatingScope = scope;
             else if (coordinatingScope === scope) coordinatingScope = undefined;

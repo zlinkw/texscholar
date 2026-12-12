@@ -303,9 +303,42 @@ function activate(context, vscode) {
         };
         const jump=()=>pendingJump && samePath(file,pendingJump.file) ? pendingJump : undefined;
         const matches=(p,hash,meta)=>p.hash===hash && (p.record.kind!=='mark' || p.record.comparison===meta?.comparison);
+        let continuation;
+        entry.captureAdvance=(c,session,capture)=>{
+            const {meta,review}=entry;
+            if (!review || review.id!==c.id || !reviewVisible(meta) || !samePath(c.repo,meta.repo) ||
+                meta.state!==c.owner || meta.session!==session || meta.versions[c.id]!==c.version) return;
+            const select=capture(c);
+            return option=>{
+                if (!entries.has(entry) || !panel.visible || jump() || entry.review && entry.review!==review) return;
+                continuation={select,request:review.request,session,receipt:c.id+' · 已接收 '+option};
+                entry.deliver().catch(report);
+            };
+        };
         entry.deliver=async()=>{
             const p=jump();
-            if (!p || !entry.ready || !panel.visible || !entries.has(entry)) return;
+            if (!entry.ready || !panel.visible || !entries.has(entry)) return;
+            if (!p) {
+                if (!continuation) return;
+                const {meta,pages,lookups,closed}=entry;
+                if (entry.markError || !reviewVisible(meta) || meta.session!==continuation.session) {
+                    continuation=undefined;return;
+                }
+                if (!pages) return;
+                const {select,request,receipt}=continuation;
+                const located=new Set(Object.values(pages).flatMap(marks=>marks.filter(m=>m.first).map(m=>m.id)));
+                const next=select(item=>meta.versions[item.id]===item.version && !closed.has(item.id) &&
+                    (located.has(item.id) || lookups?.has(item.id)));
+                if (next && lookups?.has(next.id)) return;
+                continuation=undefined;
+                if (next) {
+                    const record=reviewPoint(pages,next.id);
+                    next.sync();
+                    await send({type:'locate',hash:entry.hash,generation:entry.generation,after:request,receipt,record});
+                }
+                return;
+            }
+            continuation=undefined;
             if (!p.isCurrent()) {pendingJump=undefined;return;}
             const {record}=p, {meta}=entry;
             if (!matches(p,entry.hash,meta)) {
@@ -380,10 +413,10 @@ function activate(context, vscode) {
         const watch=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(file),path.basename(file)));
         function changed(uri) {if(samePath(uri.fsPath,file))reload().catch(report);}
         watch.onDidCreate(changed);watch.onDidChange(changed);
-        let reviewRequest, translations;
+        let translations;
         function closeReview() {
             translations?.dispose();
-            reviewRequest=translations=undefined;
+            entry.review=translations=undefined;
         }
         panel.onDidDispose(()=>{initialized();entries.delete(entry);closeReview();stopPages();entry.revision++;watch.dispose();entry.worker?.terminate();rememberViews();});
         panel.onDidChangeViewState(()=>{
@@ -404,21 +437,21 @@ function activate(context, vscode) {
                 if(!reviewAction) throw new Error('审核服务尚未就绪，请稍后重试。');
                 if(generation!==msg.generation || !reviewVisible(meta) || entry.closed.has(id) || !marked(meta,id))
                     throw new Error('审核 PDF 或项目已变化，请重新打开定位点。');
-                if(type==='review') {closeReview();reviewRequest=request;}
+                if(type==='review') {closeReview();continuation=undefined;entry.review={id,request};}
                 if(type==='preview') previews.set(id,request);
                 const [raw,current]=await Promise.all([fs.readFile(file),metadata(file,entry.hash)]);
                 if(type==='preview' && previews.get(id)!==request) return;
                 if(entry.generation!==generation || digest(raw)!==entry.hash || current.comparison!==meta.comparison ||
                     current.session!==meta.session || current.versions[id]!==meta.versions[id])
                     throw new Error('PDF 已更新，请重新打开定位点。');
-                if(type==='preview' && msg.reviewRequest===reviewRequest) translations?.select(option).catch(report);
+                if(type==='preview' && msg.reviewRequest===entry.review?.request) translations?.select(option).catch(report);
                 const writing=type==='note'||type==='accept';
                 if (writing) {entry.writing=true;rememberViews();}
                 let result;
                 try {result=await reviewAction(meta,id,type,option,msg.text,msg.purpose);}
                 finally {if (writing) {entry.writing=false;rememberViews();}}
                 const posted=reply({result});
-                if(type==='review' && request===reviewRequest && entry.generation===generation) {
+                if(type==='review' && request===entry.review?.request && entry.generation===generation) {
                     const visible=()=>reviewVisible(entry.meta) && entry.meta.session===meta.session &&
                         entry.meta.versions[id]===meta.versions[id] && marked(entry.meta,id);
                     translations=watchTranslations(meta,id,result,visible,entries=>
@@ -433,7 +466,7 @@ function activate(context, vscode) {
         panel.webview.onDidReceiveMessage(async msg=>{
             try {
                 if(msg.type==='closeReview') {
-                    if (msg.request===reviewRequest) closeReview();
+                    if (msg.request===entry.review?.request) closeReview();
                 } else if(msg.type==='ready') {
                     closeReview();
                     entry.connected=true;entry.hash=undefined;initialized();
@@ -495,7 +528,12 @@ function activate(context, vscode) {
         const entry=entryFor(file);
         if (entry) return entry.refresh();
         return reconnect(tabFor(file)).catch(report);
-    },syncDecisions,bindReview(handler,warm,watch,closed) {
+    },syncDecisions,captureAdvance(c,session,capture) {
+        for (const entry of entries) {
+            const follow=entry.captureAdvance(c,session,capture);
+            if (follow) return follow;
+        }
+    },bindReview(handler,warm,watch,closed) {
         reviewAction=handler;warmPages=warm;watchTranslations=watch;closedItems=closed;
         syncDecisions();
         for (const tab of inherited) reconnect(tab).catch(report);

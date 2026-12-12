@@ -1129,6 +1129,31 @@ test('advance respects excluded candidates in subsequent questions', async () =>
     }
 });
 
+test('PDF continuation uses live directory order, scope and eligible marks without an editor panel', () => {
+    const repo='/fixture', owner='state';
+    let session='s';
+    const records=new Map(['1','2','3','4','5','6','7','8'].map(id=>[id,{
+        c:{repo,owner,id,version:'v1'},
+        data:{source_match:true,edit:{kind:'manuscript',versions:['v1']}}
+    }]));
+    const workspaceState={get:(k,d)=>k==='reviewPostponed'?{[JSON.stringify([repo,owner,'s'])]:['3']}:d};
+    const services={records,session:()=>session,acceptPending:(_,id)=>id==='4',
+        directory:()=>[...records.values()].map(({c,data})=>({...c,...data.edit}))};
+    const view=createWorkbench({},{subscriptions:[],workspaceState},services);
+    const choose=view.capturePDFAdvance(records.get('2').c);
+    records.delete('2');
+    records.get('5').data.source_match=false;
+    records.get('6').displayConflict=true;
+    records.get('7').c.version='v2';
+    const visible=item=>item.version==='v1';
+    assert.equal(choose(visible).id,'8');
+    assert.equal(choose(()=>true).id,'7');
+    assert.equal(choose(item=>item.id==='1'),undefined);
+    assert.equal(view.active,undefined);
+    session='new';
+    assert.equal(choose(visible),undefined);
+});
+
 test('automatic advance does not require a response preparation decision', async () => {
     for (const mode of ['single','batch']) {
         const result=await sharedAdvanceFixture(mode);

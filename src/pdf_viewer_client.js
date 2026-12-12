@@ -145,9 +145,9 @@ function reviewSidebar(container,view,redraw,state) {
         send({type:'closeReview',request:active.request});
         active=card=choice=waiting=preview=undefined;layout(false);redraw();
     };
-    function show(id,page) {
+    function show(id,page,receipt) {
         if(waiting && waiting.type!=='review') return;
-        active={id,page}; completed=false;card=choice=undefined;
+        active={id,page,receipt}; completed=false;card=choice=undefined;
         preview=undefined;progress();
         byId('ts-id').textContent=id;
         byId('ts-page').textContent=page?'第 '+page+' 页':'';
@@ -182,6 +182,7 @@ function reviewSidebar(container,view,redraw,state) {
             }
             return;
         }
+        if(m.action==='review' && m.generation!==pdf.generation) return;
         if(!waiting || waiting.request!==m.request || waiting.id!==m.id || waiting.generation!==m.generation ||
             waiting.type!==m.action || waiting.option!==m.option) return;
         const pending=waiting;
@@ -213,6 +214,7 @@ function reviewSidebar(container,view,redraw,state) {
                 byId('ts-options').append(b);
             }
             select(card.options.find(o=>o.label===pdf.options[m.id]));
+            if(active.receipt && !note.value) message(active.receipt);
         } else if(m.action==='note') {
             card.notes.push({option:m.option,text:m.result.text,purpose:pending.purpose});
             select(choice);
@@ -232,9 +234,14 @@ function reviewSidebar(container,view,redraw,state) {
         if(!waiting) message(active.id+' · 此项已结束审核');
         controls();
     }
-    return {show,receive,finish,active:()=>completed?undefined:active?.id,update(msg){
+    function update(msg) {
+        const next={session:msg.session,versions:msg.versions,options:msg.options,generation:msg.generation};
         if(active && !completed) {
             const id=active.id, rendered=card?.options.find(o=>o.label===msg.options?.[id]);
+            if(waiting?.type==='review' && msg.session===pdf.session && msg.versions?.[id]===pdf.versions[id] && !msg.closed.includes(id)) {
+                pdf=next;
+                return; // Wait for the new mark before reading a card across a PDF reload.
+            }
             const same=rendered && msg.session===pdf.session && msg.versions[id]===pdf.versions[id] &&
                 msg.quotes?.[id]===(msg.anchorText==='original'?card.original:rendered.after);
             if(same && (preview || rendered.label===choice.label)) {
@@ -251,8 +258,17 @@ function reviewSidebar(container,view,redraw,state) {
                 }
             }
         }
-        pdf={session:msg.session,versions:msg.versions,options:msg.options,generation:msg.generation};
-    }};
+        pdf=next;
+    }
+    function marks(pages,unresolved) {
+        if(!active || completed || unresolved?.[active.id]) return;
+        const page=Object.keys(pages).find(n=>pages[n].some(m=>m.first && m.id===active.id));
+        if(page) byId('ts-page').textContent='第 '+page+' 页';
+        if(waiting?.type==='review' && waiting.generation!==pdf.generation) request('review');
+    }
+    return {show,receive,finish,update,marks,active:()=>completed?undefined:active?.id,
+        writing:()=>!!waiting && waiting.type!=='review',
+        follows:request=>active?.request===request && !note.value.trim()};
 }
 async function start() {
     const {dist,viewer} = byId('ts-client').dataset;
@@ -484,10 +500,13 @@ async function start() {
         container.scrollTop+=box.top-bounds.top+box.height*y/100-container.clientHeight/3;
         container.scrollLeft+=box.left-bounds.left+box.width*x/100-container.clientWidth/2;
     }
-    function locate(record) {
+    function locate({record,after,receipt,generation:targetGeneration}) {
+        if(targetGeneration!==generation || (after && !sidebar.follows(after))) return;
         if (record.id && closed.has(record.id)) return;
         const page=view.getPageView(record.page-1);
         if(!page) throw Error('PDF 页码已变化，请重新定位。');
+        // Opening the sidebar can change the fit scale. Measure the pin afterwards.
+        if(record.id) sidebar.show(record.id,record.page,receipt);
         refining=undefined;
         view.currentPageNumber=record.page;
         container.querySelector('.ts-pin')?.remove();
@@ -543,7 +562,7 @@ async function start() {
         reportedScale=view.currentScaleValue;
         send({type:'loaded',hash,generation,page:reportedPage,scale:reportedScale});
     }
-    let pending=Promise.resolve();
+    let pending=Promise.resolve(), waitingJump;
     async function resolveTextMarks(msg) {
         const current=()=>msg.generation===generation;
         let points;
@@ -554,15 +573,26 @@ async function start() {
     window.addEventListener('message',e=>{
         const msg=e.data;
         if (msg.type==='viewerError') {notice.textContent=msg.message+'  ×';notice.hidden=false;return;}
-        if(msg.type==='result' || msg.type==='translations') {sidebar.receive(msg);return;}
+        if(msg.type==='result' || msg.type==='translations') {
+            sidebar.receive(msg);
+            if(waitingJump && !sidebar.writing()) {
+                const jump=waitingJump;waitingJump=undefined;
+                if(!msg.error) pending=pending.then(()=>locate(jump)).catch(report);
+            }
+            return;
+        }
         pending=pending.then(async()=>{
-            if(msg.type==='pdf') await open(msg);
+            if(msg.type==='pdf') {waitingJump=undefined;await open(msg);}
             else if(msg.generation===generation && msg.type==='closed') dismiss(msg.ids);
             else if(msg.generation===generation && msg.type==='marks') {
-                pages=msg.pages;pendingMarks=msg.textTargets;redraw();
+                pages=msg.pages;pendingMarks=msg.textTargets;sidebar.marks(pages,pendingMarks);redraw();
                 if(pendingMarks && Object.keys(pendingMarks).length) void resolveTextMarks(msg);
             }
-            else if(msg.generation===generation && msg.hash===hash && msg.type==='locate') locate(msg.record);
+            else if(msg.generation===generation && msg.hash===hash && msg.type==='locate') {
+                if(sidebar.writing()) {
+                    if(!msg.after || !waitingJump) waitingJump=msg;
+                } else locate(msg);
+            }
         }).catch(report);
     });
     send({type:'ready'});
