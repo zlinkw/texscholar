@@ -12,17 +12,21 @@ function reviewSidebar(container,view,redraw,state) {
     side.innerHTML='<div class="ts-header"><strong id="ts-id"></strong>修改对照 <small id="ts-page"></small>'+
         '<div id="ts-options"></div><button id="ts-close" aria-label="收起对照">×</button></div>'+
         '<div id="ts-preview" role="status" hidden></div>'+
-        '<div id="ts-body"><section><h3>原文</h3><div class="ts-text" id="ts-before"></div></section>'+
-        '<section class="ts-candidate"><h3 id="ts-label"></h3><div class="ts-text" id="ts-after"></div></section>'+
+        '<div id="ts-body"><section><h3>原文</h3><div class="ts-text" id="ts-before"></div><div class="ts-zh" id="ts-before-zh" hidden></div></section>'+
+        '<section class="ts-candidate"><h3 id="ts-label"></h3><div class="ts-text" id="ts-after"></div><div class="ts-zh" id="ts-after-zh" hidden></div></section>'+
         '<section><h3>修改说明</h3><div id="ts-reason"></div></section>'+
         '<section id="ts-history"></section></div>'+
-        '<footer><label for="ts-note">我的批注</label><textarea rows="2" placeholder="写下需要返修的地方…" id="ts-note"></textarea>'+
+        '<footer><div class="ts-note-head"><label for="ts-note">我的批注</label><label for="ts-purpose">意见用途</label><select id="ts-purpose"></select></div>'+
+        '<textarea rows="2" placeholder="写下批注…" id="ts-note"></textarea>'+
         '<div id="ts-status" role="status"></div><div class="ts-actions"><button id="ts-save">保存批注</button>'+
+        '<button id="ts-agent" title="将本项当前版本的新增批注加入输入区，由你确认发送">保存并加入 Agent</button>'+
         '<button id="ts-accept">接收</button></div></footer>';
     document.body.append(side);
     const note=byId('ts-note'),save=byId('ts-save'),accept=byId('ts-accept'),status=byId('ts-status');
+    const purpose=byId('ts-purpose'),agent=byId('ts-agent');
     let pdf, card, choice, active, waiting, preview, accepted=false;
     const drafts=state.drafts ||= {};
+    const draftPurposes=state.draftPurposes ||= {};
     function key() {return JSON.stringify([pdf.session,active.id,pdf.versions[active.id],choice.label]);}
     function message(text,error=false) {
         status.textContent=text;
@@ -30,10 +34,13 @@ function reviewSidebar(container,view,redraw,state) {
     }
     function controls() {
         const blocked=!card || !!waiting || accepted;
-        note.disabled=blocked;
-        save.disabled=blocked || !note.value.trim();
-        accept.disabled=blocked || !!note.value.trim();
-        accept.title=note.value.trim()?'请先保存或清空当前批注':'';
+        const writing=!!note.value.trim();
+        note.disabled=purpose.disabled=blocked;
+        save.disabled=blocked || !writing;
+        agent.disabled=blocked || (!writing && !card.notes.length);
+        agent.textContent=!writing && card?.notes.length?'批注 → Agent':'保存并加入 Agent';
+        accept.disabled=blocked || writing;
+        accept.title=writing?'请先保存或清空当前批注':'';
         for(const b of byId('ts-options').children) b.disabled=blocked;
         byId('ts-close').disabled=!!waiting && waiting.type!=='review';
     }
@@ -47,6 +54,26 @@ function reviewSidebar(container,view,redraw,state) {
             else f.anchor.removeAttribute('title');
         }
     }
+    function translation(node,entry) {
+        node.replaceChildren();
+        node.hidden=!entry;
+        if(!entry) return;
+        const heading=document.createElement('strong');
+        heading.textContent='中文译文';
+        node.append(heading);
+        if(entry.text && !entry.noTranslation && !entry.error) {
+            const body=document.createElement('div');
+            render(body,entry.text);
+            node.append(body);
+        }
+        const notice=entry.error || entry.warning || entry.noTranslation;
+        if(notice) {
+            const hint=document.createElement('div');
+            hint.textContent=notice;
+            if(entry.error || entry.warning) hint.className='ts-warning';
+            node.append(hint);
+        }
+    }
     function progress(text='',error=false) {
         const bar=byId('ts-preview');
         bar.hidden=!text;bar.textContent=text;bar.classList.toggle('error',error);
@@ -54,7 +81,7 @@ function reviewSidebar(container,view,redraw,state) {
     function previewOption(item) {
         select(item);
         // Preview does not take the note/decision slot. A later click supersedes it.
-        preview={type:'preview',request:crypto.randomUUID(),id:active.id,option:item.label,generation:pdf.generation};
+        preview={type:'preview',request:crypto.randomUUID(),reviewRequest:active.request,id:active.id,option:item.label,generation:pdf.generation};
         progress('正在后台更新 PDF · '+item.label);
         send(preview);
     }
@@ -63,26 +90,34 @@ function reviewSidebar(container,view,redraw,state) {
         for(const b of byId('ts-options').children) b.setAttribute('aria-pressed',String(b.textContent===item.label));
         byId('ts-label').textContent='修改稿 '+item.label;
         render(byId('ts-after'),prose(item.after) || '删除这段内容');
+        translation(byId('ts-after-zh'),card.translations?.[item.label]);
         render(byId('ts-reason'),item.reason || '暂无修改说明');
         byId('ts-history').replaceChildren();
         for(const n of card.notes) {
             const row=document.createElement('p');
-            render(row,(n.option?'方案 '+n.option:'整项')+' · '+n.text);
+            render(row,(n.option?'方案 '+n.option:'整项')+' · '+card.purposes[n.purpose || 'revision']+' · '+n.text);
             byId('ts-history').append(row);
         }
         note.value=drafts[key()] || '';
+        purpose.value=draftPurposes[key()] || 'revision';
         accept.textContent='接收 '+item.label;
         message(note.value?'已恢复此方案的批注草稿':'');
         controls();
     }
-    function request(type) {
+    function request(type,handoff=false) {
         const request=crypto.randomUUID();
         waiting={type,request,id:active.id,option:choice?.label,generation:pdf.generation};
+        if(type==='review') active.request=request;
         controls();
-        message({review:'正在核对候选…',accept:'正在接收…',note:'正在保存批注…'}[type]);
-        send({...waiting,...(type==='note'?{text:note.value}:{})});
-        if(type==='note') waiting.draft=key();
+        message({review:'正在核对候选…',accept:'正在接收…',note:'正在保存批注…',handoff:'批注已保存，正在加入 Agent…'}[type]);
+        if(type==='note') {
+            waiting.purpose=purpose.value;
+            send({...waiting,text:note.value});
+            waiting.draft=key();
+            waiting.handoff=handoff;
+        } else send(waiting);
     }
+    purpose.onchange=()=>{draftPurposes[key()]=purpose.value;host.setState(state);};
     note.oninput=()=>{
         if(note.value) drafts[key()]=note.value;
         else delete drafts[key()];
@@ -90,6 +125,7 @@ function reviewSidebar(container,view,redraw,state) {
     };
     side.addEventListener('keydown',e=>e.stopPropagation());
     save.onclick=()=>request('note');
+    agent.onclick=()=>note.value.trim()?request('note',true):request('handoff');
     accept.onclick=()=>{
         if(card.options.some(o=>drafts[JSON.stringify([pdf.session,active.id,pdf.versions[active.id],o.label])]?.trim()))
             return message('另一方案有未保存的批注，请先保存或清空。',true);
@@ -103,7 +139,10 @@ function reviewSidebar(container,view,redraw,state) {
         if(['auto','page-width','page-fit'].includes(scale)) view.currentScaleValue=scale;
         view.update();
     }
-    byId('ts-close').onclick=()=>{active=card=choice=waiting=preview=undefined;layout(false);redraw();};
+    byId('ts-close').onclick=()=>{
+        send({type:'closeReview',request:active.request});
+        active=card=choice=waiting=preview=undefined;layout(false);redraw();
+    };
     function show(id,page) {
         if(waiting && waiting.type!=='review') return;
         active={id,page}; accepted=false;card=choice=undefined;
@@ -111,11 +150,19 @@ function reviewSidebar(container,view,redraw,state) {
         byId('ts-id').textContent=id;
         byId('ts-page').textContent=page?'第 '+page+' 页':'';
         byId('ts-options').replaceChildren();
+        purpose.replaceChildren();
         byId('ts-body').hidden=true;
         note.value='';accept.textContent='接收';
         layout(true);redraw();request('review');
     }
     function receive(m) {
+        if(m.type==='translations') {
+            if(!card || accepted || m.request!==active.request || m.id!==active.id) return;
+            card.translations=m.entries;
+            translation(byId('ts-before-zh'),m.entries.original);
+            translation(byId('ts-after-zh'),m.entries[choice.label]);
+            return;
+        }
         if(m.action==='preview') {
             if(!preview || preview.request!==m.request || preview.generation!==m.generation ||
                 preview.id!==m.id || preview.option!==m.option) return;
@@ -137,17 +184,27 @@ function reviewSidebar(container,view,redraw,state) {
             waiting.type!==m.action || waiting.option!==m.option) return;
         const pending=waiting;
         waiting=undefined;
+        if(m.action==='handoff') {
+            message(m.error?'批注已保存，加入 Agent 失败。'+m.error:m.result.message,!!m.error);
+            controls();return;
+        }
+        if(!m.error && m.action==='note') {
+            delete drafts[pending.draft];delete draftPurposes[pending.draft];
+            host.setState(state);note.value='';
+        }
         if(m.generation!==pdf.generation && !card) {
-            if(!m.error && m.action==='note') {delete drafts[pending.draft];host.setState(state);note.value='';}
-            message((m.error || (m.action==='accept'?'已接收 '+m.option:'批注已保存'))+'。PDF 已更新，请重新点击编号。',!!m.error);
+            const saved=pending.handoff?'批注已保存，请重新交接':'批注已保存';
+            message((m.error || (m.action==='accept'?'已接收 '+m.option:saved))+'。PDF 已更新，请重新点击编号。',!!m.error);
             controls();return;
         }
         if(m.error) {message(m.error,true);controls();return;}
         if(m.action==='review') {
             card=m.result;
+            purpose.replaceChildren(...Object.entries(card.purposes).map(([value,label])=>new Option(label,value)));
             byId('ts-body').hidden=false;
             byId('ts-body').scrollTop=0;
             render(byId('ts-before'),prose(card.original) || '在此处新增');
+            translation(byId('ts-before-zh'));
             for(const item of card.options) {
                 const b=document.createElement('button');
                 b.textContent=item.label;b.onclick=()=>previewOption(item);
@@ -155,9 +212,9 @@ function reviewSidebar(container,view,redraw,state) {
             }
             select(card.options.find(o=>o.label===pdf.options[m.id]));
         } else if(m.action==='note') {
-            delete drafts[pending.draft];host.setState(state);
-            card.notes.push({option:m.option,text:m.result.text});
+            card.notes.push({option:m.option,text:m.result.text,purpose:pending.purpose});
             select(choice);
+            if(pending.handoff) return request('handoff');
             message(m.id+' · 方案 '+m.option+' 批注已保存');
         } else if(m.result.accepted) {
             accepted=true;preview=undefined;progress();
@@ -174,6 +231,8 @@ function reviewSidebar(container,view,redraw,state) {
                 if(preview && rendered.label===preview.option) {preview=undefined;progress();}
             } else {
                 preview=undefined;progress();
+                send({type:'closeReview',request:active.request});
+                byId('ts-body').hidden=true;
                 card=undefined;
                 if(waiting?.type==='review') waiting=undefined;
                 if(!waiting) {
@@ -225,7 +284,7 @@ async function start() {
         '#ts-sidebar .katex-display{margin:.25em 0}#ts-sidebar .katex{font-size:1.06em}',
         '#ts-sidebar button{cursor:pointer;padding:5px 10px;border:1px solid #cbd7e8;background:white;border-radius:6px;font:500 13px system-ui;color:#334968}',
         '#ts-sidebar button:hover:enabled{border-color:#205aad;background:#edf3fc}#ts-sidebar button:disabled{opacity:.55;cursor:default}',
-        '#ts-sidebar :is(button,textarea):focus-visible,.ts-tool:focus-visible{outline:2px solid #206cce;outline-offset:2px}',
+        '#ts-sidebar :is(button,textarea,select):focus-visible,.ts-tool:focus-visible{outline:2px solid #206cce;outline-offset:2px}',
         '#ts-sidebar button[aria-pressed=true],#ts-sidebar #ts-accept,#ts-id{background:#205aad;color:white;border-color:#205aad;font-weight:600}',
         '#ts-sidebar button[aria-pressed=true]:hover:enabled,#ts-sidebar #ts-accept:hover:enabled{background:#174985;color:white}',
         '#ts-options{padding:3px;border-radius:8px;background:#edf2f9}#ts-options button{min-width:30px;border-color:transparent;background:transparent;padding:4px 7px}',
@@ -234,9 +293,13 @@ async function start() {
         '#ts-sidebar #ts-close{font-size:16px;border:none;padding:1px 5px}#ts-body{flex:auto;overflow:auto;min-height:75px;padding:4px 10px}',
         '#ts-body section{padding:10px 8px;margin:4px 0}#ts-body h3,#ts-sidebar label{font:600 12px system-ui;color:#53667e;margin:0 0 6px}',
         '#ts-body h3{border-left:3px solid #9cabbc;padding-left:6px}#ts-body #ts-label{color:#205aad;border-color:#205aad}',
+        '#ts-body .ts-zh{margin-top:9px;padding-top:7px;border-top:1px solid #bccde2;font:14px/1.65 system-ui;white-space:pre-wrap;color:#384963;overflow-wrap:anywhere}',
+        '#ts-body .ts-zh strong{display:block;font-size:12px;color:#53667e;margin-bottom:2px}#ts-body #ts-after-zh{color:#133e78}#ts-body .ts-warning{font-size:13px;color:#992c24}',
         '#ts-body .ts-text{font:14px/1.5 Georgia,serif;white-space:pre-wrap;color:#384963}#ts-body .ts-candidate{border-radius:8px;background:#e8f1ff;box-shadow:inset 0 0 0 1px #d1e1fa}#ts-body #ts-after{color:#133e78}',
         '#ts-history:empty{display:none}#ts-history p{border-top:1px solid #dae2ee;margin:0;padding:6px 0;white-space:pre-wrap}',
         '#ts-sidebar footer{background:white;padding:12px 16px;border-top:1px solid #d9e2ef}#ts-note{display:block;margin:6px 0;width:100%;font:13px/1.45 system-ui;resize:vertical;background:white;color:#24354f;padding:7px 10px;border:1px solid #bfcee5;border-radius:6px}',
+        '.ts-note-head{display:flex;gap:7px;align-items:center;flex-wrap:wrap}#ts-sidebar .ts-note-head label{margin:0}#ts-sidebar .ts-note-head label:first-child{margin-right:auto}',
+        '#ts-purpose{max-width:100%;font:13px system-ui;background:white;color:#24354f;border:1px solid #bfcee5;border-radius:5px;padding:4px 6px}',
         '#ts-note:focus{border-color:#206cce}.ts-actions button{min-height:30px}',
         '#ts-status{color:#12624d;font-size:12px;min-height:18px}#ts-status.error{color:#af2e23}.ts-actions{justify-content:flex-end;padding-top:4px}',
         '.ts-index button{pointer-events:auto;cursor:pointer;color:white;background:#205aad;border:0;border-radius:4px;padding:2px 4px;font:600 11px system-ui}',
@@ -420,7 +483,7 @@ async function start() {
     let pending=Promise.resolve();
     window.addEventListener('message',e=>{
         const msg=e.data;
-        if(msg.type==='result') {sidebar.receive(msg);return;}
+        if(msg.type==='result' || msg.type==='translations') {sidebar.receive(msg);return;}
         pending=pending.then(async()=>{
             if(msg.type==='pdf') await open(msg);
             else if(msg.generation===generation && msg.type==='marks') {pages=msg.pages;redraw();}

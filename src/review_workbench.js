@@ -96,12 +96,16 @@ function questionSelectionSource(data, question, side, label, style, comparison)
     return reviewMath.questionExcerptRange(text,reviewMath.wordChanges(left.after,right.after),label===left.label?'old':'new');
 }
 
+const notePurposes = {
+    revision:'普通返修', skill:'完善通用 SKILL', personal:'完善我的习惯（跨论文）',
+    paper_requirements:'完善本论文要求', paper_background:'补充或纠正论文背景', discussion:'仅提问或讨论'
+};
 function html(nonce, assets = {}) {
     const projectTools = require('./quick_actions').GROUPS.map(group => `<section><h3>${group.label}</h3>${group.actions.map(([label,command]) => `<button class="secondary" data-action="projectCommand" data-command="${command}">${label}</button>`).join('')}</section>`).join('');
     const client = fs.readFileSync(path.join(__dirname, 'review_workbench_client.js'), 'utf8');
     const math = fs.readFileSync(path.join(__dirname, 'review_math.js'), 'utf8');
     const diff = fs.readFileSync(path.join(__dirname, 'vendor', 'diff', 'diff.min.js'), 'utf8');
-    const purposes = '<option value="revision">普通返修</option><option value="skill">完善通用 SKILL</option><option value="personal">完善我的习惯（跨论文）</option><option value="paper_requirements">完善本论文要求</option><option value="paper_background">补充或纠正论文背景</option><option value="discussion">仅提问或讨论</option>';
+    const purposes = Object.entries(notePurposes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${assets.source || ''} 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; font-src ${assets.source || "'none'"}; script-src 'nonce-${nonce}'; connect-src 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1">${assets.css ? `<link rel="stylesheet" href="${assets.css}">` : ''}<style nonce="${nonce}">
@@ -166,6 +170,7 @@ function createWorkbench(vscode, context, services) {
     let noteSelectionScope, noteItems = [];
     const pendingSynchronized = new Map();
     const translations = new Map();
+    const translationFlights = new Map(), translationViews = new Set();
     let translationRun, translationRequested = false, retryTranslation = false, translationEpoch = 0;
     let questionTranslationRun = Promise.resolve(), questionTranslationPending = [], questionTranslationTimer;
     const questionTranslationInflight = new Map();
@@ -551,7 +556,7 @@ function createWorkbench(vscode, context, services) {
             panel.onDidChangeViewState(({webviewPanel})=>{if(!webviewPanel.visible)ready=false;});
             panel.onDidDispose(()=>{services.cancelPendingAcceptances?.();panel=active=loaded=pending=sourceSelection=undefined;phaseOnly=ready=hasPending=dirty=noteDirty=handling=false;
                 lastRecords=new Map();pendingSynchronized.clear();showRequest++;uiState=notice=client=reading=relatedReturn=restoredDraft=batchScope=pendingCardAction=pendingQuestion=pendingAdaptation=undefined;
-                batchItems=[];translationEpoch++;translations.clear();questionTranslations.clear();questionVisible.clear();paragraphVisible.clear();questionView='';});
+                batchItems=[];translationEpoch++;trimTranslations();questionTranslations.clear();questionVisible.clear();paragraphVisible.clear();questionView='';});
         } else panel.reveal();
         const asset = name => panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname,'vendor','katex',name))).toString();
         panel.webview.html=html(crypto.randomBytes(16).toString('hex'),{source:panel.webview.cspSource,css:asset('katex.min.css'),script:asset('katex.min.js')});
@@ -650,7 +655,7 @@ function createWorkbench(vscode, context, services) {
             panel.onDidChangeViewState(({webviewPanel}) => {if (!webviewPanel.visible) {ready = false; translationRequested = retryTranslation = false;paragraphVisible.clear();questionVisible.clear();questionView='';translationEpoch++;}});
             panel.onDidDispose(() => {services.cancelPendingAcceptances?.();panel = undefined; active = loaded = pending = sourceSelection = undefined;
                 lastRecords = new Map(); hasPending = dirty = noteDirty = ready = handling = false; pendingSynchronized.clear(); showRequest++;
-                uiState = notice = client = reading = relatedReturn = restoredDraft = batchScope = pendingCardAction = pendingQuestion = pendingAdaptation = undefined; batchItems = []; translationEpoch++; translations.clear(); questionTranslations.clear(); questionVisible.clear(); paragraphVisible.clear(); questionView='';});
+                uiState = notice = client = reading = relatedReturn = restoredDraft = batchScope = pendingCardAction = pendingQuestion = pendingAdaptation = undefined; batchItems = []; translationEpoch++; trimTranslations(); questionTranslations.clear(); questionVisible.clear(); questionView='';});
             const asset = name => panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname, 'vendor', 'katex', name))).toString();
             panel.webview.html = html(crypto.randomBytes(16).toString('hex'), {source: panel.webview.cspSource, css: asset('katex.min.css'), script: asset('katex.min.js')});
         } else if (wasPhase) {
@@ -748,9 +753,62 @@ function createWorkbench(vscode, context, services) {
         if (!translations.size) return;
         const texts = new Set();
         const keep = data => {for (const item of translationItems(data)) texts.add(translationKey(services.provider(), item));};
-        for (const record of lastRecords.values()) keep(record.data);
+        // The PDF may stay open or reopen after the workbench panel closes.
+        for (const record of (services.records || lastRecords).values()) keep(record.data);
         if (loaded) keep(loaded);
+        for (const view of translationViews) keep(view.card);
         for (const key of translations.keys()) if (!texts.has(key)) translations.delete(key);
+    }
+    function storeTranslation(cacheKey, result) {
+        if (translations.get(cacheKey) === result) return;
+        translations.set(cacheKey, result);
+        for (const view of translationViews) view.publish(cacheKey);
+    }
+    function requestParagraphTranslation(item, provider, repo) {
+        const key = JSON.stringify([repo, translationKey(provider, item)]);
+        if (!translationFlights.has(key)) {
+            const flight = Promise.resolve().then(() => services.translate(item.text, provider, item, repo))
+                .then(value => typeof value === 'string' ? {text:value} : value, error => ({error:error.message}))
+                .finally(() => translationFlights.delete(key));
+            translationFlights.set(key, flight);
+        }
+        return translationFlights.get(key);
+    }
+    // A manual workbench retry can update an open PDF even with auto-translation off.
+    function watchTranslations(card, repo, current, send) {
+        const items = translationItems(card).filter(item => item.text.trim());
+        let choice;
+        function publish(changed) {
+            if (!choice || !current()) return;
+            const provider = services.provider();
+            if (changed && !items.some(item => translationKey(provider,item) === changed)) return;
+            const entries = {};
+            for (const item of items) {
+                const result = translations.get(translationKey(provider,item));
+                if (result) entries[item.key] = result;
+            }
+            send(entries);
+        }
+        async function refresh() {
+            publish();
+            const provider = services.provider(), selected = choice;
+            for (const item of items) {
+                if (!choice || choice !== selected || !current() || provider !== services.provider() || !services.autoTranslate()) return;
+                if (item.option && item.option !== choice) continue;
+                const cacheKey = translationKey(provider,item);
+                if (translations.has(cacheKey)) continue;
+                const result = await requestParagraphTranslation(item,provider,repo);
+                if (!choice || !current() || provider !== services.provider()) return;
+                storeTranslation(cacheKey,result);
+            }
+        }
+        const view = {card, publish, refresh};
+        translationViews.add(view);
+        return {
+            refresh,
+            select(label) {choice = label; return refresh();},
+            dispose() {choice = undefined; translationViews.delete(view);}
+        };
     }
     async function translate(retry) {
         trimTranslations();
@@ -765,12 +823,11 @@ function createWorkbench(vscode, context, services) {
             let translated = translations.get(cacheKey);
             if (!translated || (retry && (translated.error || translated.warning))) {
                 post({type: 'translationStatus', message: provider + '：正在翻译 ' + item.key});
-                try {const value = failure ? undefined : await services.translate(item.text, provider, item);
-                    translated = failure ? {error: failure} : typeof value === 'string' ? {text:value} : value;}
-                catch (error) {failure = error.message; translated = {error: failure};}
+                translated = failure ? {error:failure} : await requestParagraphTranslation(item, provider, c.repo);
+                failure = translated.error;
                 if (epoch !== translationEpoch || !valid(c)) return;
                 if (!retry && !paragraphVisible.has(item.key)) continue;
-                translations.set(cacheKey, translated);
+                storeTranslation(cacheKey, translated);
             }
             if (translated.warning) warning = translated.warning;
             if (valid(c)) post({type: 'translation', key: item.key, source: item.text, provider, ...translated});
@@ -779,7 +836,7 @@ function createWorkbench(vscode, context, services) {
     }
     function translationItems(data) {
         return [{key: 'original', text: data.original}, ...options(data).map(o => ({key: o.label, text: o.after, kind:'candidate', option:o.label})),
-            ...(data.edit.questions || []).map((q, i) => ({key: 'question' + i, text: q.quote}))];
+            ...(data.edit?.questions || []).map((q, i) => ({key: 'question' + i, text: q.quote}))];
     }
     function translationKey(provider, item) {return JSON.stringify([provider,item.text,item.kind || '',item.option || '']);}
     function requestQuestionTranslation(item, provider, repo, stillValid) {
@@ -802,7 +859,7 @@ function createWorkbench(vscode, context, services) {
                     const items = [...unique.values()];
                     try {
                         const results = services.translateMany ? await services.translateMany(items, group[0].provider, group[0].repo) :
-                            await Promise.all(items.map(item => services.translate(item.text, group[0].provider, item)));
+                            await Promise.all(items.map(item => services.translate(item.text, group[0].provider, item, group[0].repo)));
                         const mapped = new Map(items.map((item, i) => [translationKey(group[0].provider, item), typeof results[i] === 'string' ? {text:results[i]} : results[i]]));
                         for (const entry of group) entry.resolve(mapped.get(translationKey(entry.provider, entry.item)));
                     } catch (error) {for (const entry of group) entry.resolve({error:error.message});}
@@ -916,10 +973,9 @@ function createWorkbench(vscode, context, services) {
             if (!valid(c) || epoch!==translationEpoch || provider!==services.provider()) return;
             let result=translations.get(cacheKey);
             if (!result || result.error || result.warning) {
-                try {const value=await services.translate(item.text,provider,item);result=typeof value==='string' ? {text:value} : value;}
-                catch(error) {result={error:error.message};}
+                result=await requestParagraphTranslation(item,provider,c.repo);
                 if (!valid(c) || epoch!==translationEpoch || provider!==services.provider()) return;
-                translations.set(cacheKey,result);
+                storeTranslation(cacheKey,result);
             }
             post({type:'translation',key:item.key,source:item.text,provider,...result}); return;
         }
@@ -981,7 +1037,7 @@ function createWorkbench(vscode, context, services) {
                     }
                     catch (error) {result = {error:error.message};}
                     if (!stillValid()) return;
-                    if (!result.error) translations.set(cacheKey,result);
+                    if (!result.error) storeTranslation(cacheKey,result);
                 }
                 questionTranslations.set(identity,result);
                 post({type:'questionTranslation', questionKey:message.questionKey,target:message.target,targetVersion:message.targetVersion,
@@ -1637,7 +1693,7 @@ function createWorkbench(vscode, context, services) {
     return {show, showEmpty, openQuestion, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
         projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'emptyResult':'unavailable',message});closedScope=true;showRequest++;}},
         focusSidebar(command) {if(projectCommands.has(command)) {sidebarCommand=command;panel?.reveal();sendSidebar();}},
-        setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation, deferDecisionRefresh,
+        setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation, deferDecisionRefresh, watchTranslations, notePurposes,
         decisionsCompleted(items,session) {
             if (!items.length) return;
             const c=items[0];
@@ -1703,7 +1759,10 @@ function createWorkbench(vscode, context, services) {
         },
         syncStatus(scope, message) {if (active && active.repo===scope.repo && active.owner===scope.owner) post({type:'syncStatus',message});},
         updateStyle() {if (active) post({type: 'style', style: services.style()});},
-        settingsChanged() {if (active) {translationEpoch++; questionVisible.clear(); post({type:'questionTranslationReset'}); autoTranslate();}},
+        settingsChanged() {
+            if (active) {translationEpoch++; questionVisible.clear(); post({type:'questionTranslationReset'}); autoTranslate();}
+            for (const view of translationViews) view.refresh();
+        },
         get active() {return active;}, get navigationEpoch() {return showRequest;}, get mode() {return reviewMode;}, get questionPosition() {return questionPosition;}, whenTranslationIdle: () => Promise.all([translationRun, questionTranslationRun])};
 }
 module.exports = {createWorkbench, html, filterItems, batchEligible, staleBatchSelections};

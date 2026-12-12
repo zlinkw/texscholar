@@ -2110,8 +2110,19 @@ function createInlineReview(vscode, context, execute = run) {
         pdfRuns.set(repo,task);
     }
 
+    function watchPDFTranslations(meta, id, card, visible, send) {
+        const current = () => {
+            const record = records.get(id);
+            return visible() && record && batch === meta.session && sameFile(record.c.repo, meta.repo) &&
+                record.c.owner === meta.state && record.c.version === meta.versions[id] && OPEN.has(record.data.edit.status) &&
+                record.data.original === card.original && card.options.every(option =>
+                    record.data.options.some(o => o.label === option.label && o.after === option.after));
+        };
+        return workbench.watchTranslations(card, meta.repo, current, send);
+    }
+
     // The PDF identifies the card; only the active review supplies writable data.
-    async function pdfReview(meta, id, action, option, text) {
+    async function pdfReview(meta, id, action, option, text, purpose='revision') {
         await startup;
         const record=records.get(id), c=record?.c, session=meta.session;
         const valid=()=>c && session && batch===session && sameFile(c.repo,meta.repo) && c.owner===meta.state &&
@@ -2133,10 +2144,12 @@ function createInlineReview(vscode, context, execute = run) {
             warmPlans.set(meta,plan);
             warmAlternatives(meta,plan);
             return {original:fresh.original,options:fresh.options.map(({label,after,reason})=>({label,after,reason})),
-                notes:(fresh.edit.requests||[]).filter(n=>n.status==='open' && n.version===c.version).map(({option,text})=>({option,text}))};
+                purposes:workbench.notePurposes,
+                notes:(fresh.edit.requests||[]).filter(n=>n.status==='open' && n.version===c.version).map(({option,text,purpose})=>({option,text,purpose}))};
         }
         const choice=data.options.find(o=>o.label===option);
         if(!choice) throw new Error('方案已变化，未执行。');
+        if(action==='handoff') return {message:await addRequests(c,null,session)};
         if(action==='preview') {
             // A click on the in-flight choice can finish that TeX pass. The
             // foreground request still validates the entire combination before use.
@@ -2179,7 +2192,7 @@ function createInlineReview(vscode, context, execute = run) {
             if(!valid()) throw new Error('审核项已变化，批注未保存。');
             const quote=choice.after;
             const result=await exclusive(()=>saveNote(c,{side:'candidate',option,start:0,end:Array.from(quote).length,
-                quote,purpose:'revision'},text));
+                quote,purpose},text));
             return {text:result.note.text};
         }
         if(action!=='accept') throw new Error('未知 PDF 审核操作。');
@@ -2249,7 +2262,7 @@ function createInlineReview(vscode, context, execute = run) {
     const workbench = require('./review_workbench').createWorkbench(vscode, context, {
         toolbar: () => vscode.workspace.getConfiguration('localLatex').inspect('reviewToolbar')?.globalValue,
         saveToolbar: value => vscode.workspace.getConfiguration('localLatex').update('reviewToolbar', value, vscode.ConfigurationTarget.Global),
-        style, read: c => currentFromRecords(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption,
+        style, records, read: c => currentFromRecords(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption,
         activeChanged: (c, followPDF = true) => selectReviewItem(c, true, followPDF),
         modeChanged: () => {
             updateList();
@@ -2299,10 +2312,10 @@ function createInlineReview(vscode, context, execute = run) {
                 typeof result.results[key] === 'string' ? {text:result.results[key], noTranslation:result.skipped?.[key], warning:result.warnings?.[key]} :
                     {error:'翻译服务未返回该段译文，请重试。'});
         },
-        translate: async (text, provider, item) => {
+        translate: async (text, provider, item, repo) => {
             const http = vscode.workspace.getConfiguration('http');
             const proxy = ['google', 'googleapi'].includes(provider) ? null : http.get('proxySupport') === 'off' ? '' : http.get('proxy') || null;
-            const result = JSON.parse(await execute(config().get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_translate.py')], workbench.active.repo,
+            const result = JSON.parse(await execute(config().get('pythonPath', 'python'), ['-X', 'utf8', path.join(__dirname, 'review_translate.py')], repo,
                 {provider, proxy, items: [{key: 'text', text: displayText(text), ...(item?.kind === 'candidate' ? {kind:'candidate',option:item.option} : {})}]}));
             if (result.errors.text) throw new Error(result.errors.text);
             return {text:result.results.text, noTranslation:result.skipped?.text, warning:result.warnings?.text};
@@ -3598,7 +3611,7 @@ function createInlineReview(vscode, context, execute = run) {
         throw new Error('未知审核操作。');
     });
     startup = enableReview().catch(error => {vscode.window.showErrorMessage(error.message);});
-    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview, warmPDFPages,
+    return {open, refresh, accept, reject, annotate, preview, addRequests, reviewList, listProvider, records, pdfReview, warmPDFPages, watchPDFTranslations,
         headerSettled: root => {
             if (activeScope && sameFile(root, activeScope.repo))
                 return refresh(activeScope, false, true).catch(error => vscode.window.showErrorMessage('迁移后审核列表刷新失败：' + error.message));

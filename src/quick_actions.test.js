@@ -8,7 +8,7 @@ const {activate, GROUPS} = require('./quick_actions');
 test('full activation registers sidebar targets while background discovery is pending', async () => {
     const calls=[], errors=[], modules=new Map(); let reject;
     const pending=new Promise((_,r)=>{reject=r;});
-    const inline={headerSettled(){},pdfReview(){},warmPDFPages(){}};
+    const inline={headerSettled(){},pdfReview(){},warmPDFPages(){},watchPDFTranslations(){}};
     let bound;
     const host={onHeaderSettled:()=>()=>{},close:async()=>{}};
     const module={exports:{}};
@@ -28,7 +28,7 @@ test('full activation registers sidebar targets while background discovery is pe
     });
     const result=await module.exports.activate({subscriptions:[]});
     assert.equal(result,inline);
-    assert.deepEqual(bound,[inline.pdfReview,inline.warmPDFPages]);
+    assert.deepEqual(bound,[inline.pdfReview,inline.warmPDFPages,inline.watchPDFTranslations]);
     for(const name of ['menu_commands','backup','questions','document_roles','mcp_setup','updates','writing','pdf_navigation','inline_review'])
         assert(calls.includes('./'+name));
     reject(Error('discovery failed'));

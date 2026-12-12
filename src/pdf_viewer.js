@@ -89,7 +89,7 @@ function activate(context, vscode) {
     const nav = require('./pdf_navigation');
     const groups = vscode.window.tabGroups;
     const entries = new Set(), opening = new Set();
-    let floatingGroup, reviewAction, warmPages, serial = Promise.resolve();
+    let floatingGroup, reviewAction, warmPages, watchTranslations, serial = Promise.resolve();
     const queue = fn => {
         const task = serial.then(fn,fn);
         serial = task.catch(()=>{});
@@ -261,9 +261,15 @@ function activate(context, vscode) {
         const watch=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(file),path.basename(file)));
         function changed(uri) {if(samePath(uri.fsPath,file))reload().catch(report);}
         watch.onDidCreate(changed);watch.onDidChange(changed);
-        panel.onDidDispose(()=>{stopPages();entry.revision++;entries.delete(entry);watch.dispose();entry.worker?.terminate();});
+        let reviewRequest, translations;
+        function closeReview() {
+            translations?.dispose();
+            reviewRequest=translations=undefined;
+        }
+        panel.onDidDispose(()=>{closeReview();stopPages();entry.revision++;entries.delete(entry);watch.dispose();entry.worker?.terminate();});
         panel.onDidChangeViewState(()=>{
             if (!panel.visible) return stopPages();
+            translations?.refresh().catch(report);
             if (entry.changed) reload().then(preparePages).catch(report);
             else {
                 entry.deliver().catch(report);
@@ -278,21 +284,34 @@ function activate(context, vscode) {
                 if(!reviewAction) throw new Error('审核服务尚未就绪，请稍后重试。');
                 if(generation!==msg.generation || !reviewVisible(meta) || !meta.marks.some(m=>m.id===id))
                     throw new Error('审核 PDF 或项目已变化，请重新打开定位点。');
+                if(type==='review') {closeReview();reviewRequest=request;}
                 if(type==='preview') previews.set(id,request);
                 const [raw,current]=await Promise.all([fs.readFile(file),metadata(file,entry.hash)]);
                 if(type==='preview' && previews.get(id)!==request) return;
                 if(entry.generation!==generation || digest(raw)!==entry.hash || current.comparison!==meta.comparison ||
                     current.session!==meta.session || current.versions[id]!==meta.versions[id])
                     throw new Error('PDF 已更新，请重新打开定位点。');
-                const result=await reviewAction(meta,id,type,option,msg.text);
-                return reply({result});
+                if(type==='preview' && msg.reviewRequest===reviewRequest) translations?.select(option).catch(report);
+                const result=await reviewAction(meta,id,type,option,msg.text,msg.purpose);
+                const posted=reply({result});
+                if(type==='review' && request===reviewRequest && entry.generation===generation) {
+                    const visible=()=>reviewVisible(entry.meta) && entry.meta.session===meta.session &&
+                        entry.meta.versions[id]===meta.versions[id] && entry.meta.marks.some(m=>m.id===id);
+                    translations=watchTranslations(meta,id,result,visible,entries=>
+                        send({type:'translations',request,id,entries}).catch(report));
+                    translations.select(meta.options[id]).catch(report);
+                } else if(type==='accept' && result.accepted) closeReview();
+                return posted;
             } catch(e) {
                 return reply({error:e.decisionUnknown?'接收结果待核对，请勿重复提交。'+e.message:e.message});
             }
         }
         panel.webview.onDidReceiveMessage(async msg=>{
             try {
-                if(msg.type==='ready') {
+                if(msg.type==='closeReview') {
+                    if (msg.request===reviewRequest) closeReview();
+                } else if(msg.type==='ready') {
+                    closeReview();
                     entry.connected=true;entry.hash=undefined;
                     await reload();
                 } else if((msg.type==='loaded' || msg.type==='viewport') && msg.generation===entry.generation) {
@@ -301,7 +320,7 @@ function activate(context, vscode) {
                     preparePages();
                     if(msg.type==='loaded') await entry.deliver();
                 } else if(msg.type==='error') throw new Error(msg.message);
-                else if(['review','accept','note','preview'].includes(msg.type)) await sidebar(msg);
+                else if(['review','accept','note','handoff','preview'].includes(msg.type)) await sidebar(msg);
                 else if(msg.type==='reverse') await returnToSource(entry,msg);
                 else if(msg.type==='switch' && generated(file)) {
                     const sibling=file.replace(/-(review|source)\.pdf$/i,(_,mode)=>mode==='review'?'-source.pdf':'-review.pdf');
@@ -318,7 +337,9 @@ function activate(context, vscode) {
             }).catch(report);
         }
     }
-    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),bindReview:(handler,warm)=>{reviewAction=handler;warmPages=warm;}});
+    sessions.set(vscode,{open,locate,refresh:file=>entryFor(file)?.refresh(),bindReview(handler,warm,watch) {
+        reviewAction=handler;warmPages=warm;watchTranslations=watch;
+    }});
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(TYPE,{openCustomDocument:uri=>({uri,dispose(){}}),resolveCustomEditor},
             {webviewOptions:{retainContextWhenHidden:true},supportsMultipleEditorsPerDocument:false}),

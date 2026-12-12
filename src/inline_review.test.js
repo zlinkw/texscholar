@@ -2637,6 +2637,7 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     assert.equal((await call({anchorText:'original',quotes:{1:f.data.original}})).original,f.data.original);
     for(const change of [{repo:path.join(f.root,'other')},{state:'another.tex'},{session:'old'},{versions:{1:'v0'}},{quotes:{1:'stale'}}]){
         await assert.rejects(call(change,'note'));
+        await assert.rejects(call(change,'handoff'));
         await assert.rejects(call(change,'accept'));
         await assert.rejects(call(change,'preview'));
     }
@@ -2648,6 +2649,33 @@ test('PDF sidebar resolves live cards, binds the exact option and refuses stale 
     assert.equal(input.option,'B'); assert.equal(input.side,'candidate');
     assert.equal(input.quote,f.data.options[1].after);
     assert.equal(input.expected_session,'batch');
+    assert.equal(input.purpose,'revision');
+});
+test('PDF sidebar shares workbench purposes and retries only the saved feedback handoff',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const meta={repo:f.root,state:'.codex-review/state.json',session:'batch',versions:{1:'v1'},
+        options:{1:'A'},quotes:{1:f.data.options[0].after},anchorText:'revised'};
+    const read=()=>f.ui.pdfReview(meta,'1','review');
+    const handoff=()=>f.ui.pdfReview(meta,'1','handoff','B');
+    assert.deepEqual(Object.keys((await read()).purposes),['revision','skill','personal','paper_requirements','paper_background','discussion']);
+    await f.ui.pdfReview(meta,'1','note','B','这个公式怎么理解？','discussion');
+    assert.deepEqual((await read()).notes,[{option:'B',text:'这个公式怎么理解？',purpose:'discussion'}]);
+    const execute=f.vscode.commands.executeCommand;
+    f.vscode.commands.executeCommand=async (...args)=>{
+        if(args[0]==='chatgpt.addFileToThread') throw Error('attachment failed');
+        return execute(...args);
+    };
+    await assert.rejects(handoff(),/attachment failed/);
+    f.vscode.commands.executeCommand=execute;
+    assert.match((await handoff()).message,/Codex 输入区/);
+    const attachment=f.calls.findLast(call=>call[0]==='chatgpt.addFileToThread')[1].fsPath;
+    assert.match(fs.readFileSync(attachment,'utf8'),/方案 B · 候选选区[\s\S]*意见用途：discussion\n作者意见：这个公式怎么理解？/);
+    assert.equal(f.backendCalls.filter(call=>call.args.includes('feedback')).length,1);
+    f.statusSession='new-batch';
+    await assert.rejects(handoff(),/批次已变化/);
+    assert.equal(f.calls.filter(call=>call[0]==='chatgpt.addFileToThread').length,1);
 });
 test('PDF build returns the primary receipt before alternatives, and foreground notes can cancel them',async t=>{
     let release,signal,argv;

@@ -380,10 +380,40 @@ test('translation keeps candidate identity separate and reports a pure display f
     const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},onDidDispose(){},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
     const services={read:async()=>data,style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,provider:()=> 'fixture',directory:()=>[],translate:async(text,provider,item)=>{calls.push({text,kind:item.kind,option:item.option});return {text,noTranslation:item.option==='B'?'纯行间公式无需翻译。':undefined};}};
     const view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
+    const entries=[];
+    const pdf=view.watchTranslations({original:data.original,options:data.options},c.repo,()=>true,values=>entries.push(values));
+    await pdf.select('A');
+    assert.equal(calls.length,0);
     await receive({type:'translate',instance:'page',id:'1',version:'v1'});await view.whenTranslationIdle();
     assert.equal(calls.length,3);assert.equal(calls[0].kind,undefined);assert.equal(calls[1].option,'A');
+    assert.equal(entries.at(-1).original.text,data.original);
+    assert.equal(entries.at(-1).A.text,data.options[0].after);
+    assert.equal(entries.at(-1).B.noTranslation,'纯行间公式无需翻译。');
+    await pdf.select('B');pdf.dispose();
     assert(messages.some(message=>message.key==='B' && message.noTranslation==='纯行间公式无需翻译。'));
     await receive({type:'translate',instance:'page',id:'1',version:'v1'});await view.whenTranslationIdle();assert.equal(calls.length,3);
+});
+
+test('PDF translation shares pending work, switches provider and ignores late results after close', async () => {
+    let release,provider='one';
+    const calls=[],entries=[];
+    const services={autoTranslate:()=>true,provider:()=>provider,translate:async(text,source,item,repo)=>{
+        calls.push([repo,source,item.key]);
+        if(source==='one' && item.key==='original') await new Promise(resolve=>{release=resolve;});
+        return source+':'+text;
+    }};
+    const card={original:'original',options:[{label:'A',after:'first'},{label:'B',after:'second'}]};
+    const view=createWorkbench({},{subscriptions:[]},services);
+    const pdf=view.watchTranslations(card,'/paper',()=>true,values=>entries.push(values));
+    const initial=pdf.select('A'),next=pdf.select('B');
+    await Promise.resolve();release();await Promise.all([initial,next]);
+    assert.deepEqual(calls,[['/paper','one','original'],['/paper','one','B']]);
+    assert.equal(entries.at(-1).B.text,'one:second');
+    provider='two';await pdf.refresh();
+    assert.equal(entries.at(-1).original.text,'two:original');
+    assert.equal(entries.at(-1).B.text,'two:second');
+    const late=pdf.select('A');pdf.dispose();const count=entries.length;
+    await late;assert.equal(entries.length,count);
 });
 
 test('translation shows restoration warnings and supplier failure', async () => {
