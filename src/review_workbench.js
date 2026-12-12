@@ -918,15 +918,7 @@ function createWorkbench(vscode, context, services) {
         if (message.type === 'appearance') {
             appearanceWork = appearanceWork.then(async () => {
                 const values = message.reset ? Object.fromEntries(reviewStyle.screenKeys.map(k => [k, reviewStyle.defaults[k]])) : message.values;
-                if (!values || !Object.keys(values).length || Object.keys(values).some(k => !reviewStyle.screenKeys.includes(k))) throw new Error('不支持的外观设置。');
-                const config = vscode.workspace.getConfiguration('localLatex', vscode.Uri.file(active.repo));
-                reviewStyle.read({get: (name, fallback) => Object.hasOwn(values, name.slice(12)) ? values[name.slice(12)] : config.get(name, fallback)});
-                for (const [key, value] of Object.entries(values)) {
-                    const name = 'reviewStyle.' + key, existing = config.inspect(name);
-                    const target = existing?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
-                        : existing?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-                    await config.update(name, value, target);
-                }
+                await reviewStyle.saveScreen(vscode, vscode.Uri.file(active.repo), values);
                 post({type: 'style', style: services.style()});
                 post({type: 'appearanceResult', request: message.request, message: '已保存'});
             }).catch(error => post({type: 'appearanceResult', request: message.request, error: true, message: error.message}));

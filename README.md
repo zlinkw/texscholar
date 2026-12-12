@@ -838,6 +838,8 @@ Thumbs.db
 
 在侧栏切换方案后，编译期间可继续批注或接收。更新完成前仍显示上一版 PDF，失败时会提示。更新后保留页码和缩放，原文模式下切换方案只更新侧栏。侧栏使用本地 KaTeX 渲染公式，遇到不支持的命令会显示公式源码。
 
+点击侧栏顶部的 **Aa**，可以预览阅读字号、译文字号、控件字号、字体、行高和内容间距。点 **取消** 恢复原样，点 **保存** 后与论文审核页的“界面设置”共用。调整外观会保留批注草稿，不改变 PDF 正文或触发重新编译。
+
 在 PDF 侧栏的“意见用途”中选择批注类型，默认为“普通返修”。每个方案单独保留草稿和用途。“保存批注”只记录当前方案的意见。“保存并加入 Agent”先保存，再把本项当前版本的新增批注加入所选输入区，确认后由你发送。取消或交接失败后，点“批注 → Agent”可直接重试交接。接收前请先保存或清空草稿。若版本、锚点或依赖已变化，请回到审核页核对并更新 PDF。
 
 #### 怎样更新与重新打开
@@ -862,7 +864,7 @@ Thumbs.db
 
 - **源码到普通 PDF**：光标放在真实 `.tex` 中，执行 **定位 PDF 中光标对应的位置**，或按 `Ctrl+Alt+J`；Mac 为 `Cmd+Option+J`。
 - **卡片到审核 PDF**：点击卡片上的 **定位到审核 PDF 中的当前修改**，正文会滚到标记处，右侧同时展开对应的原文、方案和批注。切换编号后再回来，可继续编辑原方案的批注草稿。
-- **连续审核**：在 PDF 侧栏接收后，正文和侧栏会按审核页的顺序转到当前 PDF 中下一项可定位的候选，跳过暂缓、定位冲突和正在接收的项。两个视图在看同一项时，从任一侧接收都能接着审核。没有下一项时保留接收结果，不会绕回开头。
+- **连续审核**：在 PDF 侧栏接收后，正文和侧栏会按审核页的顺序转到当前 PDF 中下一项可定位的候选，跳过暂缓、定位冲突和正在接收的项。两个视图在看同一项时，从任一侧接收都能接着审核。没有下一处可定位的待审项时，侧栏保留接收结果并提示核对筛选或更新 PDF，不会绕回开头。
 - **PDF 回源码**：在内置查看器双击文字。审核 PDF 通过行号映射返回真实源文件，修改区域可能定位到原段落起点。
 
 双向定位优先使用成功编译时生成的 SyncTeX 信息。候选已更新但审核 PDF 仍是旧版本时，应先更新预览。想改候选，仍回卡片的候选编辑面板操作。
@@ -932,10 +934,10 @@ Google 两个入口默认读取当前 Windows／macOS 系统的静态 HTTP／HTT
 | 删除与新增颜色 | `localLatex.reviewStyle.removedColor`、`addedColor` | 审核显示，不修改论文源码 |
 | 未改文字颜色 | `localLatex.reviewStyle.unchangedColor` | 留空跟随原有颜色 |
 | 删除线与 PDF 图例 | `localLatex.reviewStyle.strikeDeleted`、`showLegend` | 审核显示；固定审核页不显示重复图例 |
-| 紧凑／宽松间距 | `localLatex.reviewStyle.cardLayout` | 只调整审核页留白 |
+| 紧凑／宽松间距 | `localLatex.reviewStyle.cardLayout` | 调整审核页和 PDF 批注侧栏的内容留白 |
 | 阅读字号和行高 | `localLatex.reviewStyle.candidateFontSize`、`candidateLineHeight` | 原文、候选和关联问题；不改变按钮或 PDF 字号 |
 | 阅读字体 | `localLatex.reviewStyle.fontFamily` | 本机字体列表；留空跟随 VS Code，公式保持数学字体，源码编辑保持等宽 |
-| 按钮字号 | `localLatex.reviewStyle.controlFontSize` | 边框、圆角和内边距随字号缩放 |
+| 控件字号 | `localLatex.reviewStyle.controlFontSize` | 审核页面板控件及 PDF 侧栏的按钮、批注输入框和用途选择 |
 | 中文译文字号 | `localLatex.reviewStyle.translationFontSize` | 独立调整，不改变英文和译文内容 |
 | 翻译来源 | `localLatex.translation.provider` | 由你明确选择本条内容发给哪家服务 |
 | PDF 跟随当前预览方案 | `localLatex.reviewPDF.followPreview` | 默认开启，后台更新同一份审核 PDF，可关闭 |

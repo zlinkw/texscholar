@@ -10,7 +10,16 @@ function reviewSidebar(container,view,redraw,state) {
     side.id='ts-sidebar'; side.hidden=true;
     side.setAttribute('aria-label','修改对照');
     side.innerHTML='<div class="ts-header"><strong id="ts-id"></strong>修改对照 <small id="ts-page"></small>'+
-        '<div id="ts-options"></div><button id="ts-close" aria-label="收起对照">×</button></div>'+
+        '<div id="ts-options"></div><button id="ts-settings" title="界面设置" aria-label="界面设置" aria-expanded="false" aria-controls="ts-appearance">Aa</button>'+
+        '<button id="ts-close" aria-label="收起对照">×</button></div>'+
+        '<form id="ts-appearance" hidden aria-label="批注界面设置">'+
+        '<label>阅读字号<input name="candidateFontSize" type="number" min="10" max="32" required></label>'+
+        '<label>译文字号<input name="translationFontSize" type="number" min="10" max="32" required></label>'+
+        '<label>控件字号<input name="controlFontSize" type="number" min="10" max="24" required></label>'+
+        '<label>行高<input name="candidateLineHeight" type="number" min="1" max="2.5" step="0.1" required></label>'+
+        '<label>阅读字体<input name="fontFamily" placeholder="跟随 VS Code"></label>'+
+        '<label>内容间距<select name="cardLayout"><option value="compact">紧凑</option><option value="comfortable">宽松</option></select></label>'+
+        '<div><span id="ts-style-status" role="status"></span><button type="button" id="ts-cancel-style">取消</button><button type="submit">保存</button></div></form>'+
         '<div id="ts-preview" role="status" hidden></div>'+
         '<div id="ts-body"><section><h3>原文</h3><div class="ts-text" id="ts-before"></div><div class="ts-zh" id="ts-before-zh" hidden></div></section>'+
         '<section class="ts-candidate"><h3 id="ts-label"></h3><div class="ts-text" id="ts-after"></div><div class="ts-zh" id="ts-after-zh" hidden></div></section>'+
@@ -22,6 +31,57 @@ function reviewSidebar(container,view,redraw,state) {
         '<button id="ts-agent" title="将本项当前版本的新增批注加入输入区，由你确认发送">保存并加入 Agent</button>'+
         '<button id="ts-accept">接收</button></div></footer>';
     document.body.append(side);
+    const settings=byId('ts-settings'), form=byId('ts-appearance'), styleStatus=byId('ts-style-status');
+    const fields=[...form.querySelectorAll('[name]')];
+    let appearance;
+    function applyStyle(value) {
+        side.style.setProperty('--ts-reading',value.candidateFontSize+'px');
+        side.style.setProperty('--ts-chinese',value.translationFontSize+'px');
+        side.style.setProperty('--ts-control',value.controlFontSize+'px');
+        side.style.setProperty('--ts-leading',value.candidateLineHeight);
+        side.style.setProperty('--ts-font',value.fontFamily || 'var(--vscode-font-family, system-ui)');
+        side.classList.toggle('comfortable',value.cardLayout==='comfortable');
+    }
+    function toggleSettings(open) {
+        form.hidden=!open;
+        settings.setAttribute('aria-expanded',String(open));
+        if(open) {
+            for(const input of fields) input.value=appearance[input.name];
+            styleStatus.textContent='与论文审核共用';
+            fields[0].focus();
+        } else {
+            applyStyle(appearance);
+            settings.focus();
+        }
+    }
+    const readField=input=>input.type==='number'?input.valueAsNumber:input.value;
+    settings.disabled=true;
+    settings.onclick=()=>toggleSettings(form.hidden);
+    byId('ts-cancel-style').onclick=()=>toggleSettings(false);
+    form.oninput=()=>{
+        if(form.checkValidity()) applyStyle(Object.fromEntries(fields.map(input=>[input.name,readField(input)])));
+    };
+    form.onsubmit=e=>{
+        e.preventDefault();
+        const changes=fields.filter(input=>readField(input)!==appearance[input.name]);
+        if(!changes.length) return toggleSettings(false);
+        settings.disabled=true;
+        for(const input of form.elements) input.disabled=true;
+        styleStatus.textContent='保存中…';
+        send({type:'appearance',values:Object.fromEntries(changes.map(input=>[input.name,readField(input)]))});
+    };
+    function configure(msg) {
+        if(msg.style) appearance=msg.style;
+        if(msg.type==='appearanceResult') {
+            for(const input of form.elements) input.disabled=false;
+            settings.disabled=false;
+            if(msg.error) {styleStatus.textContent=msg.error;return;}
+            toggleSettings(false);
+        } else if(form.hidden) {
+            settings.disabled=false;
+            applyStyle(appearance);
+        }
+    }
     const note=byId('ts-note'),save=byId('ts-save'),accept=byId('ts-accept'),status=byId('ts-status');
     const purpose=byId('ts-purpose'),agent=byId('ts-agent');
     let pdf, card, choice, active, waiting, preview, completed=false;
@@ -266,7 +326,7 @@ function reviewSidebar(container,view,redraw,state) {
         if(page) byId('ts-page').textContent='第 '+page+' 页';
         if(waiting?.type==='review' && waiting.generation!==pdf.generation) request('review');
     }
-    return {show,receive,finish,update,marks,active:()=>completed?undefined:active?.id,
+    return {show,receive,finish,update,marks,configure,message,active:()=>completed?undefined:active?.id,
         writing:()=>!!waiting && waiting.type!=='review',
         follows:request=>active?.request===request && !note.value.trim()};
 }
@@ -302,32 +362,39 @@ async function start() {
         '.ts-index.expanded{z-index:2;max-height:180px;overflow:auto;background:white;box-shadow:0 3px 8px #0003}',
         '.ts-index:not(.expanded)>button+button{display:none}',
         '.ts-highlight.active{background:#4085f544;box-shadow:inset 3px 0 #205aad}',
-        '#ts-sidebar{position:fixed;z-index:10;right:0;top:var(--toolbar-height,32px);width:min(412px,46vw);bottom:0;color:#263246;background:#f7f9fc;border-left:1px solid #cdd6e5;box-shadow:-3px 0 14px #19284b10;font:13px/1.5 system-ui,sans-serif;flex-direction:column;overflow:auto;overflow-wrap:anywhere}',
+        '#ts-sidebar{--ts-reading:16px;--ts-control:13px;--ts-leading:1.5;--ts-chinese:15px;--ts-font:var(--vscode-font-family,system-ui);position:fixed;z-index:10;right:0;top:var(--toolbar-height,32px);width:min(412px,46vw);bottom:0;color:#263246;background:#f7f9fc;border-left:1px solid #cdd6e5;box-shadow:-3px 0 14px #19284b10;font:var(--ts-control)/1.5 system-ui,sans-serif;flex-direction:column;overflow:auto;overflow-wrap:anywhere}',
         '#ts-sidebar:not([hidden]){display:flex}#ts-sidebar *{box-sizing:border-box}',
+        '#ts-sidebar.comfortable #ts-body section{padding:14px 12px;margin:8px 0}',
+        '#ts-sidebar #ts-settings{padding:4px 6px;font-weight:600}#ts-sidebar #ts-settings[aria-expanded=true]{background:#e8f1ff;border-color:#95b8ee;color:#174985}',
+        '#ts-appearance:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px 14px;flex:none;max-height:42%;overflow:auto;background:white;padding:10px 14px;border-bottom:1px solid #d9e2ef}',
+        '#ts-sidebar #ts-appearance label{display:flex;align-items:center;justify-content:space-between;gap:5px;font:500 13px system-ui;white-space:nowrap;margin:0}',
+        '#ts-appearance :is(input,select){width:60%;min-width:0;padding:4px 6px;border:1px solid #bfcee5;border-radius:5px;font:13px system-ui;background:white;color:#24354f}',
+        '#ts-appearance div{grid-column:1/-1;display:flex;align-items:center;gap:6px;font:13px system-ui}#ts-style-status{flex:1;color:#53667e}',
+        '#ts-sidebar #ts-appearance button[type=submit]{background:#205aad;border-color:#205aad;color:white}',
         '#ts-preview{padding:5px 16px;background:#e4edff;color:#204d91;max-height:6em;overflow:auto;flex-shrink:0}',
         '#ts-preview.error,#ts-sidebar .math-error{color:#992c24;background:#fff1ee}',
         '#ts-sidebar .math-preview{white-space:normal;overflow-wrap:normal;word-break:normal}#ts-sidebar .display-formula{display:block;overflow-x:auto;padding:3px 0}',
         '#ts-sidebar .katex-display{margin:.25em 0}#ts-sidebar .katex{font-size:1.06em}',
-        '#ts-sidebar button{cursor:pointer;padding:5px 10px;border:1px solid #cbd7e8;background:white;border-radius:6px;font:500 13px system-ui;color:#334968}',
+        '#ts-sidebar button{cursor:pointer;padding:5px 10px;border:1px solid #cbd7e8;background:white;border-radius:6px;font:500 1em system-ui;color:#334968}',
         '#ts-sidebar button:hover:enabled{border-color:#205aad;background:#edf3fc}#ts-sidebar button:disabled{opacity:.55;cursor:default}',
         '#ts-sidebar :is(button,textarea,select):focus-visible,.ts-tool:focus-visible{outline:2px solid #206cce;outline-offset:2px}',
         '#ts-sidebar button[aria-pressed=true],#ts-sidebar #ts-accept,#ts-id{background:#205aad;color:white;border-color:#205aad;font-weight:600}',
         '#ts-sidebar button[aria-pressed=true]:hover:enabled,#ts-sidebar #ts-accept:hover:enabled{background:#174985;color:white}',
         '#ts-options{padding:3px;border-radius:8px;background:#edf2f9}#ts-options button{min-width:30px;border-color:transparent;background:transparent;padding:4px 7px}',
         '#ts-id{padding:1px 7px;border-radius:5px}.ts-header,.ts-actions,#ts-options{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-        '.ts-header{background:white;padding:9px 14px;border-bottom:1px solid #dee5ee;font-weight:600;font-size:14px}#ts-page{font-size:12px;font-weight:400;color:#5d708b}#ts-options{margin-left:auto;gap:2px}',
-        '#ts-sidebar #ts-close{font-size:16px;border:none;padding:1px 5px}#ts-body{flex:auto;overflow:auto;min-height:75px;padding:4px 10px}',
-        '#ts-body section{padding:10px 8px;margin:4px 0}#ts-body h3,#ts-sidebar label{font:600 12px system-ui;color:#53667e;margin:0 0 6px}',
+        '.ts-header{background:white;padding:9px 14px;border-bottom:1px solid #dee5ee;font-weight:600;font-size:1em}#ts-page{font-size:1em;font-weight:400;color:#5d708b}#ts-options{margin-left:auto;gap:2px}',
+        '#ts-sidebar #ts-close{font-size:1.2em;border:none;padding:1px 5px}#ts-body{flex:auto;overflow:auto;min-height:75px;padding:4px 10px}',
+        '#ts-body section{padding:10px 8px;margin:4px 0}#ts-body h3,#ts-sidebar label{font:600 1em system-ui;color:#53667e;margin:0 0 6px}',
         '#ts-body h3{border-left:3px solid #9cabbc;padding-left:6px}#ts-body #ts-label{color:#205aad;border-color:#205aad}',
-        '#ts-body .ts-zh{margin-top:9px;padding-top:7px;border-top:1px solid #bccde2;font:14px/1.65 system-ui;white-space:pre-wrap;color:#384963;overflow-wrap:anywhere}',
-        '#ts-body .ts-zh strong{display:block;font-size:12px;color:#53667e;margin-bottom:2px}#ts-body #ts-after-zh{color:#133e78}#ts-body .ts-warning{font-size:13px;color:#992c24}',
-        '#ts-body .ts-text{font:14px/1.5 Georgia,serif;white-space:pre-wrap;color:#384963}#ts-body .ts-candidate{border-radius:8px;background:#e8f1ff;box-shadow:inset 0 0 0 1px #d1e1fa}#ts-body #ts-after{color:#133e78}',
-        '#ts-history:empty{display:none}#ts-history p{border-top:1px solid #dae2ee;margin:0;padding:6px 0;white-space:pre-wrap}',
-        '#ts-sidebar footer{background:white;padding:12px 16px;border-top:1px solid #d9e2ef}#ts-note{display:block;margin:6px 0;width:100%;font:13px/1.45 system-ui;resize:vertical;background:white;color:#24354f;padding:7px 10px;border:1px solid #bfcee5;border-radius:6px}',
+        '#ts-body .ts-zh{margin-top:9px;padding-top:7px;border-top:1px solid #bccde2;font:var(--ts-chinese)/var(--ts-leading) var(--ts-font);white-space:pre-wrap;color:#384963;overflow-wrap:anywhere}',
+        '#ts-body .ts-zh strong{display:block;font-size:var(--ts-control);color:#53667e;margin-bottom:2px}#ts-body #ts-after-zh{color:#133e78}#ts-body .ts-warning{font-size:var(--ts-control);color:#992c24}',
+        '#ts-body .ts-text{font:var(--ts-reading)/var(--ts-leading) var(--ts-font);white-space:pre-wrap;color:#384963}#ts-body .ts-candidate{border-radius:8px;background:#e8f1ff;box-shadow:inset 0 0 0 1px #d1e1fa}#ts-body #ts-after{color:#133e78}',
+        '#ts-history:empty{display:none}#ts-history p{font:var(--ts-reading)/var(--ts-leading) var(--ts-font);border-top:1px solid #dae2ee;margin:0;padding:6px 0;white-space:pre-wrap}',
+        '#ts-sidebar footer{background:white;padding:12px 16px;border-top:1px solid #d9e2ef}#ts-note{display:block;margin:6px 0;width:100%;font:1em/1.45 system-ui;resize:vertical;background:white;color:#24354f;padding:7px 10px;border:1px solid #bfcee5;border-radius:6px}',
         '.ts-note-head{display:flex;gap:7px;align-items:center;flex-wrap:wrap}#ts-sidebar .ts-note-head label{margin:0}#ts-sidebar .ts-note-head label:first-child{margin-right:auto}',
-        '#ts-purpose{max-width:100%;font:13px system-ui;background:white;color:#24354f;border:1px solid #bfcee5;border-radius:5px;padding:4px 6px}',
+        '#ts-purpose{max-width:100%;font:1em system-ui;background:white;color:#24354f;border:1px solid #bfcee5;border-radius:5px;padding:4px 6px}',
         '#ts-note:focus{border-color:#206cce}.ts-actions button{min-height:30px}',
-        '#ts-status{color:#12624d;font-size:12px;min-height:18px}#ts-status.error{color:#af2e23}.ts-actions{justify-content:flex-end;padding-top:4px}',
+        '#ts-status{color:#12624d;font-size:1em;min-height:18px}#ts-status.error{color:#af2e23}.ts-actions{justify-content:flex-end;padding-top:4px}',
         '.ts-index button{pointer-events:auto;cursor:pointer;color:white;background:#205aad;border:0;border-radius:4px;padding:2px 4px;font:600 11px system-ui}',
         '.ts-index button.deleted{background:#a53827}',
         '.ts-index button:hover,.ts-index button:focus-visible{outline:2px solid #ffad36}',
@@ -500,8 +567,9 @@ async function start() {
         container.scrollTop+=box.top-bounds.top+box.height*y/100-container.clientHeight/3;
         container.scrollLeft+=box.left-bounds.left+box.width*x/100-container.clientWidth/2;
     }
-    function locate({record,after,receipt,generation:targetGeneration}) {
+    function locate({type,record,after,receipt,generation:targetGeneration}) {
         if(targetGeneration!==generation || (after && !sidebar.follows(after))) return;
+        if(type==='advanceEnd') return sidebar.message(receipt+'。当前 PDF 没有下一处可定位的待审项，请核对筛选或更新 PDF。');
         if (record.id && closed.has(record.id)) return;
         const page=view.getPageView(record.page-1);
         if(!page) throw Error('PDF 页码已变化，请重新定位。');
@@ -572,6 +640,7 @@ async function start() {
     }
     window.addEventListener('message',e=>{
         const msg=e.data;
+        if(msg.type==='style' || msg.type==='appearanceResult') {sidebar.configure(msg);return;}
         if (msg.type==='viewerError') {notice.textContent=msg.message+'  ×';notice.hidden=false;return;}
         if(msg.type==='result' || msg.type==='translations') {
             sidebar.receive(msg);
@@ -588,7 +657,7 @@ async function start() {
                 pages=msg.pages;pendingMarks=msg.textTargets;sidebar.marks(pages,pendingMarks);redraw();
                 if(pendingMarks && Object.keys(pendingMarks).length) void resolveTextMarks(msg);
             }
-            else if(msg.generation===generation && msg.hash===hash && msg.type==='locate') {
+            else if(msg.generation===generation && msg.hash===hash && (msg.type==='locate' || msg.type==='advanceEnd')) {
                 if(sidebar.writing()) {
                     if(!msg.after || !waitingJump) waitingJump=msg;
                 } else locate(msg);

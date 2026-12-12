@@ -6,6 +6,7 @@ const {createHash, randomUUID} = require('node:crypto');
 const {promisify} = require('node:util');
 const execute = promisify(require('node:child_process').execFile);
 const {samePath, environment} = require('./tools');
+const reviewStyle = require('./review_style');
 const TYPE = 'texscholar.pdf';
 const sessions = new WeakMap();
 const get = vscode => sessions.get(vscode);
@@ -292,6 +293,13 @@ function activate(context, vscode) {
         }
         entries.add(entry);
         const send=msg=>panel.webview.postMessage(msg);
+        const style=()=>reviewStyle.read(vscode.workspace.getConfiguration('localLatex',doc.uri));
+        const sendStyle=async()=>{
+            if (reviewVisible(entry.meta)) await send({type:'style',style:style()});
+        };
+        const appearanceListener=generated(file) && vscode.workspace.onDidChangeConfiguration(event=>{
+            if (event.affectsConfiguration('localLatex.reviewStyle',doc.uri)) sendStyle().catch(report);
+        });
         // The displayed PDF can outlive a decision, even across a failed build.
         // Keep the overlay update independent from PDF bytes and the SyncTeX worker.
         entry.syncDecisions=async (reveal=false)=>{
@@ -335,6 +343,8 @@ function activate(context, vscode) {
                     const record=reviewPoint(pages,next.id);
                     next.sync();
                     await send({type:'locate',hash:entry.hash,generation:entry.generation,after:request,receipt,record});
+                } else {
+                    await send({type:'advanceEnd',hash:entry.hash,generation:entry.generation,after:request,receipt});
                 }
                 return;
             }
@@ -386,6 +396,7 @@ function activate(context, vscode) {
             if (entry.generation!==generation || !entries.has(entry)) return;
             if (delivered===false) {entry.hash=undefined;entry.changed=true;return;}
             if (!annotated(meta)) return;
+            sendStyle().catch(report);
             function publish(pages) {
                 entry.pages=pages;
                 entry.lookups=textLookups(pages,meta.text_targets);
@@ -418,9 +429,10 @@ function activate(context, vscode) {
             translations?.dispose();
             entry.review=translations=undefined;
         }
-        panel.onDidDispose(()=>{initialized();entries.delete(entry);closeReview();stopPages();entry.revision++;watch.dispose();entry.worker?.terminate();rememberViews();});
+        panel.onDidDispose(()=>{initialized();entries.delete(entry);closeReview();stopPages();entry.revision++;watch.dispose();if(appearanceListener) appearanceListener.dispose();entry.worker?.terminate();rememberViews();});
         panel.onDidChangeViewState(()=>{
             if (!panel.visible) {initialized();return stopPages();}
+            sendStyle().catch(report);
             entry.syncDecisions(true).catch(report);
             translations?.refresh().catch(report);
             if (entry.changed) reload().then(preparePages).catch(report);
@@ -465,7 +477,15 @@ function activate(context, vscode) {
         }
         panel.webview.onDidReceiveMessage(async msg=>{
             try {
-                if(msg.type==='closeReview') {
+                if(msg.type==='appearance') {
+                    try {
+                        if (!reviewVisible(entry.meta)) throw new Error('请在受信任项目的审核 PDF 中调整界面设置。');
+                        await reviewStyle.saveScreen(vscode,doc.uri,msg.values);
+                        await send({type:'appearanceResult',style:style()});
+                    } catch(error) {
+                        await send({type:'appearanceResult',error:error.message});
+                    }
+                } else if(msg.type==='closeReview') {
                     if (msg.request===entry.review?.request) closeReview();
                 } else if(msg.type==='ready') {
                     closeReview();

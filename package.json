@@ -2,7 +2,7 @@
   "name": "latex-writing-tools",
   "displayName": "TeXScholar · 本地论文写作与审核",
   "publisher": "local-research",
-  "version": "0.9.157",
+  "version": "0.9.158",
   "description": "本地 LaTeX 写作、逐处审核、批注返修、完整审核 PDF 与私有 GitHub 备份；自动配置，适配 Windows 11 / macOS。",
   "license": "MIT",
   "engines": {
@@ -876,7 +876,7 @@
             "宽松：增加审核内容之间的留白"
           ],
           "default": "compact",
-          "description": "审核页内容间距：紧凑减少空白，宽松增加留白；不改变文字大小或 PDF。"
+          "description": "审核页与 PDF 批注侧栏的内容间距。紧凑减少空白，宽松增加留白。"
         },
         "localLatex.reviewStyle.showLegend": {
           "type": "boolean",
@@ -888,14 +888,14 @@
           "default": 16,
           "minimum": 10,
           "maximum": 32,
-          "description": "审核页原文、候选和关联问题的阅读字号（像素）。不影响按钮、源码文件或 PDF 字号。"
+          "description": "审核页与 PDF 批注侧栏的阅读字号（像素）。不改变 PDF 正文字号。"
         },
         "localLatex.reviewStyle.candidateLineHeight": {
           "type": "number",
           "default": 1.5,
           "minimum": 1,
           "maximum": 2.5,
-          "description": "审核页阅读文字行高倍数；长内容自动换行。不改变论文或 PDF。"
+          "description": "审核页与 PDF 批注侧栏的阅读行高倍数。长内容自动换行。"
         },
         "localLatex.texFmtPath": {
           "type": "string",
@@ -960,26 +960,26 @@
         "localLatex.reviewPDF.followPreview": {
           "type": "boolean",
           "default": true,
-          "description": "在审核页或 PDF 侧栏切换方案时，后台合并请求更新审核 PDF，保留页码和缩放。原文模式下侧栏切换不改正文。点击「定位 PDF」才跳转。关闭此设置后需手动更新。接收后的更新由 autoUpdateAfterAccept 独立控制。"
+          "description": "在审核页或 PDF 侧栏切换方案时，后台合并请求更新审核 PDF，保留页码和缩放。原文模式下侧栏切换不改正文。此设置不影响手动定位或接收后转到下一项。接收后的更新由 autoUpdateAfterAccept 独立控制。"
         },
         "localLatex.reviewStyle.fontFamily": {
           "type": "string",
           "default": "",
-          "description": "审核页阅读字体，可填写本机字体及回退字体；留空跟随 VS Code。源码编辑保持等宽字体，公式使用数学字体。不修改 PDF 或论文。"
+          "description": "审核页与 PDF 批注侧栏的阅读字体，可填写本机字体及回退字体。留空跟随 VS Code，公式使用数学字体。"
         },
         "localLatex.reviewStyle.controlFontSize": {
           "type": "number",
           "default": 13,
           "minimum": 10,
           "maximum": 24,
-          "description": "审核页面板控件字号（像素）。三类按钮大小可在审核页“界面设置”中分别调整；不改变论文或 PDF。"
+          "description": "审核页与 PDF 批注侧栏的面板控件字号（像素）。审核页的三类按钮可在“界面设置”中分别调整。"
         },
         "localLatex.reviewStyle.translationFontSize": {
           "type": "number",
           "default": 15,
           "minimum": 10,
           "maximum": 32,
-          "description": "审核页中文译文字号（像素），不改变论文或 PDF。"
+          "description": "审核页与 PDF 批注侧栏的中文译文字号（像素），不改变 PDF 正文。"
         },
         "localLatex.reviewStyle.primaryButtonFontSize": {
           "type": "number",

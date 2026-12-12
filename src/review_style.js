@@ -26,4 +26,16 @@ function read(config) {
     }
     return style;
 }
-module.exports = {defaults, read, screenKeys, pdfKeys};
+async function saveScreen(vscode, resource, values) {
+    if (!values || !Object.keys(values).length || Object.keys(values).some(k => !screenKeys.includes(k)))
+        throw new Error('不支持的外观设置。');
+    const config = vscode.workspace.getConfiguration('localLatex', resource);
+    read({get: (name, fallback) => Object.hasOwn(values, name.slice(12)) ? values[name.slice(12)] : config.get(name, fallback)});
+    for (const [key, value] of Object.entries(values)) {
+        const name = 'reviewStyle.' + key, existing = config.inspect(name);
+        const target = existing?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+            : existing?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        await config.update(name, value, target);
+    }
+}
+module.exports = {defaults, read, screenKeys, pdfKeys, saveScreen};

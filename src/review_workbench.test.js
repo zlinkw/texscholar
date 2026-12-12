@@ -1331,6 +1331,11 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     assert.equal(stored.get('reviewStyle.primaryButtonHeight'),40);
     assert.equal(stored.get('reviewStyle.toolButtonFontSize'),14);
     assert.equal(stored.get('reviewStyle.cardButtonPadding'),10);
+    const previousWrites = updatedSettings.length;
+    await send('appearance', {values:{translationFontSize:17}});
+    assert.deepEqual(updatedSettings.slice(previousWrites), [{key:'reviewStyle.translationFontSize',value:17,target:1}]);
+    assert.equal(services.style().candidateFontSize,20);
+    assert.equal(services.style().controlFontSize,15);
     const countSettings = updatedSettings.length;
     await send('appearance', {values:{primaryButtonHeight:53}});
     assert.equal(updatedSettings.length,countSettings);
