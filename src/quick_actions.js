@@ -65,6 +65,7 @@ const GROUPS = [
         ['格式化粘贴表格或图片','localLatex.menu.formattedPaste']
     ]},
     {label:'备份与导出', actions:[
+        ['导出最终 PDF','localLatex.exportFinalPDF'],
         ['导出投稿源码','localLatex.exportCleanSource'],
         ['导出私有审核快照','localLatex.exportReviewSnapshot'],
         ['恢复私有审核快照','localLatex.restoreReviewSnapshot'],

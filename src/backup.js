@@ -578,6 +578,41 @@ function activateAutomatic(vscode, context, enqueue = enqueueAutomatic, timers =
     }));
     context.subscriptions.push({dispose() {active = false; for (const timer of projects.values()) timers.clearInterval(timer); projects.clear();}});
 }
+function finalPDFChoices(roles) {
+    const confirmed = new Map();
+    if (roles.status === 'confirmed') for (const row of roles.files) {
+        if (!row.root) continue;
+        const labels = confirmed.get(row.root) || new Set();
+        if (row.roles.includes('manuscript')) labels.add('论文正文');
+        if (row.roles.includes('response')) labels.add('回复信');
+        if (labels.size) confirmed.set(row.root, labels);
+    }
+    const roots = new Set(roles.roots);
+    return roles.structure.map(({file}) => ({
+        label:file, picked:confirmed.has(file),
+        description:confirmed.has(file) ? [...confirmed.get(file)].join('、') : roots.has(file) ? '检测到编译入口' : '其他文件，请确认可独立编译'
+    })).sort((a,b) => Number(b.picked)-Number(a.picked) || Number(roots.has(b.label))-Number(roots.has(a.label)));
+}
+async function compileFinalPDFs(vscode, folder, documents) {
+    const root = folder.uri.fsPath, cfg = vscode.workspace.getConfiguration('localLatex',folder.uri);
+    const jobs = documents.map(({label}) => ({document:path.join(root,label),source_only:true}));
+    const rows = JSON.parse(await run(cfg.get('pythonPath','python'), ['-B','-X','utf8',path.join(__dirname,'review_pdf.py'),
+        '--batch','--repo',root,'--state','.codex-review/state.json','--git',cfg.get('gitPath','git'),
+        '--latexdiff',cfg.get('latexdiffPath','latexdiff'),'--latexmk',cfg.get('latexmkPath','latexmk')], root, JSON.stringify({jobs})));
+    const failures = rows.filter(row=>row.error).map(row=>path.relative(root,row.document)+'：'+row.error);
+    if (failures.length) throw new Error(failures.join('\n'));
+    const {samePath} = require('./tools');
+    return Promise.all(jobs.map(async ({document},i) => {
+        const {result} = rows[i];
+        const pdf = path.join(path.dirname(document),'.latex-build','review-diff','current',path.parse(document).name+'-source.pdf');
+        if (result.kind !== 'formal-source' || !samePath(result.pdf,pdf)) throw new Error('编译结果不是所选文档的正式 PDF：'+document);
+        const [meta, bytes] = await Promise.all([fs.promises.readFile(pdf.replace(/\.pdf$/,'.json'),'utf8'), fs.promises.readFile(pdf)]);
+        const nav = JSON.parse(meta);
+        if (!samePath(nav.document,document) || !samePath(nav.pdf,pdf) || nav.pdf_digest !== crypto.createHash('sha256').update(bytes).digest('hex'))
+            throw new Error('正式 PDF 在导出期间发生变化，请重新导出：'+document);
+        return bytes;
+    }));
+}
 function groupedExportChoices(list, roles, selectedRoots, separator) {
     const roots=[...new Set(roles.files.map(item=>item.root).filter(Boolean))];
     const groups=roots.map(root=>({label:'编译文档：'+root,root,files:[]}));
@@ -664,6 +699,57 @@ function activate(context, vscode = require('vscode')) {
         if (busy) return vscode.window.showWarningMessage('Git 备份尚未结束。');
         busy = true;
         try {await finishAction(target);} catch(error) {vscode.window.showErrorMessage(error.message);} finally {busy=false;}
+    }));
+    async function exportFinalPDF(target) {
+        const folder = await projectFolder(target);
+        if (!folder) return {status:'cancelled'};
+        const root = folder.uri.fsPath;
+        const checkSaved = () => {
+            if (dirtyIn(folder).length) throw new Error('项目中有未保存的修改，请先保存后再导出。');
+        };
+        checkSaved();
+        const roles = await require('./document_roles').call(vscode,root,'scan',undefined,run,context.globalStorageUri?.fsPath);
+        const choices = finalPDFChoices(roles);
+        if (!choices.length) throw new Error('当前项目中没有 .tex 文件。');
+        const documents = await vscode.window.showQuickPick(choices,{canPickMany:true,title:'导出最终 PDF',
+            placeHolder:'选择能独立编译的 .tex 主文件（可多选），仅导出已保存的正式正文'});
+        if (!documents?.length) return {status:'cancelled'};
+        const stems = documents.map(item=>path.parse(item.label).name);
+        const single = documents.length === 1;
+        const destination = single ? await vscode.window.showSaveDialog({title:'导出最终 PDF',saveLabel:'导出 PDF',filters:{PDF:['pdf']},
+            defaultUri:vscode.Uri.file(path.join(path.dirname(root),stems[0]+'.pdf'))}) :
+            (await vscode.window.showOpenDialog({title:'选择最终 PDF 输出目录',openLabel:'导出到此文件夹',canSelectFiles:false,
+                canSelectFolders:true,canSelectMany:false,defaultUri:vscode.Uri.file(path.dirname(root))}))?.[0];
+        if (!destination) return {status:'cancelled'};
+        if (destination.scheme !== 'file' || single && !/\.pdf$/i.test(destination.fsPath)) throw new Error('请选择本地 PDF 文件或输出文件夹。');
+        const dir = fs.realpathSync(single ? path.dirname(destination.fsPath) : destination.fsPath);
+        if (privatePath(dir.split(path.sep).join('/'))) throw new Error('请选择编译缓存和插件内部目录以外的输出位置。');
+        const names = stems.map(s=>s.toLowerCase());
+        const files = single ? [destination.fsPath] : documents.map(({label},i) => {
+            const duplicate = names.indexOf(names[i]) !== names.lastIndexOf(names[i]);
+            return path.join(dir,(duplicate ? label.replace(/\.tex$/i,'').replaceAll('/','-') : stems[i])+'.pdf');
+        });
+        if (new Set(files.map(file=>file.toLowerCase())).size !== files.length) throw new Error('导出文件名有冲突，请分开导出并另存为不同名称。');
+        for (const file of files) if (fs.existsSync(file)) throw new Error('目标文件已存在，请换一个名称或目录：'+file);
+        checkSaved();
+        const versions = new Map(vscode.workspace.textDocuments.filter(doc => doc.uri.scheme === 'file' &&
+            vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()).map(doc=>[doc,doc.version]));
+        await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'编译并导出最终 PDF'},async()=>{
+            const pdfs = await compileFinalPDFs(vscode,folder,documents);
+            checkSaved();
+            for (const [doc,version] of versions) if (doc.version !== version) throw new Error('编译期间项目内容发生变化，请重新导出。');
+            for (const [i,file] of files.entries()) {
+                try {await fs.promises.writeFile(file,pdfs[i],{flag:'wx'});}
+                catch (error) {throw new Error((i ? '已导出 '+files.slice(0,i).join('、')+'。' : '')+error.message);}
+            }
+        });
+        if (await vscode.window.showInformationMessage('已导出 '+files.length+' 份最终 PDF 到 '+dir,'打开文件位置') === '打开文件位置')
+            await vscode.commands.executeCommand('revealFileInOS',vscode.Uri.file(files[0]));
+        return {status:'completed',pdfs:files};
+    }
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.exportFinalPDF',async target => {
+        try {return await exportFinalPDF(target);}
+        catch(error) {vscode.window.showErrorMessage('最终 PDF 导出失败：'+error.message);return {status:'failed',error:error.message};}
     }));
     async function exportCleanSource(target, request) {
             const folder = await projectFolder(target);
@@ -881,7 +967,7 @@ function activate(context, vscode = require('vscode')) {
         finally {busy = false;}
     }));
 }
-module.exports = {automaticBackup, enqueueAutomatic, automaticStatus, serializeGit, activateAutomatic, reviewWriter,groupedExportChoices,
+module.exports = {automaticBackup, enqueueAutomatic, automaticStatus, serializeGit, activateAutomatic, reviewWriter,groupedExportChoices,finalPDFChoices,
     onAutomatic(listener) {automaticListeners.add(listener); return {dispose() {automaticListeners.delete(listener);}};},
     restoreAutomaticStatus(root, value) {if (value && !automaticJobs.has(root) && !automaticStates.has(root)) automaticStates.set(root,value);}, activate,inspectBackup,backupProject,finishReview,commitMessage,run};
 if (require.main === module) {

@@ -51,7 +51,7 @@ test('activity bar actions route only to registered features while keeping the e
     for (const command of [
         'localLatex.prepareReviewBlock','localLatex.jumpQuestion','localLatex.openPluginSettings',
         'localLatex.resolveReviewHost','localLatex.migrateReviewState','localLatex.recoverReviewMigration','localLatex.confirmFileRoles',
-        'localLatex.connectCodex','localLatex.checkMCPVersion'
+        'localLatex.connectCodex','localLatex.checkMCPVersion','localLatex.exportFinalPDF'
     ]) assert(actionIds.includes(command),`missing standalone sidebar action: ${command}`);
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
     assert(pkg.contributes.viewsContainers.activitybar.some(view=>view.id==='texscholarTools'));
