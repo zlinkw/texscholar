@@ -148,6 +148,16 @@ async function locate(vscode, context, metaFile, c, anchors = [], isCurrent = ()
         throw new Error('审核 PDF 与定位元数据版本不一致，请重新生成／更新；未猜测位置。');
     if (!isCurrent()) return;
     await openPDFGroup(vscode, [meta.pdf], () => {if (!isCurrent()) throw new Error('审核项已切换；停止旧 PDF 定位。');}, anchors, true);
+    // The overlay has already resolved this range against the published SyncTeX.
+    // A second line query can return a different box, column or even page.
+    const viewer = require('./pdf_viewer').get(vscode);
+    if (viewer && meta.marks?.some(mark=>mark.id===c.id)) {
+        if (!isCurrent()) return;
+        if (!samePath(meta.repo,c.repo) || meta.state!==c.owner || c.session && c.session!==meta.session)
+            throw new Error('审核批次或项目已变化，请先更新审核 PDF。');
+        await checkPDF(meta.pdf,meta.pdf_digest);
+        return viewer.locate(meta.pdf,{kind:'mark',id:c.id,version:c.version,session:meta.session,comparison:meta.comparison},meta.pdf_digest,isCurrent);
+    }
     const synctex = vscode.workspace.getConfiguration('latex-workshop').get('synctex.path', 'synctex');
     const stdout = await new Promise((resolve, reject) => cp.execFile(synctex,
         ['view', '-i', `${item.line}:0:${item.file}`, '-o', meta.compiled_pdf],
@@ -159,12 +169,15 @@ async function locate(vscode, context, metaFile, c, anchors = [], isCurrent = ()
     query.set('digest', meta.pdf_digest);
     await handleUri(vscode, vscode.Uri.parse(`${vscode.env.uriScheme}://${context.extension.id}/review-pdf`).with({query:query.toString()}), isCurrent);
 }
+async function checkPDF(pdf, digest) {
+    if (crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex') !== digest)
+        throw new Error('定位期间审核 PDF 已更新，请重新点击定位。');
+}
 async function handleUri(vscode, uri, isCurrent = () => true) {
     if (!isCurrent()) return;
     const q = new URLSearchParams(uri.query), pdf = q.get('pdf'), record = JSON.parse(q.get('record'));
     if (!pdf || !pdfTabs(vscode).some(item => samePath(item.fsPath, pdf))) throw new Error('对应审核 PDF 未在本窗口打开，请重新打开审核 PDF 窗口。');
-    if (crypto.createHash('sha256').update(await fs.readFile(pdf)).digest('hex') !== q.get('digest'))
-        throw new Error('定位期间审核 PDF 已更新，请重新点击定位。');
+    await checkPDF(pdf,q.get('digest'));
     if (!Number.isInteger(record.page) || record.page < 1 || !Number.isFinite(record.x) || !Number.isFinite(record.y)) throw new Error('审核定位坐标无效。');
     const viewerPanel = require('./pdf_viewer').get(vscode);
     if (viewerPanel) return viewerPanel.locate(pdf, record, q.get('digest'), isCurrent);

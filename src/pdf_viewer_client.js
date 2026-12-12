@@ -316,6 +316,7 @@ async function start() {
         '.ts-tool{font:12px system-ui;color:var(--main-color);background:transparent;cursor:pointer;border:none;padding:3px 6px;border-radius:4px}',
         '.ts-tool:hover,.ts-tool[aria-pressed=true]{background:#4285f532}',
         '.ts-pin{position:absolute;background:#ffb62d88;width:28px;height:16px;border:2px solid #ac5800;pointer-events:none;border-radius:4px;z-index:6}',
+        '.ts-pin[data-target-id]{color:#3d2400;background:#ffbf47;width:auto;height:auto;min-width:14px;padding:1px 4px;text-align:center;font:600 12px/16px system-ui;box-shadow:0 0 0 2px white}',
         '#openFile,#secondaryOpenFile,#openFileButton,#secondaryOpenFileButton{display:none!important}'
     ].join('\n');
     document.head.append(style);
@@ -433,11 +434,22 @@ async function start() {
         for(const id of ids) closed.add(id);
         if(closed.size===previous) return;
         sidebar.finish(closed);
+        const pin=container.querySelector('.ts-pin');
+        if(pin && closed.has(pin.dataset.targetId)) {pin.remove();refining=undefined;}
         if(closed.has(compare.dataset.id)) compare.hidden=true;
         redraw();
     }
     bus.on('pagerendered',e=>draw(e.source));
-    bus.on('textlayerrendered',e=>draw(view.getPageView(e.pageNumber-1)));
+    let refining;
+    bus.on('textlayerrendered',e=>{
+        const page=view.getPageView(e.pageNumber-1);
+        draw(page);
+        if (refining?.page===e.pageNumber) {
+            const {pin,record}=refining;
+            refining=undefined;
+            if (!closed.has(record.id)) positionPin(page,record,pin);
+        }
+    });
     bus.on('updateviewarea',()=>{
         if (loading || !hash || !view.pagesCount) return;
         const page=view.getPageView(view.currentPageNumber-1);
@@ -450,18 +462,40 @@ async function start() {
             left:container.scrollLeft/container.scrollWidth});
         host.setState(state);
     });
+    function positionPin(page,record,pin) {
+        const box=page.div.getBoundingClientRect(), bounds=container.getBoundingClientRect();
+        const first=record.id && !record.boundary && textRuns(page.div)(quotes[record.id])[0];
+        const [x,y]=first ? [100*(first.left-box.left)/box.width,100*(first.top-box.top)/box.height] :
+            point(page,record.x,record.y);
+        pin.style.left=x+'%';pin.style.top=y+'%';
+        page.div.append(pin);
+        if (record.id) {
+            const shift=Math.min(pin.offsetWidth+5,Math.max(0,box.width*x/100));
+            pin.style.transform='translateX(-'+shift+'px)';
+        }
+        container.scrollTop+=box.top-bounds.top+box.height*y/100-container.clientHeight/3;
+        container.scrollLeft+=box.left-bounds.left+box.width*x/100-container.clientWidth/2;
+    }
     function locate(record) {
+        if (record.id && closed.has(record.id)) return;
         const page=view.getPageView(record.page-1);
         if(!page) throw Error('PDF 页码已变化，请重新定位。');
+        refining=undefined;
         view.currentPageNumber=record.page;
-        const [x,y]=point(page,record.x,record.y);
-        container.scrollTop=page.div.offsetTop+page.div.offsetHeight*y/100-container.clientHeight/3;
-        container.scrollLeft=page.div.offsetLeft+page.div.offsetWidth*x/100-container.clientWidth/2;
         container.querySelector('.ts-pin')?.remove();
         const pin=document.createElement('div');
-        pin.className='ts-pin'; pin.style.left=x+'%';pin.style.top=y+'%';
-        page.div.append(pin);
-        pin.animate([{opacity:1},{opacity:0}],{duration:1800}).onfinish=()=>pin.remove();
+        pin.className='ts-pin';
+        if (record.id) {
+            pin.dataset.targetId=pin.textContent=record.id;
+            // On a cold page the text layer can arrive after the initial SyncTeX jump.
+            if (!record.boundary && !page.div.querySelector('.textLayer span'))
+                refining={page:record.page,pin,record};
+        }
+        positionPin(page,record,pin);
+        pin.animate([{opacity:1},{opacity:1,offset:0.65},{opacity:0}],{duration:1800}).onfinish=()=>{
+            if (refining?.pin===pin) refining=undefined;
+            pin.remove();
+        };
     }
     container.addEventListener('dblclick',e=>{
         if(loading || e.target.closest('button,a'))return;
@@ -474,6 +508,7 @@ async function start() {
     });
     async function open(msg) {
         loading=true;
+        refining=undefined;
         hash=msg.hash;generation=msg.generation;pages={};quotes=msg.quotes || {};closed=new Set(msg.closed);
         sidebar.update(msg);
         sidebar.finish(closed);
@@ -505,7 +540,7 @@ async function start() {
             if(msg.type==='pdf') await open(msg);
             else if(msg.generation===generation && msg.type==='closed') dismiss(msg.ids);
             else if(msg.generation===generation && msg.type==='marks') {pages=msg.pages;redraw();}
-            else if(msg.hash===hash && msg.type==='locate') locate(msg.record);
+            else if(msg.generation===generation && msg.hash===hash && msg.type==='locate') locate(msg.record);
         }).catch(report);
     });
     send({type:'ready'});

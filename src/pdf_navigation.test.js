@@ -29,6 +29,49 @@ test('SyncTeX overlays distinguish input files, zero-height deletion rows and mu
             {file:'other.tex',id:'3',start:8,end:9}],process.cwd());
     assert.deepEqual(pages[2].map(p=>[p.id,p.first,p.deleted,p.h]),[['1',true,false,10],['1',false,false,10],['2',true,true,0]]);
 });
+test('review navigation targets the physical badge, including a deletion with no text',()=>{
+    const {reviewPoint}=require('./pdf_viewer');
+    const pages={1:[{id:'4',first:false},{id:'44',first:true}],3:[
+        {id:'4',first:true,x:305,y:580,inserted:false,deleted:false},
+        {id:'5',first:true,x:42,y:635,deleted:true}]};
+    assert.deepEqual(reviewPoint(pages,'4'),{id:'4',page:3,x:305,y:580,boundary:false});
+    assert.equal(reviewPoint(pages,'5').boundary,true);
+    assert.throws(()=>reviewPoint(pages,'40'),/定位点/);
+});
+test('a live PDF tab can receive a jump before resolveCustomEditor and only the latest request is delivered',async()=>{
+    const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
+    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'resolve-'));
+    await fs.mkdir(path.join(root,'viewer'));
+    await fs.writeFile(path.join(root,'viewer','viewer.html'),'<head></head><div id="viewerContainer"></div><div id="toolbarViewerRight"></div>');
+    const file=path.join(root,'paper.pdf'), uri={fsPath:file}, bytes='private test PDF';
+    await fs.writeFile(file,bytes);
+    const hash=crypto.createHash('sha256').update(bytes).digest('hex');
+    let provider,receive,changed;
+    const messages=[],tab={input:{viewType:'texscholar.pdf',uri}},group={tabs:[tab]};
+    const vscode={window:{tabGroups:{all:[group],onDidChangeTabs:fn=>{changed=fn;}},
+        registerCustomEditorProvider:(_,api)=>{provider=api;}},
+        extensions:{getExtension:()=>({extensionPath:root})},Uri:{file:f=>f},RelativePattern:class {},
+        commands:{registerCommand(){}},workspace:{getConfiguration:()=>({get:()=> 'current'}),
+            createFileSystemWatcher:()=>({onDidChange(){},onDidCreate(){},dispose(){}})}};
+    const viewer=require('./pdf_viewer');
+    viewer.activate({subscriptions:[]},vscode);
+    const service=viewer.get(vscode), target={page:2,x:80,y:100};
+    await service.locate(file,target,hash);
+    group.tabs=[];changed({closed:[tab]});
+    await assert.rejects(service.locate(file,target,hash),/标签/);
+    group.tabs=[tab];
+    await service.locate(file,{...target,page:1},hash);
+    await service.locate(file,target,hash);
+    await provider.resolveCustomEditor({uri},{visible:true,onDidDispose(){},onDidChangeViewState(){},
+        webview:{asWebviewUri:u=>u,postMessage:async msg=>messages.push(msg),onDidReceiveMessage:fn=>{receive=fn;}}});
+    await receive({type:'ready'});
+    assert.deepEqual(messages.map(m=>m.type),['pdf']);
+    const generation=messages[0].generation;
+    await receive({type:'loaded',generation:'old'});
+    await receive({type:'loaded',generation});
+    await receive({type:'loaded',generation});
+    assert.deepEqual(messages.slice(1),[{type:'locate',hash,generation,record:target}]);
+});
 test('floating PDF opening shares the source workbench and refuses to move an unrelated editor', async () => {
     const fs = require('node:fs/promises'), path = require('node:path');
     const {openFloating} = require('./pdf_navigation');

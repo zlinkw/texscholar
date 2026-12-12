@@ -84,6 +84,14 @@ function groupFor(groups, known, layout) {
     if (layout?.groups) return groups.find(g=>g.viewColumn>leaves(layout));
 }
 
+function reviewPoint(pages, id) {
+    for (const [page,marks] of Object.entries(pages)) {
+        const mark=marks.find(m=>m.id===id && m.first);
+        if (mark) return {page:Number(page),id,x:mark.x,y:mark.y,boundary:mark.deleted || mark.inserted};
+    }
+    throw new Error('审核 PDF 中没有该编号可核对的定位点，请更新审核 PDF。');
+}
+
 function activate(context, vscode) {
     const workshop = vscode.extensions.getExtension('james-yu.latex-workshop');
     const nav = require('./pdf_navigation');
@@ -99,7 +107,10 @@ function activate(context, vscode) {
     const command = (id,...args)=>vscode.commands.executeCommand(id,...args);
     const floating = ()=>vscode.workspace.getConfiguration('localLatex').get('pdf.openLocation','floating')==='floating';
     const tabFor = file => groups.all.flatMap(g=>g.tabs).find(t=>t.input?.viewType===TYPE && samePath(file,t.input.uri.fsPath));
-    const entryFor = file => [...entries].find(e=>samePath(e.file,file));
+    const entryFor = file => {
+        const matches=[...entries].filter(e=>samePath(e.file,file));
+        return matches.find(e=>e.panel.visible) || matches.at(-1);
+    };
     const target = async () => groupFor(groups.all, floatingGroup, await command('vscode.getEditorLayout'));
     async function place(file, group) {
         const tab = tabFor(file);
@@ -137,12 +148,15 @@ function activate(context, vscode) {
             }
         });
     }
+    // An editor tab may exist before VS Code resolves its panel, especially when
+    // moving to a floating window. Keep the last explicit jump until it can render.
+    let pendingJump;
     async function locate(file, record, hash, isCurrent=()=>true) {
-        const entry = entryFor(file);
-        if (!entry) throw new Error('PDF 已关闭。');
         if (!isCurrent()) return;
-        entry.pending={record,hash,isCurrent};
-        await entry.deliver();
+        const entry = entryFor(file);
+        if (!entry && !tabFor(file)) throw new Error('未找到对应的 TeXScholar PDF 标签，请重新打开。');
+        pendingJump={file,record,hash,isCurrent};
+        if (entry) await entry.deliver();
     }
     async function sync(args) {
         const exe=vscode.workspace.getConfiguration('latex-workshop').get('synctex.path','synctex');
@@ -226,12 +240,28 @@ function activate(context, vscode) {
             if (panel.visible && entry.closed.size && (reveal || count!==entry.closed.size))
                 await send({type:'closed',generation:entry.generation,ids:[...entry.closed]});
         };
+        const jump=()=>pendingJump && samePath(file,pendingJump.file) ? pendingJump : undefined;
+        const matches=(p,hash,meta)=>p.hash===hash && (p.record.kind!=='mark' || p.record.comparison===meta?.comparison);
         entry.deliver=async()=>{
-            const p=entry.pending;
-            if (!p || !entry.ready || !panel.visible) return;
-            if (entry.hash!==p.hash) {await reload();return;}
-            entry.pending=null;
-            if (p.isCurrent()) await send({type:'locate',hash:p.hash,record:p.record});
+            const p=jump();
+            if (!p || !entry.ready || !panel.visible || !entries.has(entry)) return;
+            if (!p.isCurrent()) {pendingJump=undefined;return;}
+            const {record}=p, {meta}=entry;
+            if (!matches(p,entry.hash,meta)) {
+                await reload();return;
+            }
+            if (record.kind==='mark') {
+                if (!meta?.marks?.length || meta.session!==record.session || meta.versions[record.id]!==record.version ||
+                    entry.closed.has(record.id)) {
+                    pendingJump=undefined;
+                    throw new Error('审核项已变化，请重新核对定位点。');
+                }
+                if (!entry.pages && !entry.markError) return;
+            }
+            pendingJump=undefined;
+            if (record.kind==='mark' && entry.markError) throw entry.markError;
+            const point=record.kind==='mark' ? reviewPoint(entry.pages,record.id) : record;
+            await send({type:'locate',hash:p.hash,generation:entry.generation,record:point});
         };
         async function reload() {
             const revision=++entry.revision;
@@ -241,15 +271,19 @@ function activate(context, vscode) {
             const meta=await metadata(file,hash);
             if (entry.revision!==revision) return;
             entry.changed=false;
+            const p=jump();
+            if (p && !matches(p,hash,meta)) {
+                pendingJump=undefined;
+                report(new Error('PDF 定位请求已过期，请重新点击定位。'));
+            }
             if (entry.hash===hash && entry.meta?.comparison===meta?.comparison) {
-                if (entry.pending && entry.pending.hash!==hash) {entry.pending=null;throw new Error('PDF 定位请求已过期。');}
-                return;
+                return entry.deliver();
             }
             entry.worker?.terminate();
             const generation=randomUUID();
             stopPages();
             const closed=new Set(meta?.marks?.length && closedItems ? closedItems(meta) : []);
-            Object.assign(entry,{previous:entry.meta,hash,meta,ready:false,generation,pages:undefined,page:undefined,closed});
+            Object.assign(entry,{previous:entry.meta,hash,meta,ready:false,generation,pages:undefined,markError:undefined,page:undefined,closed});
             await send({type:'pdf',hash,generation,bytes:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length),
                 filename:path.basename(file),review:/-review\.pdf$/i.test(file)&&generated(file),paired:generated(file),
                 quotes:meta?.quotes,compare:meta?.compare_id,anchorText:meta?.anchorText,closed:[...closed],
@@ -263,9 +297,15 @@ function activate(context, vscode) {
                 if (entry.worker!==worker || entry.generation!==generation) return;
                 entry.pages=pages;
                 send({type:'marks',hash,generation,pages});
+                entry.deliver().catch(report);
                 preparePages();
             });
-            worker.once('error',report);
+            worker.once('error',error=>{
+                if (entry.worker!==worker || entry.generation!==generation) return;
+                entry.markError=error;
+                if (jump()?.record.kind==='mark') pendingJump=undefined;
+                report(error);
+            });
         }
         entry.refresh=()=>reload().catch(report);
         const watch=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(file),path.basename(file)));
@@ -356,9 +396,13 @@ function activate(context, vscode) {
         syncDecisions();
     }});
     context.subscriptions.push(
+        groups.onDidChangeTabs(({closed})=>{
+            if (pendingJump && closed.some(t=>t.input?.viewType===TYPE && samePath(t.input.uri.fsPath,pendingJump.file)) &&
+                !tabFor(pendingJump.file)) pendingJump=undefined;
+        }),
         vscode.window.registerCustomEditorProvider(TYPE,{openCustomDocument:uri=>({uri,dispose(){}}),resolveCustomEditor},
             {webviewOptions:{retainContextWhenHidden:true},supportsMultipleEditorsPerDocument:false}),
         vscode.commands.registerCommand('localLatex.viewCompiledPDF',uri=>compiled(uri,false)),
         vscode.commands.registerCommand('localLatex.syncCompiledPDF',uri=>compiled(uri,true)));
 }
-module.exports={activate,get,groupFor,nearbyMarks};
+module.exports={activate,get,groupFor,nearbyMarks,reviewPoint};
