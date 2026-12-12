@@ -41,6 +41,29 @@ test('actual MCP process reports its version; absent, outdated and exited report
     assert.equal((await version.inspect(root)).state, 'unknown');
 });
 
+test('idle on-demand connections await the next call while incompatible or legacy connections still warn', async () => {
+    const fs = require('node:fs/promises'), path = require('node:path');
+    const version = require('./mcp_version');
+    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'demand-'));
+    const expected = require('../package.json').version;
+    const current = {pid: 1, version: expected, server: path.join(__dirname, 'mcp_server.py'), mode: 'on-demand'};
+    const previous = {...current, pid: 2, version: '0.0.1', server: path.join(root, 'old', 'mcp_server.py')};
+    const inspect = async (...instances) => {
+        await fs.writeFile(path.join(root, 'mcp-runtime.json'), JSON.stringify({instances}), 'utf8');
+        return version.inspect(root, () => true, {available:true, clients:instances.map(({pid}) => ({pid, client:'desktop'}))});
+    };
+    const idle = await inspect(current, previous);
+    assert.equal(idle.state, 'unknown');
+    assert.equal(idle.verified, 1);
+    assert.match(idle.reason, /下次工具调用/);
+    assert.doesNotMatch(idle.reason, /重启/);
+    assert.equal((await inspect(previous, {...previous, pid: 3, mode: undefined})).state, 'mismatch');
+    const incompatible = await inspect({...current, mode: 'reconnect'});
+    assert.equal(incompatible.state, 'mismatch');
+    assert.match(incompatible.reason, /重新连接/);
+    assert.equal((await inspect(current, {...current, pid: 2})).state, 'matched');
+});
+
 test('two live MCP processes keep separate version reports and an old peer cannot be hidden by a new one', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), cp = require('node:child_process');
     const {once} = require('node:events'), {createInterface} = require('node:readline');
@@ -522,6 +545,11 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
         vscode.window.showInformationMessage = messages;
         const configured = await fs.readFile(path.join(home, 'config.toml'), 'utf8');
         assert(configured.includes(unrelated.trim())); assert(configured.includes('[mcp_servers.texscholar]'));
+        assert.deepEqual(await fs.readFile(path.join(storage, 'texscholar-mcp.py')), await fs.readFile(path.join(__dirname, 'mcp_launcher.py')));
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(storage, 'connection.json'), 'utf8')), {
+            server: path.join(__dirname, 'mcp_server.py'), version: require('../package.json').version,
+            registrations: path.join(storage, 'mcp-workspaces')
+        });
         const runtimeFile = path.join(storage, 'mcp-runtime.json');
         await fs.writeFile(runtimeFile, JSON.stringify({pid: process.pid, version: '0.0.1', server: path.join(__dirname, 'mcp_server.py')}), 'utf8');
         copyChoice = undefined;

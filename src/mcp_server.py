@@ -654,6 +654,7 @@ class Server:
     def __init__(self, registrations, migration_record=None):
         self.registrations = Path(registrations)
         self.migration_record = migration_record
+        self.pid, self.parent_pid = os.getpid(), os.getppid()
 
     def project(self, requested):
         root = Path(requested).resolve(strict=True)
@@ -676,8 +677,8 @@ class Server:
                                                              'expected_version': expected, 'automatic_retry': False})
             raise ToolConflict(f'当前 MCP 服务版本为 {VERSION}，与插件任务版本不一致。请重启拥有这条连接的 Codex 客户端的 TeXScholar MCP；仅重启 VS Code 不会刷新桌面应用的连接。不要混用旧 MCP 与新版 CLI 或重复保存。',
                                'plugin_version_mismatch', {'action': 'restart_mcp', 'actual_version': VERSION,
-                                                           'expected_version': args['expected_plugin_version'], 'server_pid': os.getpid(),
-                                                           'parent_pid': os.getppid(), 'automatic_retry': False})
+                                                           'expected_version': args['expected_plugin_version'], 'server_pid': self.pid,
+                                                           'parent_pid': self.parent_pid, 'automatic_retry': False})
         if name == 'submit_options':
             return self.submit(args)
         if name in ('read_personal_prompts', 'write_personal_prompts'):
@@ -1202,22 +1203,58 @@ class Server:
             return {'jsonrpc': '2.0', 'id': id_, 'error': {'code': -32601, 'message': 'Method not found'}}
         return {'jsonrpc': '2.0', 'id': id_, 'result': result}
 
+def report_version(server, *, launcher_pid=None, reconnect=False):
+    try:
+        from mcp_runtime import report
+        report(server.registrations, VERSION, __file__, launcher_pid=launcher_pid, reconnect=reconnect)
+    except (OSError, ValueError) as error:
+        print('TeXScholar MCP version report failed: ' + str(error), file=sys.stderr, flush=True)
+
+
+def on_demand(packet):
+    """Handle exactly one private launcher request, with the original MCP checks."""
+    server = Server(packet['registrations'])
+    server.pid, server.parent_pid = packet['pid'], packet['parent_pid']
+    request = packet['request']
+    def refused(reason):
+        return {'reply': {'jsonrpc': '2.0', 'id': request['id'],
+                          'error': {'code': -32000, 'message': f'{reason}。本次请求未执行。'}}}
+
+    if packet['version'] != VERSION:
+        return refused('插件登记与实际版本不符，请在新版 VS Code 插件中重新核对连接')
+    init = server.message({'id': 0, 'method': 'initialize', 'params': {'protocolVersion': packet['protocol']}})['result']
+    catalog = server.message({'id': 0, 'method': 'tools/list'})['result']
+    # Bind all calls to what the client negotiated. Omit only the plugin version,
+    # so each worker can compare a small receipt instead of rereading the whole tool list from STDIN.
+    identity = {**init, 'serverInfo': {k: v for k, v in init['serverInfo'].items() if k != 'version'}}
+    contract = digest(json.dumps([identity, catalog], sort_keys=True, ensure_ascii=False).encode('utf-8'))
+    changed = packet['contract'] is not None and packet['contract'] != contract
+    report_version(server, launcher_pid=server.pid, reconnect=changed)
+    if changed:
+        return refused('工具或初始化协议已变化，请重新连接 TeXScholar MCP')
+    result = {'reply': server.message(request)}
+    if packet['contract'] is None:
+        result.update(contract=contract, catalog=catalog)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--registrations', required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--registrations')
+    mode.add_argument('--on-demand', action='store_true')
     args = parser.parse_args()
     sys.stdin.reconfigure(encoding='utf-8')
     sys.stdout.reconfigure(encoding='utf-8')
+    if args.on_demand:
+        print(json.dumps(on_demand(json.load(sys.stdin)), ensure_ascii=False))
+        return
     server = Server(args.registrations)
     for line in sys.stdin:
         try:
             # The VS Code extension observes actual serving processes, not a probe
             # process or the configured launcher path. This is event-driven.
-            try:
-                from mcp_runtime import report
-                report(args.registrations, VERSION, __file__)
-            except (OSError, ValueError) as error:
-                print('TeXScholar MCP version report failed: ' + str(error), file=sys.stderr, flush=True)
+            report_version(server)
             reply = server.message(json.loads(line))
         except (ValueError, KeyError, TypeError) as error:
             reply = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': str(error)}}

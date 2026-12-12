@@ -24,18 +24,27 @@ async function inspect(storage, alive = processAlive, inventory) {
     const live = reports.filter(item => alive(item.pid));
     const clients = inventory?.available ? inventory.clients : live.map(item => ({pid: item.pid, client: 'unknown'}));
     const current = clients.map(client => ({...client, report: live.find(item => item.pid === client.pid)}));
-    const wrong = current.filter(item => item.report && (item.report.version !== VERSION || !require('./tools').samePath(path.resolve(item.report.server), path.join(__dirname, 'mcp_server.py'))));
-    const missing = current.filter(item => !item.report);
+    const pending = [], wrong = [], missing = [];
+    for (const item of current) {
+        const {report} = item;
+        if (!report) missing.push(item);
+        else if (report.mode === 'reconnect') wrong.push(item);
+        else if (report.version !== VERSION || !require('./tools').samePath(path.resolve(report.server), path.join(__dirname, 'mcp_server.py')))
+            (report.mode === 'on-demand' ? pending : wrong).push(item);
+    }
     const selected = wrong[0]?.report || live.find(item => clients.some(client => client.pid === item.pid));
-    const state = wrong.length ? 'mismatch' : !clients.length || missing.length || inventory?.available === false ? 'unknown' : 'matched';
-    const affected = wrong.length ? wrong : missing;
+    const state = wrong.length ? 'mismatch' : !clients.length || missing.length || pending.length || inventory?.available === false ? 'unknown' : 'matched';
+    const affected = wrong.length ? wrong : [...missing, ...pending];
     const desktop = affected.some(item => item.client === 'desktop');
-    let reason = state === 'mismatch' ? `${wrong.length} 条连接报告的版本或启动位置不一致。`
+    const reconnect = wrong.some(item => item.report.mode === 'reconnect');
+    let reason = reconnect ? '工具或初始化协议已变化，请重新连接 TeXScholar MCP。'
+        : state === 'mismatch' ? `${wrong.length} 条连接报告的版本或启动位置不一致。`
         : state === 'unknown' ? missing.length ? `${missing.length} 条连接尚未报告版本；等待其首次请求核验，不要求仅因连接数量重启。` : '尚无当前活动连接的有效报告，等待首次请求核验。' : undefined;
+    if (!wrong.length && pending.length) reason = `${pending.length} 条按需连接将在下次工具调用时核验新版本。` + (missing.length ? reason : '');
     if (inventory?.available === false) reason = [reason, inventory.reason].filter(Boolean).join(' ');
     if (desktop && state === 'mismatch') reason += ' 涉及 Codex 桌面端连接；应在桌面应用中重启该 MCP。仅重启 VS Code 不会重启桌面端连接。';
-    return {state, expected: VERSION, actual: selected?.version, pid: selected?.pid, reason, desktop,
-        verified: current.length - missing.length, clients: current.map(({report, ...client}) => ({...client, version: report?.version}))};
+    return {state, expected: VERSION, actual: selected?.version, pid: selected?.pid, reason, desktop, reconnect,
+        verified: current.length - missing.length - pending.length, clients: current.map(({report, ...client}) => ({...client, version: report?.version}))};
 }
 function describe(status, inventory) {
     if (!inventory) return status;

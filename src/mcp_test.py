@@ -2635,6 +2635,96 @@ class MCP(unittest.TestCase):
         bad = server.message({'id': 3, 'method': 'tools/call', 'params': {'name': 'read_context', 'arguments': {'project': str(self.root.parent)}}})
         self.assertTrue(bad['result']['isError'])
 
+    def test_on_demand_stdio_switches_workers_between_requests_without_replaying_writes(self):
+        from mcp_runtime import process_alive
+        src = Path(__file__).resolve().parent
+        storage = self.root / '按需 MCP'
+        registrations = storage / 'mcp-workspaces'
+        registrations.mkdir(parents=True)
+        launcher = storage / 'texscholar-mcp.py'
+        launcher.write_bytes((src / 'mcp_launcher.py').read_bytes())
+        connection = storage / 'connection.json'
+        log = storage / 'workers'
+        report = storage / 'mcp-runtime.json'
+        # Instrument only the isolated installations, keeping the real launcher and dispatch.
+        probe = f"""import os, sys
+from pathlib import Path
+sys.path.insert(1, {str(src)!r})
+with Path({str(log)!r}).open('a', encoding='utf-8') as f:
+    print(os.getpid(), file=f)
+"""
+        def install(version, before='', after=''):
+            directory = storage / version
+            directory.mkdir()
+            (directory / 'package.json').write_text(json.dumps({'version': version}), encoding='utf-8')
+            server = directory / 'src' / 'mcp_server.py'
+            server.parent.mkdir()
+            server.write_text(probe + before + (src / 'mcp_server.py').read_text(encoding='utf-8') + '\n' + after, encoding='utf-8')
+            return json.dumps({'registrations': str(registrations), 'server': str(server), 'version': version})
+
+        new = install('1.0.1')
+        old = install('1.0.0', f"Path({str(connection)!r}).write_text({new!r}, encoding='utf-8')\n")
+        connection.write_text(old, encoding='utf-8')
+        def workers():
+            return [int(pid) for pid in log.read_text(encoding='utf-8').splitlines()]
+
+        with subprocess.Popen([sys.executable, '-X', 'utf8', str(launcher)], cwd=storage,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8') as child:
+            def ask(number, method, params):
+                child.stdin.write(json.dumps({'jsonrpc':'2.0', 'id':number, 'method':method, 'params':params}) + '\n')
+                child.stdin.flush()
+                response = json.loads(child.stdout.readline())
+                self.assertEqual(response['id'], number)
+                return response
+            def call(number, name='read_personal_prompts', **args):
+                return ask(number, 'tools/call', {'name': name, 'arguments': args})
+
+            # Activation while the first worker is running cannot redirect this request.
+            init = ask(1, 'initialize', {'protocolVersion': '2025-03-26'})
+            self.assertEqual(init['result']['serverInfo']['version'], '1.0.0')
+            self.assertEqual(connection.read_text(encoding='utf-8'), new)
+            self.assertFalse(process_alive(workers()[0]))
+            child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            self.assertEqual(ask(2, 'ping', {})['result'], {})
+            self.assertEqual(len(workers()), 1)
+            self.assertEqual(call(3)['result']['structuredContent']['plugin_version'], '1.0.1')
+            self.assertEqual(len(ask(4, 'tools/list', {})['result']['tools']), len(TOOLS))
+            self.assertEqual(len(workers()), 2)
+            status = json.loads(report.read_bytes())
+            self.assertEqual((status['pid'], status['version'], status['mode']), (child.pid, '1.0.1', 'on-demand'))
+            self.assertEqual(len(status['instances']), 1)
+            self.assertEqual(call(5, expected_plugin_version='1.0.0')['result']['structuredContent']['code'], 'task_version_outdated')
+            self.assertEqual(call(6, expected_plugin_version='2.0.0')['result']['structuredContent']['recovery']['server_pid'], child.pid)
+
+            write = {'profile_id': None, 'revision': 0, 'entries': [{'text':'温度', 'enabled':True, 'category':'writing'}]}
+            connection.write_text(install('1.0.2', after='sys.exit(7)'), encoding='utf-8')
+            failed = call(7, 'write_personal_prompts', **write)
+            self.assertIn('退出码 7', failed['error']['message'])
+            self.assertEqual(len(workers()), 5, 'a lost reply must not trigger another worker')
+            connection.write_text(new, encoding='utf-8')
+            profile = call(8)['result']['structuredContent']
+            self.assertEqual((profile['entries'], profile['revision']), (write['entries'], 1))
+            self.assertIsNone(child.poll())
+            self.assertFalse(any(map(process_alive, workers())))
+            child.stdin.close()
+            self.assertEqual(child.wait(), 0)
+
+    def test_on_demand_incompatible_catalog_rejects_before_write(self):
+        from mcp_server import on_demand, VERSION
+        registrations = self.server().registrations
+        packet = {'pid': os.getpid(), 'parent_pid': os.getppid(), 'protocol': '2025-03-26',
+                  'registrations': str(registrations), 'version': VERSION, 'contract': None,
+                  'request': {'id': 1, 'method': 'initialize'}}
+        packet['contract'] = on_demand(packet)['contract']
+        packet['request'] = {'id': 2, 'method': 'tools/call', 'params': {'name': 'write_personal_prompts',
+                             'arguments': {'profile_id': None, 'revision': 0, 'entries': []}}}
+        with patch('mcp_server.TOOLS', TOOLS[:-1]), patch.object(Server, 'call', side_effect=AssertionError('unexpected dispatch')):
+            self.assertIn('重新连接', on_demand(packet)['reply']['error']['message'])
+        self.assertEqual(json.loads((registrations.parent / 'mcp-runtime.json').read_bytes())['mode'], 'reconnect')
+        with patch.object(Server, 'call', side_effect=AssertionError('unexpected dispatch')):
+            self.assertIn('登记', on_demand({**packet, 'version': 'wrong'})['reply']['error']['message'])
+        self.assertEqual(json.loads((registrations.parent / 'mcp-runtime.json').read_bytes())['mode'], 'reconnect')
+
     def test_stdio_catalog_and_notifications_and_retired_cli_are_real_processes(self):
         registrations = self.server().registrations
         messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}},

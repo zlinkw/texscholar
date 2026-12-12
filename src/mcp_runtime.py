@@ -71,7 +71,7 @@ def runtime_lock(storage):
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
-def report(registrations, version, server):
+def report(registrations, version, server, *, launcher_pid=None, reconnect=False):
     path = Path(registrations).resolve(strict=True).parent / 'mcp-runtime.json'
     with runtime_lock(path.parent):
         if path.is_symlink() or path.is_junction() or (path.exists() and not path.is_file()):
@@ -84,7 +84,9 @@ def report(registrations, version, server):
                 raise ValueError('Invalid MCP process report')
             if process_alive(item['pid']):
                 instances[item['pid']] = item
-        value = {'version': version, 'pid': os.getpid(), 'server': str(Path(server).resolve(strict=True))}
+        value = {'version': version, 'pid': launcher_pid or os.getpid(), 'server': str(Path(server).resolve(strict=True))}
+        if launcher_pid:
+            value['mode'] = 'reconnect' if reconnect else 'on-demand'
         instances[value['pid']] = value.copy()
         value.update(schema=2, instances=[instances[pid] for pid in sorted(instances)])
         raw = json.dumps(value, ensure_ascii=False).encode('utf-8')

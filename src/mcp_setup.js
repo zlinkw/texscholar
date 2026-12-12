@@ -4,14 +4,7 @@ const {run} = require('./backup');
 const {LABELS} = require('./document_roles');
 const roleLabels = roles => roles.map(role => LABELS[role]).join('、');
 const EXCLUDE = '**/{.git,.codex-review,.latex-build,node_modules,clean_dir}/**';
-const launcher = `from pathlib import Path
-import json, runpy, sys
-connection = json.loads(Path(__file__).with_name('connection.json').read_text(encoding='utf-8'))
-server = Path(connection['server']).resolve(strict=True)
-sys.path.insert(0, str(server.parent))
-sys.argv = [str(server), '--registrations', connection['registrations']]
-runpy.run_path(str(server), run_name='__main__')
-`;
+const launcher = require('node:fs').readFileSync(path.join(__dirname, 'mcp_launcher.py'), 'utf8');
 async function write(file, text) {
     let previous;
     try {const info = await fs.lstat(file); if (!info.isFile() || info.isSymbolicLink()) throw new Error('MCP 登记目标不是普通文件。'); previous = await fs.readFile(file, 'utf8');}
@@ -224,14 +217,14 @@ with HostSession(sys.argv[3]) as host:
         const version = require('./mcp_version');
         const status = await version.inspect(context.globalStorageUri.fsPath, undefined, await scanClients(context.globalStorageUri.fsPath));
         version.publish(status);
-        const signature = JSON.stringify([status.expected, status.state, status.actual, status.pid, status.clients]);
+        const signature = JSON.stringify([status.expected, status.state, status.actual, status.pid, status.clients, status.reconnect]);
         if (status.state === 'matched') {
             if (explicit) vscode.window.showInformationMessage('已报告的 ' + status.verified + ' 条活动 MCP 连接版本均与插件一致：' + status.expected + '。论文会话仍会在调用时核对版本。');
         } else if (status.state === 'unknown') {
             if (explicit) vscode.window.showInformationMessage(`TeXScholar ${status.expected} 的 MCP 运行版本待核验。${status.reason}`);
         } else if (explicit || context.globalState.get('mcpVersionNotice') !== signature) {
             await context.globalState.update('mcpVersionNotice', signature);
-            const message = `TeXScholar 已更新到 ${status.expected}，最近报告的 MCP 仍为 ${status.actual}。${status.reason || ''}`;
+            const message = status.reconnect ? status.reason : `TeXScholar 已更新到 ${status.expected}，最近报告的 MCP 仍为 ${status.actual}。${status.reason || ''}`;
             const actions = status.desktop ? ['查看桌面端重启步骤', '重新检查'] : ['保存文件，准备完整重启', '保存文件并重载 VS Code', '重新检查'];
             Promise.resolve(vscode.window.showWarningMessage(message + ' 请等待当前 AI 操作结束并保留未发送输入。', ...actions)).then(async choice => {
                 if (choice === '查看桌面端重启步骤') {
@@ -266,7 +259,8 @@ with HostSession(sys.argv[3]) as host:
         let id = context.workspaceState.get('mcpWorkspaceId');
         if (!id) {id = crypto.randomUUID(); await context.workspaceState.update('mcpWorkspaceId', id);}
         await write(path.join(storage, 'mcp-workspaces', id + '.json'), JSON.stringify({roots, git: cfg.get('gitPath', 'git')}));
-        await write(path.join(storage, 'connection.json'), JSON.stringify({server: path.join(__dirname, 'mcp_server.py'), registrations: path.join(storage, 'mcp-workspaces')}));
+        await write(path.join(storage, 'connection.json'), JSON.stringify({server: path.join(__dirname, 'mcp_server.py'),
+            version: require('../package.json').version, registrations: path.join(storage, 'mcp-workspaces')}));
         const script = path.join(storage, 'texscholar-mcp.py'); await write(script, launcher);
         const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
         const result = JSON.parse(await run(python, ['-X', 'utf8', path.join(__dirname, 'mcp_config.py'), '--home', home, '--launcher', script, '--python', python, ...(connect ? ['--connect'] : [])], storage));
@@ -300,7 +294,7 @@ with HostSession(sys.argv[3]) as host:
         runtimeWatcher.onDidChange(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))),
         runtimeWatcher.onDidDelete(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.connectCodex', () => queued(true).then(() =>
-        vscode.window.showInformationMessage('TeXScholar MCP 连接配置已核对；首次或配置变化后请重启 Codex 并核对 texscholar。日常使用 AI 论文助手即可。')).catch(error => vscode.window.showErrorMessage(error.message))));
+        vscode.window.showInformationMessage('TeXScholar MCP 连接配置已核对。首次使用按需启动器时请重新连接 texscholar，后续兼容更新在下次调用时生效。')).catch(error => vscode.window.showErrorMessage(error.message))));
     const personalPreferences = (action, input) =>
         require('./preferences_ui').personalPreferences(vscode, context.globalStorageUri.fsPath, action, input);
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.personalPrompts', async () => {
