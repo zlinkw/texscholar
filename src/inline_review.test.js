@@ -85,6 +85,8 @@ test('chapter index reuses an unchanged packet and refreshes after a source save
     const count=()=>f.backendCalls.filter(call=>call.args.includes('chapter-index')).length;
     const initial=count();await f.ui.refresh(scope);await new Promise(resolve=>setImmediate(resolve));
     assert.equal(count(),initial);
+    await f.texChanged(path.join(f.root,'.latex-build','review-diff','generated.tex'));
+    assert.equal(count(),initial);
     f.value+='\nNew saved text.\n';fs.writeFileSync(f.file,f.value,'utf8');await f.saved();
     await waitUntil(()=>count()>initial);
     for(const item of f.context.subscriptions)item.dispose();
@@ -143,7 +145,7 @@ test('one PDF queue coalesces pending document updates and preserves running wor
     assert.equal(events.at(-1),'other project');releaseOther();await held;
 });
 
-function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode, trimHistory} = {}) {
+function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true, questionStore = false, initialMode, trimHistory, beforeFeedback} = {}) {
     const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'review-list-'));
     const file = path.join(root, tex ? 'paper.tex' : 'main.js'), owner = path.join(root, 'reply.tex');
     let value = tex ? '\\documentclass{article}\n😀 First sentence. Second sentence.' : 'const x = 1;';
@@ -214,7 +216,20 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         }
         if (args.includes('chapter-index')) return JSON.stringify({session:'batch',state_revision:input.state_revision,files:indexHook ? await indexHook() : {}});
         if (args.includes('inspect')) return JSON.stringify(inspectHook ? await inspectHook(cwd,args) : allCards[args[args.indexOf('--id') + 1]]);
-        if (args.includes('feedback')) {const request={...input,id:'note-'+(edit.requests.length+1),version:input.version,status:'open'}; edit.requests.push(request); return JSON.stringify({card: data, request, owner_text: 'fixture owner'});}
+        if (args.includes('feedback')) {
+            if (beforeFeedback) await beforeFeedback(input);
+            const request={...input,id:'note-'+(edit.requests.length+1),version:input.version,status:'open'};
+            edit.requests.push(request);
+            const card = structuredClone(data);
+            if (input.host_commit) {
+                card.diff_reused = true;
+                delete card.changes;
+                for (const option of card.options) {
+                    delete option.changes; delete option.scope; delete option.fact_changes;
+                }
+            }
+            return JSON.stringify({card, request, owner_text: 'fixture owner'});
+        }
         if (args.at(-1)==='status') {const result=JSON.stringify({session:statusSession,sha256:'fixture',edits:Object.fromEntries(Object.entries(allCards).map(([id,item])=>[id,item.edit]))}); if (statusHook) await statusHook(); return result;}
         if (args.includes('feedback-context')) {
             const ids = args.flatMap((value, i) => value === '--id' ? [args[i + 1]] : []);
@@ -266,7 +281,7 @@ function hostFixture({tex = true, state = true, sidecar = false, autoPDF = true,
         get value() {return value;}, set value(text) {value = text;}, set sourceValue(text) {sourceValue = text;}, set cardsHook(fn) {cardsHook = fn;}, set cardsTransform(fn) {cardsTransform = fn;}, set indexHook(fn) {indexHook = fn;}, set inspectHook(fn) {inspectHook = fn;}, set pdfHook(fn) {pdfHook = fn;}, set batchPDFHook(fn) {batchPDFHook = fn;}, set rolesHook(fn) {rolesHook = fn;}, set migrationHook(fn) {migrationHook = fn;}, set manualHook(fn) {manualHook = fn;}, set syncHook(fn) {syncHook = fn;}, set saveSourceHook(fn) {saveSourceHook = fn;}, set batchHook(fn) {batchHook = fn;}, set decideHook(fn) {decideHook = fn;}, set revealHook(fn) {revealHook = fn;}, set statusHook(fn) {statusHook = fn;}, set finalHook(fn) {finalHook = fn;}, set statusSession(value) {statusSession = value;},
         rows: () => provider.getChildren(), receive: m => receive(m), navigate:row=>viewReceive({type:'activate',key:require('./review_list_view').rowKey(row)}), check:items=>{for(const [row,state] of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:!!state});}, select:items=>{ui.reviewList.selection=items;for(const row of items)viewReceive({type:'check',key:require('./review_list_view').rowKey(row),checked:true});}, closePanel: () => panelDispose(), workspaceChanged:event=>workspaceChanged(event), activeEditor:editor=>{vscode.window.activeTextEditor=editor;activeEditorHandler(editor);}, set relocationHook(fn) {relocationHook=fn;},
         config: (changed = 'localLatex.reviewStyle.removedColor') => configurationChanged({affectsConfiguration: key => changed === key || changed.startsWith(key + '.')}),
-        edited: changes=>documentChanged({document,contentChanges:changes}), changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: () => texChanged(uri(file)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
+        edited: changes=>documentChanged({document,contentChanges:changes}), changed: () => fileChanged(uri(owner)), saved: () => saveHandler(document), savedDocument: doc => saveHandler(doc), texChanged: (changed = file) => texChanged(uri(changed)), get selectionHandler() {return selectionHandler;}, get panelObject() {return panelObject;}, get panels() {return panels;}};
 }
 
 test('startup trims finished history with the preview version before loading cards', async () => {
@@ -2596,6 +2611,84 @@ test('a finished sync refresh cannot make a later batch writer look like synchro
         assert(!f.notices.some(n=>n.includes('等待正文同步')));
     } finally {releaseWrite();releaseRefresh();await Promise.all([first,second]);for(const item of f.context.subscriptions)item.dispose();}
     assert.equal(writes,1,'the rejected click must not execute after the refresh');
+});
+
+test('note reuses an unchanged card and binds its source and session', async () => {
+    const f=hostFixture({sidecar:true,autoPDF:false}); await f.ui.ready;
+    f.data.options[0].changes=[{old_start:2,new_start:3}];
+    const owner=path.join(f.root,'.codex-review','state.json');
+    f.data.sha256=require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex');
+    await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const c=f.rows()[0].children[0].reviewTarget; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
+    const before=f.backendCalls.length;
+    await f.receive({type:'note',instance:'page',id:c.id,version:c.version,side:'original',text:'Check this'});
+    const calls=f.backendCalls.slice(before), feedback=calls.find(call=>call.args.includes('feedback'));
+    assert(feedback); assert(!calls.some(call=>call.args.includes('inspect')));
+    assert.equal(feedback.input.expected_session,'batch');
+    assert.equal(feedback.input.expected_source_revision,require('node:crypto').createHash('sha256').update(f.original,'utf8').digest('hex'));
+    assert.deepEqual(f.ui.records.get(c.id).data.options[0].changes,[{old_start:2,new_start:3}]);
+    assert(f.packets.some(packet=>packet.type==='noteSaved'));
+    for(const item of f.context.subscriptions)item.dispose();
+});
+
+test('a decision on another row rechecks a packet loaded after an annotation', async t => {
+    const ownerName = '.codex-review/state.json';
+    const f = hostFixture({sidecar:true,autoPDF:false,beforeFeedback:() => fs.writeFileSync(owner,'fixture owner','utf8')});
+    t.after(() => f.context.subscriptions.forEach(item=>item.dispose()));
+    await f.ui.ready;
+    const owner = path.join(f.root,ownerName);
+    const revision = () => require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex');
+    f.data.sha256 = revision();
+    f.allCards['9'] = {...structuredClone(f.data),id:'9'};
+    let invalid = false;
+    f.cardsTransform = packet => {
+        packet.sha256 = revision();
+        Object.assign(packet,{acceptance_sources:packet.sources,excerpt_sources:{},stage_sources:{}});
+        for(const card of Object.values(packet.cards)) card.sha256=packet.sha256;
+        if(invalid) packet.cards['9'].options[0].after += ' Changed candidate';
+        return packet;
+    };
+    await f.ui.refresh({repo:f.root,owner:ownerName});
+    const target = id => f.rows()[0].children.find(row=>row.reviewTarget.id===id).reviewTarget;
+    await f.ui.open(target('1'));await f.receive({type:'ready',instance:'page'});
+    await f.receive({type:'note',instance:'page',id:'1',version:'v1',side:'original',text:'Check this'});
+    const start=f.backendCalls.length;
+    await f.ui.open(target('9'));
+    assert(f.backendCalls.slice(start).some(call=>call.args.includes('cards')));
+    invalid=true;
+    fs.writeFileSync(owner,'external state','utf8');
+    f.select([f.rows()[0].children.find(row=>row.reviewTarget.id==='9')]);
+    await f.handlers.get('localLatex.reviewCheckedAccept')();
+    await waitUntil(()=>f.notices.some(text=>text.includes('未接收') || text.includes('已变化')));
+    assert(!f.backendCalls.slice(start).some(call=>call.args.includes('decide-batch')));
+});
+
+test('note commit rejects changed question evidence and consumes its one-use ticket', async () => {
+    const {sha} = require('./review_host_transaction');
+    const execute = operation => require('./plugin_control').execute(f.vscode, f.context, f.root, operation, () => true);
+    const f = hostFixture({sidecar:true, autoPDF:false, beforeFeedback: async input => {
+        const operation = {action:'review', method:'commit_note', ticket:input.host_commit, state:f.data.sha256,
+            file:'paper.tex', source_revision:input.expected_source_revision,
+            checks:[{file:'paper.tex', sha256:sha(f.original)}, {file:'question.md', sha256:sha('first wording')}]};
+        await assert.rejects(execute({...operation, ticket:'unknown'}), /凭据已失效/);
+        await assert.rejects(execute(operation), /来源或编辑区已变化/);
+        await assert.rejects(execute(operation), /凭据已失效/);
+        throw Error('question changed before commit');
+    }});
+    await f.ui.ready;
+    fs.writeFileSync(path.join(f.root, 'question.md'), 'changed wording');
+    const owner = path.join(f.root, '.codex-review', 'state.json');
+    const initial = fs.readFileSync(owner);
+    f.data.sha256 = sha(initial);
+    await f.ui.refresh({repo:f.root, owner:'.codex-review/state.json'});
+    const c = f.rows()[0].children[0].reviewTarget;
+    await f.ui.open(c);
+    await f.receive({type:'ready', instance:'page'});
+    await f.receive({type:'note', instance:'page', id:c.id, version:c.version, side:'original', text:'Author note'});
+    assert(f.packets.some(packet => packet.error && packet.message.includes('question changed before commit')));
+    assert(!f.packets.some(packet => packet.type === 'noteSaved'));
+    assert.deepEqual(fs.readFileSync(owner), initial);
+    for (const item of f.context.subscriptions) item.dispose();
 });
 
 for (const outcome of ['saved', 'stale', 'sync-failed']) test(`note validates during in-flight source sync: ${outcome}`, async t => {

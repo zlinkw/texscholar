@@ -6,7 +6,8 @@ const {applyTransaction} = require('./review_host_transaction');
 const {applyLegacy} = require('./review_host_legacy');
 const {applyMigration} = require('./review_host_migration');
 
-async function activate(context, open = openRegistry) {
+async function activate(context, open = () => openRegistry(undefined, undefined,
+    vscode.workspace.getConfiguration('localLatex').get('pythonPath','python'))) {
     const registry = await open();
     const roots = () => (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
     let pending = Promise.resolve();

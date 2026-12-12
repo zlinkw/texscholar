@@ -19,7 +19,7 @@ from contextlib import nullcontext, contextmanager
 from threading import Lock
 from types import MappingProxyType
 
-from source_review import Review, PENDING, Conflict, WriterBusy, body, locate, digest, writer_lock_at
+from source_review import Review, PENDING, Conflict, WriterBusy, body, locate, digest, writer_lock_at, read_snapshot_bytes
 from review_excerpts import resolve as resolve_excerpts
 
 ASSETS = {'.tex', '.bib', '.cls', '.sty', '.bst', '.bbx', '.cbx', '.cfg', '.def', '.fd',
@@ -1014,7 +1014,7 @@ def snapshot_assets(repo):
                 continue
             if source.is_symlink() or source.is_junction() or not source.resolve(strict=True).is_relative_to(repo):
                 raise ValueError('差异快照不复制链接或越界路径：' + str(source))
-            files[source.relative_to(repo)] = source.read_bytes()
+            files[source.relative_to(repo)] = read_snapshot_bytes(source)
     return MappingProxyType(files)
 
 
@@ -1151,7 +1151,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 raise ValueError('已有更新的 PDF 请求（选择已变化）；此旧任务未替换 PDF。')
     def assert_current(locked=False):
         assert_request()
-        if external_excerpt_blocks and anchor_review.state_path.read_bytes() != anchor_review.raw:
+        if external_excerpt_blocks and read_snapshot_bytes(anchor_review.state_path) != anchor_review.raw:
             current_anchors = stable_review(anchor_review.repo, anchor_review.state_rel, anchor_review.git_exe, wait_publication, assert_request, locked)
             current_anchors.assert_ready()
             for rel, blocks in external_excerpt_blocks.items():
@@ -1162,7 +1162,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if not source_only:
             if isinstance(review, FormalSource):
                 changed = review.state_path.exists() or review.state_path.is_symlink() or review.state_path.parent.is_symlink()
-            elif review.state_path.read_bytes() != review.raw:
+            elif read_snapshot_bytes(review.state_path) != review.raw:
                 current = stable_review(review.repo, review.state_rel, review.git_exe, wait_publication, assert_request, locked)
                 current.assert_ready()
                 current_items, _, current_conflicts = render_items(current)

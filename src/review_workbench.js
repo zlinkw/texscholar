@@ -178,7 +178,13 @@ function createWorkbench(vscode, context, services) {
     let batchScope, batchItems = [], pendingSelection;
     const deliveredDecisions = new Set();
     const pendingBatches = new Set();
+    let hiddenQueueItems = [];
     let deferredSync;
+    function deferDecisionRefresh(c, items, session) {
+        const token = {scope:selectionScope(c, session), items};
+        pendingBatches.add(token);
+        return () => releaseBatch(token);
+    }
     function releaseBatch(token) {
         if (!pendingBatches.delete(token)) return;
         if (deferredSync && ![...pendingBatches].some(batch=>batch.scope===deferredSync.scopeKey)) {
@@ -1133,18 +1139,17 @@ function createWorkbench(vscode, context, services) {
                     const rows=questionTable(c), ids=message.questionKey==='__unbound__' ? new Set(directory().filter(item=>!rows.some(row=>row.entries.some(entry=>entry.id===item.id))).map(item=>item.id)) : new Set(rows.find(row=>row.key===message.questionKey)?.entries.map(entry=>entry.id) || []);
                     if (!message.questionKey || items.some(item=>!ids.has(item.id))) throw new Error('问题范围已变化，请重新选择；未接收任何项。');
                 }
-                const token={scope:selectionScope(c,session),items:items.map(({id,version,option})=>({id,version,option}))};
-                pendingBatches.add(token);
+                const releaseRefresh = deferDecisionRefresh(c,items,session);
                 let operation;
                 try {operation=services.acceptBatch(items.map(i=>({...c,...i,repo:c.repo,owner:c.owner})),session);}
-                catch(error) {releaseBatch(token);throw error;}
+                catch(error) {releaseRefresh();throw error;}
                 post({type:'result',message:`${items.length} 项批量待接收。`});
                 void operation.then(result=>{const completed=items.filter(item=>result.accepted.includes(item.id));
                     if(batchScope===selectionScope(c,session))batchItems=batchItems.filter(selected=>!completed.some(item=>item.id===selected.id && item.version===selected.version));
                     postBatchAccepted(completed,c,session);
                 }).catch(error=>{if(error.cancelled)return;if(error.batchConflicts && active?.repo===c.repo && active.owner===c.owner && services.session(active)===session)
                     post({type:'batchConflicts',conflicts:error.batchConflicts,message:'预检未通过，未接收任何项。'});else vscode.window.showErrorMessage(error.decisionUnknown ? '批量接收结果未知，请点击“核对刚才这批”，不要重复接收：'+error.message : '批量未接收：'+error.message);});
-                void operation.finally(()=>releaseBatch(token)).catch(()=>{});
+                void operation.finally(releaseRefresh).catch(()=>{});
             } catch(error) {if(error.locateDraft)void vscode.window.showWarningMessage(error.message,'定位').then(choice=>{if(choice==='定位')error.locateDraft();});post({type:'result',error:true,message:error.message});}
             finally {post({type:'busy',action:false});}
             return;
@@ -1176,6 +1181,9 @@ function createWorkbench(vscode, context, services) {
         if (handling) return post({type: 'actionResult', error: true, message: '当前审核操作仍在完成，未保存内容保留。'});
         const operationPanel = panel;
         handling = message.type; notice = undefined;
+        const editRefresh = services.session && ['note','editNote','save','saveAccept'].includes(handling)
+            ? {scope:selectionScope(active, services.session(active)), items:[]} : undefined;
+        if (editRefresh) pendingBatches.add(editRefresh);
         post({type: 'busy', action: handling});
         try {
             if (message.type === 'connect') {await services.connect(); return post({type: 'result', message: ''});}
@@ -1564,6 +1572,7 @@ function createWorkbench(vscode, context, services) {
             else vscode.window.showErrorMessage(error.message);
         }
         finally {
+            if (editRefresh) releaseBatch(editRefresh);
             if (panel === operationPanel && active) {
                 handling = false;
                 const synchronized = new Set([...pendingSynchronized.values()].filter(c => c.repo === active.repo && c.owner === active.owner &&
@@ -1628,7 +1637,7 @@ function createWorkbench(vscode, context, services) {
     return {show, showEmpty, openQuestion, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
         projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'emptyResult':'unavailable',message});closedScope=true;showRequest++;}},
         focusSidebar(command) {if(projectCommands.has(command)) {sidebarCommand=command;panel?.reveal();sendSidebar();}},
-        setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation,
+        setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation, deferDecisionRefresh,
         decisionsCompleted(items,session) {
             if (!items.length) return;
             const c=items[0];
@@ -1682,7 +1691,16 @@ function createWorkbench(vscode, context, services) {
         titles() {post({type:'titles', location: loaded?.edit.display_location || loaded?.edit.location, directory:directory()});},
         titleStatus(message) {post({type:'titleStatus',message});},
         backupStatus(value) {post({type: 'backupStatus', ...value});},
-        queueStatus() {if(active && services.queueState) {post({type:'queueStatus',...services.queueState(active)});post({type:'directory',directory:directory()});}},
+        queueStatus() {
+            if (!active || !services.queueState) return;
+            const state = services.queueState(active);
+            const hidden = [...lastRecords.keys()].filter(id=>services.acceptPending?.(active,id));
+            const restored = hiddenQueueItems.some(id=>lastRecords.has(id) && !hidden.includes(id));
+            hiddenQueueItems = hidden;
+            post({type:'queueStatus', ...state, hidden, repo:active.repo, owner:active.owner, session:services.session?.(active)});
+            // Removing pending rows needs only their IDs. A restored row needs its complete card.
+            if (restored || !state.pending && !state.writing) post({type:'directory',directory:directory()});
+        },
         syncStatus(scope, message) {if (active && active.repo===scope.repo && active.owner===scope.owner) post({type:'syncStatus',message});},
         updateStyle() {if (active) post({type: 'style', style: services.style()});},
         settingsChanged() {if (active) {translationEpoch++; questionVisible.clear(); post({type:'questionTranslationReset'}); autoTranslate();}},

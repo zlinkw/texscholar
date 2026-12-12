@@ -738,12 +738,12 @@ function renderQuestionMode() {
     renderQuestionStage();
     $('questionModeQuote').textContent = questionRows.find(row => row.key === selectedQuestion)?.question.quote || '';
     const kindFilter=$('questionType').value;
-    const entries=questionEntries().filter(entry=>!kindFilter || kindFilter==='rework' && entry.status==='rework' || kindFilter==='conflict' && (entry.conflict || entry.source_match===false) ||
+    const entries=reviewMode !== 'question' ? [] : questionEntries().filter(entry=>!kindFilter || kindFilter==='rework' && entry.status==='rework' || kindFilter==='conflict' && (entry.conflict || entry.source_match===false) ||
         ['number','citation','math','term'].includes(kindFilter) && questionEntryDraft(entry) ||
         entry.card?.options.some(option=>(option.fact_changes || []).some(change=>change.kind===kindFilter))), root=$('questionModeCards'); root.replaceChildren();
     const quote=$('questionModeQuote'); quote.replaceChildren();
     const selectedRow=questionRows.find(row=>row.key===selectedQuestion), quoteEntry=selectedRow?.entries.find(entry=>entry.card);
-    if (quoteEntry) {
+    if (quoteEntry && reviewMode === 'question') {
         const text=document.createElement('div'); text.className='review-text'; quote.appendChild(text);
         models.set(text,math.render(text,selectedRow.question.quote,[],'readonly',sourceMode ? 'source' : 'preview',globalThis.katex));
         bindQuestionSource(text,quoteEntry,'question',undefined,selectedRow.question.quote);
@@ -1818,6 +1818,11 @@ window.addEventListener('message', ({data: message}) => {
     if (message.type === 'titles') {data.edit.location = message.location; $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (message.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length); renderDirectory(message.directory); return;}
     if (message.type === 'titleStatus') {$('titleStatus').textContent = message.message; return;}
     if (message.type === 'queueStatus') {
+        if (message.hidden?.length && current?.repo === message.repo && current.owner === message.owner && currentSession === message.session) {
+            const hidden = new Set(message.hidden);
+            const visible = directoryItems.filter(item=>!hidden.has(item.id));
+            if (visible.length !== directoryItems.length) renderDirectory(visible);
+        }
         const parts=[];
         if(message.pending) parts.push(`待接收 ${message.pending} 项${message.deadline ? ' · '+new Date(message.deadline).toLocaleTimeString()+' 提交' : ' · 等待写入'}`);
         if(message.writing) parts.push(`写入中 ${message.writing} 项`);

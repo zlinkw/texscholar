@@ -43,7 +43,7 @@ function lines(socket, callback) {
 }
 const send = (socket, value) => socket.write(JSON.stringify(value) + '\n');
 
-async function openConnection(pipe, journal, identity, retryElection = true) {
+async function openConnection(pipe, journal, identity, python, retryElection = true) {
     const projects = new Map(), sockets = new Set(), transactions = new Map(), resetReservations = new Map();
     let ownedServer, persisted, queue = Promise.resolve();
     function record(root, value) {
@@ -248,7 +248,7 @@ async function openConnection(pipe, journal, identity, retryElection = true) {
                     const current = state(completed.root);
                     if (!current.eligible || current.generation !== completed.generation)
                         throw new Error('宿主资格已变化；事务保留待核对。');
-                    const result = finishTransaction(completed.root, completed.stateSha, completed.commit, message.final);
+                    const result = finishTransaction(completed.root, completed.stateSha, completed.commit, message.final, python);
                     delete socket.completedReview;
                     send(socket, {id:message.id, ok:true, result});
                 } else if (message.type === 'acquire' || message.type === 'check') {
@@ -403,7 +403,7 @@ async function openConnection(pipe, journal, identity, retryElection = true) {
         // The broker can exit after EADDRINUSE but before connect. Repeat only
         // this pre-registration election once; never replay a project write.
         if (!ownedServer && retryElection && ['ENOENT','ECONNREFUSED'].includes(error.code))
-            return openConnection(pipe,journal,identity,false);
+            return openConnection(pipe,journal,identity,python,false);
         throw error;
     }
     let serial = 0, closed = false;
@@ -475,7 +475,7 @@ async function openConnection(pipe, journal, identity, retryElection = true) {
     };
 }
 
-async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
+async function openRegistry(pipe = endpoint(), journal = defaultJournal(), python = 'python') {
     const identity = await openLifetime(), events = new EventEmitter();
     let connection, ready, stopped = false, roots = [], epoch = 0, transaction;
     function bind(value) {
@@ -489,7 +489,7 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
         });
         value.onDisconnect(() => {
             if (stopped) return;
-            ready = openConnection(pipe, journal, identity).then(async next => {
+            ready = openConnection(pipe, journal, identity, python).then(async next => {
                 if (stopped) {await next.close(); return;}
                 bind(next);
                 await next.join(roots);
@@ -497,7 +497,7 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal()) {
             ready.catch(error => events.emit('state', {eligible:false, uncertain:true, disconnected:true, error:error.message}));
         });
     }
-    try {bind(await openConnection(pipe, journal, identity)); ready = Promise.resolve();}
+    try {bind(await openConnection(pipe, journal, identity, python)); ready = Promise.resolve();}
     catch (error) {await identity.close(); throw error;}
     return {
         async join(next) {await ready;if(next.some(root=>connection.state(root)?.resetting))throw new Error('项目数据重置正在进行；宿主登记暂不可更新。');roots = [...next]; return connection.join(roots);},

@@ -3,7 +3,7 @@
 Positions are descriptive only.  Review writes still require their existing
 source, block and transaction proofs.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from pathlib import PurePosixPath
 import hashlib
 import posixpath
@@ -67,6 +67,32 @@ class ChapterIndex:
     """One current set of file revisions; no source text or edit history."""
     def __init__(self):
         self.files = {}
+        self._excerpt_tables = {}
+
+    def _excerpt_table(self, name, text, revision):
+        entry = self.files.get(name)
+        if entry and entry['revision'] == revision and 'excerpt_slots' in entry:
+            return entry['excerpt_slots']
+        cached = self._excerpt_tables.get(name)
+        if cached and cached[0] == revision:
+            return cached[1]
+        from review_excerpts import references
+        try:
+            table = {'spans': [(r['start'], r['end']) for r in references(text)]}
+        except ValueError as error:
+            # A broken excerpt must still block edits, without hiding the section headings.
+            table = {'error': str(error)}
+        self._excerpt_tables[name] = (revision, table)
+        return table
+
+    def excerpt_spans(self, name, text, revision, start, end):
+        table = self._excerpt_table(name, text, revision)
+        if 'error' in table:
+            raise ValueError(table['error'])
+        spans = table['spans']
+        first = bisect_right(spans, start, key=lambda span: span[1])
+        last = bisect_left(spans, end, key=lambda span: span[0])
+        return spans[first:last]
 
     def update(self, name, text):
         from ai_context import section_headings
@@ -76,6 +102,8 @@ class ChapterIndex:
         revision = hashlib.sha256(text.encode('utf-8')).hexdigest()
         current = self.files.get(name)
         if current and current['revision'] == revision:
+            if 'excerpt_slots' not in current:
+                current['excerpt_slots'] = self._excerpt_table(name, text, revision)
             return current
         headings = section_headings(text)
         document_ends = [at for token, at, end in commands(text)
@@ -90,13 +118,15 @@ class ChapterIndex:
         current = {'revision':revision, 'length':len(text), 'headings':rows,
                    'includes':_include_events(text), 'newlines':[at for at, char in enumerate(text) if char == '\n'],
                    'documentclass':bool(re.search(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}', plain_tex(text))),
-                   'blocks':{}}
+                   'blocks':{}, 'excerpt_slots':self._excerpt_table(name, text, revision)}
         self.files[name] = current
         return current
 
     def remove_missing(self, names):
         for name in self.files.keys() - set(names):
             del self.files[name]
+        for name in self._excerpt_tables.keys() - set(names):
+            del self._excerpt_tables[name]
 
     def section_at(self, name, start, end):
         file = self.files[name]

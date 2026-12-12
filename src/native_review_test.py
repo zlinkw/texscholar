@@ -1899,6 +1899,56 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         with self.assertRaisesRegex(Conflict,'审核状态已变化'):
             r.chapter_packet('0'*64)
 
+    def test_background_snapshot_stays_readable_through_state_publication(self):
+        from review_state_io import open_snapshot, read_snapshot_bytes
+        state = self.root / '批注-📄.json'
+        state.write_bytes(b'old version')
+        with open_snapshot(state) as background:
+            Review.write(state, b'new version')
+            self.assertEqual(background.read(), b'old version')
+            self.assertEqual(read_snapshot_bytes(state), b'new version')
+        if os.name == 'nt':
+            with open_snapshot(state) as background:
+                subprocess.run(['node', '-e',
+                                "require('./review_host_transaction').replaceStateFile(process.argv[1],Buffer.from('host version'),process.argv[2])",
+                                str(state), sys.executable], cwd=Path(__file__).parent, check=True)
+                self.assertEqual(background.read(), b'new version')
+                self.assertEqual(read_snapshot_bytes(state), b'host version')
+            with state.open('rb') as incompatible_reader, self.assertRaises(PermissionError):
+                Review.write(state, b'blocked version')
+            self.assertEqual(read_snapshot_bytes(state), b'host version')
+
+    def test_out_of_order_edits_use_revision_bound_excerpt_ranges(self):
+        from unittest.mock import patch
+        import review_excerpts
+        self.install_sidecar(dict(self.review().state, schema=3))
+        review = Review(self.root, '.codex-review/state.json', 'missing-git')
+        ref = r'\TSExcerpt{main.tex}{bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}'
+        text = (r'\section{First}' + '\nEarlier.\n' + r'\section{Last}' + '\n' + ref + '\nLater.\n')
+        (self.root / 'main.tex').write_bytes(text.encode())
+        packet = review.chapter_packet(digest(review.raw))
+        fresh = Review(self.root, '.codex-review/state.json', 'missing-git')
+        witness = {'session':fresh.state['session'], 'state_revision':digest(fresh.raw),
+                   'file':'main.tex', 'entry':packet['files']['main.tex']}
+        with patch('review_host_client.HostSession') as host:
+            host.return_value.__enter__.return_value.plugin_operation.return_value = witness
+            fresh.load_chapter_index('main.tex', text)
+        with patch('review_excerpts.references', wraps=review_excerpts.references) as scan:
+            for word in ('Later.', 'Earlier.'):
+                at = text.index(word)
+                fresh.protect_excerpt_slots('main.tex', text, at, at+len(word), 'Revised.')
+            at = text.index(ref)
+            with self.assertRaisesRegex(Conflict, '切断'):
+                fresh.protect_excerpt_slots('main.tex', text, at+1, at+1, 'x')
+            with self.assertRaisesRegex(Conflict, '不能创建、删除或修改'):
+                fresh.protect_excerpt_slots('main.tex', text, at, at+len(ref), '')
+            self.assertNotIn((text,), [call.args for call in scan.call_args_list])
+            changed = ref + '\n' + text
+            for _ in range(2):
+                with self.assertRaisesRegex(Conflict, '切断'):
+                    fresh.protect_excerpt_slots('main.tex', changed, 1, 1, 'x')
+            self.assertEqual([call.args for call in scan.call_args_list].count((changed,)), 1)
+
     def test_batch_durable_receipt_precedes_cards_after_persistence(self):
         import io
         import source_review
@@ -2512,6 +2562,30 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
     def proposal(self):
         return self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.',
                                      'after': 'The model is reliable and compact.'})['id']
+
+    def test_feedback_checks_displayed_session_and_source_snapshot(self):
+        id_ = self.proposal()
+        def review(): return self.review()
+        r = review(); version = r.state['edits'][id_]['versions'][-1]
+        source = self.root / 'main.tex'
+        spec = {'id':id_, 'version':version, 'side':'original', 'start':0, 'end':3, 'quote':'The', 'text':'Check',
+                'expected_session':r.state['session'], 'expected_source_revision':digest(source.read_bytes())}
+        state_before = r.raw
+        with self.assertRaisesRegex(Conflict, 'session changed'):
+            r.feedback({**spec, 'expected_session':'other'})
+        original = source.read_bytes()
+        source.write_bytes(original + b'\n% unrelated edit\n')
+        with self.assertRaisesRegex(Conflict, 'source changed'):
+            review().feedback(spec)
+        self.assertEqual(review().raw, state_before)
+        source.write_bytes(original)
+        r = review(); updated, result = r.feedback(spec); r.persist(updated, digest(r.raw))
+        self.assertEqual(review().state['edits'][id_]['requests'][0]['id'], result['request']['id'])
+        r = review(); updated, _ = r.feedback(spec); state_before = r.raw
+        source.write_bytes(original + b'\n% concurrent edit\n')
+        with self.assertRaisesRegex(Conflict, 'Concurrent source/state modification'):
+            r.persist(updated, digest(r.raw))
+        self.assertEqual(review().raw, state_before)
 
     def test_ranked_options_share_one_id_and_accept_only_chosen_result(self):
         original = (self.root / 'main.tex').read_bytes()

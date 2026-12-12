@@ -8,6 +8,17 @@ SOURCE = '% TS-BLOCK-BEGIN id=' + ID + ' kind=paragraph\nSaved text.\n% TS-BLOCK
 
 
 class ExcerptTests(unittest.TestCase):
+    def test_plain_edits_still_validate_literal_boundaries_and_new_references(self):
+        from unittest.mock import patch
+        from review_excerpts import references, protect
+        for text in (r'\verb|unfinished', r'\begin{minted}{tex}', r'\begin{verbatim*}'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                references(text)
+        with patch('review_excerpts.commands', side_effect=AssertionError('unexpected source scan')):
+            protect('One ordinary paragraph.', 4, 12, 'revised')
+        with self.assertRaises(ValueError):
+            protect('One ordinary paragraph.', 4, 12, r'\TSExcerpt{broken}')
+
     def test_order_and_current_source(self):
         source = {'正文/one.tex': SOURCE}
         text = REF + ' explanation ' + REF

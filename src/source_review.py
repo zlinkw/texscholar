@@ -19,6 +19,7 @@ import sys
 import time
 import uuid
 from contextlib import contextmanager, nullcontext, ExitStack
+from review_state_io import read_snapshot_bytes, replace_open_file
 
 BEGIN = "% CODEX-REVIEW-STATE-BEGIN"
 END = "% CODEX-REVIEW-STATE-END"
@@ -85,14 +86,6 @@ class BatchConflict(Conflict):
     def __init__(self, conflicts):
         self.conflicts = conflicts
         super().__init__('Batch preflight failed; no decisions saved: ' + json.dumps(conflicts, ensure_ascii=False))
-
-
-def protect_excerpt_slots(text, start, end, replacement):
-    from review_excerpts import protect
-    try:
-        protect(text, start, end, replacement)
-    except ValueError as error:
-        raise Conflict(str(error)) from error
 
 
 class SyncConflict(Conflict):
@@ -440,7 +433,7 @@ class Review:
             self.state_path = self.path(state)
         self.state_rel = self.state_path.relative_to(self.repo).as_posix()
         self.new_sidecar = self.sidecar and not self.state_path.exists()
-        self.raw = b'' if self.new_sidecar else self.state_path.read_bytes()
+        self.raw = b'' if self.new_sidecar else read_snapshot_bytes(self.state_path)
         self.text = self.raw.decode("utf-8-sig")
         self.bom = self.raw.startswith(b"\xef\xbb\xbf")
         self.eol = "\r\n" if "\r\n" in self.text else "\n"
@@ -522,6 +515,7 @@ class Review:
         self.new_resources = {}
         self.question_original = {}
         self.evidence_original = {}
+        self._feedback_commit = None
         self._objects = {}
         self._prepared_snapshots = None
         self._read_cache = None
@@ -602,7 +596,7 @@ class Review:
             return self._read_cache[rel]
         started = time.perf_counter()
         p = self.path(rel)
-        raw = p.read_bytes()
+        raw = read_snapshot_bytes(p)
         self.original.setdefault(rel, raw)
         self._raw_sources[rel] = raw.decode("utf-8-sig")
         text = self._raw_sources[rel] if self.sidecar else body(self._raw_sources[rel])
@@ -793,6 +787,14 @@ class Review:
         finally:
             self.timings['locate_s'] += time.perf_counter() - started
 
+    def protect_excerpt_slots(self, file, text, start, end, replacement):
+        from review_excerpts import protect
+        try:
+            spans = self.chapter_index.excerpt_spans(file, text, self.source_digest(text), start, end)
+            protect(text, start, end, replacement, spans)
+        except ValueError as error:
+            raise Conflict(str(error)) from error
+
     def block_row(self, text, file, block_id):
         if self.sidecar and file not in self.chapter_index.files:
             self.load_chapter_index(file, text)
@@ -832,7 +834,9 @@ class Review:
         # The live host returned a packet prepared by the background index for
         # these exact source and state revisions.  Missing entries take the old
         # full verification path; they are never inferred from an offset.
-        self.chapter_index.files[file] = {**entry, 'newlines':[at for at,char in enumerate(text) if char == '\n']}
+        if 'newlines' not in entry:
+            entry = {**entry, 'newlines':[at for at,char in enumerate(text) if char == '\n']}
+        self.chapter_index.files[file] = entry
 
     def _block_row(self, text, file, block_id):
         from review_blocks import index, index_target
@@ -1214,7 +1218,7 @@ class Review:
         if row['kind'] not in ('slot', 'question'):
             validator = validate_response_content if edit['kind'] == 'response' and edit.get('questions') else validate_review_group if edit.get('scope_policy') == 'group' or self.state['blocks'][block_id]['kind'] == 'group' else validate_review_unit
             validator(replacement)
-        protect_excerpt_slots(text, row['start'], row['end'], replacement)
+        self.protect_excerpt_slots(edit['file'], text, row['start'], row['end'], replacement)
         if text[row['start']:row['end']] == replacement:
             return {}, {'id': id_, 'block_id': block_id, 'changed': False}
         updated = text[:row['start']] + replacement + text[row['end']:]
@@ -2167,7 +2171,7 @@ class Review:
         if any(marker in value for value in [before, after, *[o['after'] for o in options or []]] for marker in (ROLE_BEGIN, ROLE_END)):
             raise Conflict('不能把文件角色登记混入正文候选。')
         for replacement in ([o['after'] for o in options] if options else [after]):
-            protect_excerpt_slots(text, a, b, replacement)
+            self.protect_excerpt_slots(rel, text, a, b, replacement)
         if (not options and (before == after or (rework and old["after"] == after))) or (options and all(o['after'] == original for o in options)):
             raise Conflict("No content change")
         if rework and options and options == old.get('options') and manual_anchor is None and spec.get('fact_evidence', old.get('fact_evidence', [])) == old.get('fact_evidence', []):
@@ -2631,7 +2635,7 @@ class Review:
                                 edit['accepted_fact'] = {'version': edit['versions'][-1], 'option': label, 'after': replacement}
                     if id_ in accept and ('% TS-BLOCK-' in replacement or '% TS-BLOCK-' in text[a:b]):
                         raise Conflict('候选包含固定审核块标记；未接收。')
-                    protect_excerpt_slots(text, a, b, replacement)
+                    self.protect_excerpt_slots(rel, text, a, b, replacement)
                     if edit.get('deferred', False) or id_ in reject:
                         operations.setdefault(rel, []).append((a, b, replacement, id_))
                     spans[id_] = (a, b)
@@ -2750,6 +2754,8 @@ class Review:
                          'accepted_source': self.state['accepted'] if accept else None}
 
     def evidence_status(self, entries):
+        if not entries:
+            return []
         from reference_context import evidence_range, evidence_source
         result = []
         for entry in entries:
@@ -2763,6 +2769,8 @@ class Review:
         return result
 
     def verify_evidence_sources(self):
+        if not self.evidence_original:
+            return
         from reference_context import evidence_source
         for file, expected in self.evidence_original.items():
             _, raw, _ = evidence_source(self.repo, file)
@@ -2880,6 +2888,8 @@ class Review:
     def feedback(self, spec):
         """An author's anchored annotation/request; no prose rewrite or AI invocation."""
         self.assert_ready()
+        if 'expected_session' in spec and spec['expected_session'] != self.state['session']:
+            raise Conflict('Review session changed; reopen the annotation')
         id_ = spec["id"]
         edit = self.state["edits"][id_]
         if edit["status"] not in PENDING:
@@ -2958,8 +2968,11 @@ class Review:
         if purpose not in ('revision', 'skill', 'personal', 'paper_requirements', 'paper_background', 'discussion'):
             raise Conflict('Unknown feedback purpose')
         # Validate live source too: notes must not silently target a manually changed proposal.
-        obj = self.payload(edit)
-        self.locate_edit(self.read(edit["file"]), edit, obj)
+        live = self.read(edit["file"])
+        revision = spec.get('expected_source_revision')
+        if revision is not None and self.source_digest(self._raw_sources[edit['file']]) != revision:
+            raise Conflict('Annotation source changed after it was displayed; reopen and select again')
+        self.locate_edit(live, edit, payload)
         if spec.get('request_id'):
             matches = [r for r in edit.get('requests', []) if r['id'] == spec['request_id']]
             if len(matches) != 1:
@@ -3102,7 +3115,7 @@ class Review:
                 continue
             raw = self.original[rel]
             targets[rel] = (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"") + text.encode("utf-8")
-        if self.state_path.read_bytes() != self.raw or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
+        if read_snapshot_bytes(self.state_path) != self.raw or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
             raise Conflict("Concurrent source/state modification; no source writes")
         if any(self.question_source(p) != raw for p, raw in self.question_original.items()):
             raise Conflict('Concurrent reviewer-question source modification; no source writes')
@@ -3137,7 +3150,7 @@ class Review:
                         'files': [{'file': rel, 'before': encode(self.original[rel]), 'after': encode(raw)} for rel, raw in targets.items()],
                         'checks': [{'file': rel, 'before': encode(raw)} for rel, raw in checks.values()]}
                 plan_id = self.snapshot_files({'host-plan': json.dumps(plan, ensure_ascii=False, separators=(',', ':')).encode('utf-8')})
-                if self.state_path.read_bytes() != self.raw or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
+                if read_snapshot_bytes(self.state_path) != self.raw or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
                     raise Conflict('Concurrent source/state modification; no source writes')
                 if any(self.question_source(p) != raw for p, raw in self.question_original.items()):
                     raise Conflict('Concurrent reviewer-question source modification; no source writes')
@@ -3158,7 +3171,7 @@ class Review:
             if after_eol is None or before_eol and after_eol and before_eol != after_eol:
                 raise TransactionLineEndingBeforeStart('事务结果换行与源文件不兼容；未开始事务，请先核对文件换行：' + rel)
             targets[rel] = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
-        if (self.state_path.exists() if self.new_sidecar else self.state_path.read_bytes() != self.raw) or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
+        if (self.state_path.exists() if self.new_sidecar else read_snapshot_bytes(self.state_path) != self.raw) or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
             raise Conflict('Concurrent source/state modification; no source writes')
         if any(self.question_source(p) != raw for p, raw in self.question_original.items()):
             raise Conflict('Concurrent reviewer-question source modification; no source writes')
@@ -3166,7 +3179,29 @@ class Review:
             raise Conflict('摘录支持文件已变化；未写入正文。')
         self.verify_evidence_sources()
         if not targets:
-            self.write(self.state_path, self.state_bytes())
+            if self._feedback_commit:
+                from review_host_client import HostError, HostSession
+                checks = {}
+                for rel, raw in list(self.original.items()) + list(self.question_original.items()):
+                    identity = os.path.normcase(str(self.repo / rel))
+                    if identity in checks and checks[identity][1] != raw:
+                        raise Conflict('Concurrent reviewer-question source modification')
+                    checks[identity] = (rel, raw)
+                final = self.state_bytes()
+                operation = {'action':'review', 'method':'commit_note', **self._feedback_commit,
+                             'state':digest(self.raw), 'checks':[{'file':rel, 'sha256':digest(raw)} for rel,raw in checks.values()],
+                             'final':base64.b64encode(final).decode('ascii')}
+                try:
+                    with HostSession(self.repo, reserve=False) as host:
+                        receipt = host.plugin_operation(operation)
+                    if receipt.get('sha256') != digest(final):
+                        raise Conflict('批注提交回执不匹配；请核对实际状态，勿重复保存。')
+                except (HostError, OSError) as error:
+                    # The host may have renamed the state file before the connection was lost.
+                    if final == self.raw or read_snapshot_bytes(self.state_path) != final:
+                        raise Conflict(f'批注宿主提交未确认；请核对实际状态，勿重复保存：{error}') from error
+            else:
+                self.write(self.state_path, self.state_bytes())
             return
         from review_host_client import HostError, HostSession
         try:
@@ -3196,7 +3231,7 @@ class Review:
                 if self.new_resources:
                     self.state['transaction']['created'] = list(self.new_resources)
                 intent_raw = self.state_bytes()
-                if (self.state_path.exists() if self.new_sidecar else self.state_path.read_bytes() != self.raw) or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
+                if (self.state_path.exists() if self.new_sidecar else read_snapshot_bytes(self.state_path) != self.raw) or any(self.path(p).read_bytes() != raw for p, raw in self.original.items()):
                     raise Conflict('Concurrent source/state modification; no source writes')
                 if any(self.question_source(p) != raw for p, raw in self.question_original.items()):
                     raise Conflict('Concurrent reviewer-question source modification; no source writes')
@@ -3252,7 +3287,7 @@ class Review:
         try:
             with HostSession(self.repo) as host:
                 plan_id = self.snapshot_files({'host-plan': json.dumps(plan, ensure_ascii=False, separators=(',', ':')).encode('utf-8')})
-                if self.state_path.read_bytes() != self.raw or any(path.read_bytes() != actual for path, actual, _ in planned):
+                if read_snapshot_bytes(self.state_path) != self.raw or any(path.read_bytes() != actual for path, actual, _ in planned):
                     raise Conflict('Concurrent recovery edit; transaction retained')
                 host.check()
                 host.apply_legacy(plan_id)
@@ -3271,7 +3306,12 @@ class Review:
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp, path)
+        try:
+            os.replace(temp, path)
+        except PermissionError as error:
+            if os.name != 'nt' or error.winerror not in (5, 32) or not path.is_file():
+                raise
+            replace_open_file(temp, path)
 
     def status(self):
         if not self.state:
@@ -3423,13 +3463,12 @@ class Review:
                         # The existing resolver reports this item as a conflict;
                         # a chapter index must never manufacture its location.
                         continue
-        if self.state_path.read_bytes() != self.raw or any(self.path(file).read_bytes() != raw for file, raw in self.original.items()):
+        if read_snapshot_bytes(self.state_path) != self.raw or any(self.path(file).read_bytes() != raw for file, raw in self.original.items()):
             raise Conflict('读取期间文件或审核状态变化；章节索引未发布。')
         return {'session':self.state.get('session'), 'state_revision':state_revision,
                 'roots':{root:self.chapter_index.occurrences(root) for root in names
                          if self.chapter_index.files[root]['documentclass']},
-                'files':{file:{key:value for key,value in entry.items() if key != 'newlines'}
-                         for file,entry in self.chapter_index.files.items()}}
+                'files':self.chapter_index.files}
 
     def trim_history(self):
         """Keep twenty finished decisions plus state still needed by active work."""
@@ -3555,7 +3594,7 @@ class Review:
                             'text':self.option(saved, option)['after'],
                             'scope':'仅用于核对批注原版选区；其中旧机器注释不是当前正文或已批准规则。'}
                 groups[key]['requests'].append({**copy.deepcopy(note), 'purpose': note.get('purpose', 'revision')})
-        if self.state_path.read_bytes() != self.raw:
+        if read_snapshot_bytes(self.state_path) != self.raw:
             raise Conflict('Concurrent review modification while reading feedback context')
         current_ids = {id_ for id_, edit in self.state['edits'].items() if (selected is None or id_ in selected) and edit['status'] in PENDING
                        and any(n['status'] == 'open' for n in edit.get('requests', []))
@@ -3718,12 +3757,12 @@ def main():
     optimistic = decision or args.command == 'sync-saved'
     lock = r.writer_lock() if args.apply and not optimistic else nullcontext()
     with lock:
-        if args.apply:
+        if args.apply and not optimistic:
             r = Review(args.repo, args.state, args.git, initialize=initialize)
             if prepared_chapters and prepared_chapters[0] == r.raw:
                 r.chapter_index, r._chapter_witnesses = prepared_chapters[1:]
-            if optimistic and r.storage == 'files':
-                r._prepared_snapshots = {}
+        if args.apply and optimistic and r.storage == 'files':
+            r._prepared_snapshots = {}
         started = time.perf_counter()
         with migration_paper_lock(r, args):
             result = dispatch(r, args)
@@ -3871,7 +3910,16 @@ def dispatch(r, args):
                 roles = scan(r.repo, args.profile_storage) if args.profile_storage else None
                 updated, result = r.propose_options(spec, getattr(args, 'id', None), getattr(args, 'version', None), roles)
         elif args.command == "feedback":
-            updated, result = r.feedback(json.loads(sys.stdin.read()))
+            spec = json.loads(sys.stdin.read())
+            updated, result = r.feedback(spec)
+            if args.apply and r.sidecar and 'host_commit' in spec:
+                ticket = spec['host_commit']
+                if not isinstance(ticket, str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', ticket):
+                    raise Conflict('Invalid annotation host commit identity')
+                if spec.get('expected_session') != r.state['session'] or not isinstance(spec.get('expected_source_revision'), str):
+                    raise Conflict('Annotation host commit requires an exact session and source')
+                r._feedback_commit = {'ticket':ticket, 'file':r.state['edits'][spec['id']]['file'],
+                                      'source_revision':spec['expected_source_revision']}
         elif args.command == 'feedback-batch':
             updated, result = r.feedback_batch(json.loads(sys.stdin.read()))
         elif args.command == 'manage-feedback':
@@ -3939,7 +3987,7 @@ def dispatch(r, args):
             started = time.perf_counter()
             with decision_entry_lock(r) if args.command in ('decide', 'decide-batch') else r.writer_lock() if args.command == 'sync-saved' else nullcontext():
                 if r._prepared_snapshots is not None:
-                    if args.command == 'sync-saved' and r.state_path.read_bytes() != r.raw:
+                    if args.command == 'sync-saved' and read_snapshot_bytes(r.state_path) != r.raw:
                         raise Conflict('Concurrent source/state modification; no source writes')
                     for files in r._prepared_snapshots.values():
                         store_file_snapshot(r.object_root, files)
@@ -3949,8 +3997,15 @@ def dispatch(r, args):
             if args.command in ('decide', 'decide-batch'):
                 result['saved_sources'] = {rel: digest(text.encode('utf-8')) for rel, text in updated.items()}
             if args.command in ('feedback', 'rework-options', 'edit-option', 'manual-rebase'):
-                result['card'] = r.inspect(result['id'], source=True)
+                # The workbench holds the exact candidate it used to authorize this note.
+                # Recompute the anchor and note associations, reuse only its immutable text diff.
+                if args.command == 'feedback' and 'host_commit' in spec and r.sidecar:
+                    result['card'] = r.inspect(result['id'], source=True, reuse_diff=True)
+                else:
+                    result['card'] = r.inspect(result['id'], source=True)
                 result['owner_text'] = (r.state_bytes() if r.sidecar else r.encode(r.embedded())).decode('utf-8-sig')
+                if r.sidecar:
+                    result['card']['sha256'] = digest(result['owner_text'].encode('utf-8'))
             if args.command in ('decide', 'decide-batch', 'review-batch') and args.return_cards:
                 result['_return_cards'] = spec.get('reuse', {})
         result.update({"applied": args.apply, "expected_sha256": digest(r.raw)})

@@ -1,6 +1,7 @@
 """Connect a review transaction to the registered local editor host."""
 import base64
 import getpass
+import io
 import json
 import os
 import socket
@@ -22,7 +23,7 @@ class HostSession:
     """Reserve the registered host before persisting a source transaction intent."""
     def __init__(self, root, pipe=None, reserve=True):
         self.root, self.target = str(root), pipe or endpoint()
-        self.connection = self.stream = None
+        self.connection = self.stream = self.reader = None
         self.serial = 0
         self.reserve = reserve
 
@@ -34,6 +35,8 @@ class HostSession:
                 self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.connection.connect(self.target)
                 self.stream = self.connection.makefile('rwb', buffering=0)
+            # Read newline-framed replies in chunks. The write side stays unbuffered.
+            self.reader = io.BufferedReader(self.stream)
             if self.reserve:
                 self.exchange('reserve-review-transaction', root=self.root)
             return self
@@ -42,7 +45,9 @@ class HostSession:
             raise
 
     def __exit__(self, *_):
-        if self.stream is not None:
+        if self.reader is not None:
+            self.reader.close()
+        elif self.stream is not None:
             self.stream.close()
         if self.connection is not None:
             self.connection.close()
@@ -52,7 +57,7 @@ class HostSession:
         message = {'id': self.serial, 'type': kind, **arguments}
         try:
             self.stream.write(json.dumps(message, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n')
-            response = self.stream.readline()
+            response = self.reader.readline()
         except OSError as error:
             raise HostError('审核宿主连接失败；请核对事务状态。') from error
         if not response:

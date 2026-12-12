@@ -23,7 +23,8 @@ function reconcileBatch(attempt, scope, state) {
         return {...item, result};
     });
 }
-const EXCLUDE = '**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**';
+const EXCLUDED_FOLDERS = new Set(['.git','.codex-review','.latex-build','clean_dir','node_modules']);
+const EXCLUDE = '**/{' + [...EXCLUDED_FOLDERS].join(',') + '}/**';
 const TRANSLATORS = {google: 'Google', googleapi: 'Google（googleapis）', bing: 'Bing', deepl: 'DeepL 网页版', transmart: '腾讯 TranSmart'};
 class StaleReview extends Error {}
 
@@ -233,6 +234,9 @@ function insertionDetails(data) {
 
 function createInlineReview(vscode, context, execute = run) {
     const records = new Map();
+    const inspectedRecords = new WeakMap();
+    let inspectedPacket;
+    const noteCommits = new Map();
     const diagnostics = vscode.window.createOutputChannel?.('TeXScholar 接收与备份');
     if (diagnostics) context.subscriptions.push(diagnostics);
     const acceptanceStatus = vscode.window.createStatusBarItem?.();
@@ -406,6 +410,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
     }
     async function readCurrent(c, requireMatch = true) {
+        const record = records.get(c.id);
         const data = await backend(c, ['inspect', '--id', c.id, '--source']);
         if (!OPEN.has(data.edit.status) || data.edit.versions.at(-1) !== c.version) {
             await refresh(c);
@@ -416,6 +421,10 @@ function createInlineReview(vscode, context, execute = run) {
             const reason = /\(0 matches\)/.test(cause) ? '未找到位置；' : /\(\d+ matches\)/.test(cause) ? '存在多个匹配；' : '';
             throw new Error(`当前正文失配（候选定位阶段）：审核项 ${c.id}，文件 ${data.edit.file}；${reason}${cause}；没有覆盖任何内容。`);
         }
+        if (c.owner === '.codex-review/state.json' && record && records.get(c.id) === record &&
+            record.c.repo === c.repo && record.c.owner === c.owner && record.c.version === c.version &&
+            data.source_match && !data.excerpt_files?.length)
+            inspectedRecords.set(record, data);
         return data;
     }
     async function current(c) {
@@ -429,7 +438,7 @@ function createInlineReview(vscode, context, execute = run) {
         const record = records.get(c.id);
         if (!record || record.c.repo !== c.repo || record.c.owner !== c.owner || record.c.version !== c.version ||
             requireMatch && !record.data.source_match) return requireMatch ? current(c) : readCurrent(c, false);
-        const data = record.data;
+        const data = inspectedRecords.get(record) || record.data;
         if (requireMatch) cleanBuffers(c, data.edit.file);
         else if (vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && doc.isDirty &&
             [path.join(c.repo, c.owner), path.join(c.repo, data.edit.file)].some(file => sameFile(file, doc.uri.fsPath)))) return readCurrent(c, false);
@@ -437,7 +446,24 @@ function createInlineReview(vscode, context, execute = run) {
             fs.readFile(path.join(c.repo, c.owner)), fs.readFile(path.join(c.repo, data.edit.file))]);
         const text = source.toString('utf8').replace(/^\uFEFF/, '');
         const shown = vscode.workspace.textDocuments.find(doc => doc.uri.scheme === 'file' && sameFile(doc.uri.fsPath, path.join(c.repo, data.edit.file)));
-        if (crypto.createHash('sha256').update(owner).digest('hex') !== data.sha256 || text !== data.source.text || shown && shown.getText() !== text)
+        const revision = crypto.createHash('sha256').update(owner).digest('hex');
+        if (!requireMatch && !record.displayConflict && !data.excerpt_files?.length && revision !== data.sha256 && c.owner === '.codex-review/state.json' &&
+            ownerAfterWrite && owner.toString('utf8') === ownerAfterWrite && text === data.source.text && (!shown || !shown.isDirty && shown.getText() === text)) {
+            // After a local metadata edit, one fresh packet serves both the new selection and its next decision.
+            const scope = latestReviewScope;
+            const packet = inspectedPacket && inspectedPacket.scope === scope && inspectedPacket.state.sha256 === revision ? inspectedPacket.state :
+                await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
+            const card = packet.cards[c.id];
+            if (scope === latestReviewScope && records.get(c.id) === record && batch === packet.session && packet.sha256 === revision &&
+                card?.version === c.version && card.source_match && !card.excerpt_files?.length && packet.sources[data.edit.file] === text) {
+                const fresh = {...card, source:{...card.source,text}};
+                if (fresh.diff_reused) restoreCardDiff(fresh,record.data);
+                inspectedPacket = {scope,state:packet};
+                inspectedRecords.set(record, fresh);
+                return fresh;
+            }
+        }
+        if (revision !== data.sha256 || text !== data.source.text || shown && shown.getText() !== text)
             return requireMatch ? current(c) : readCurrent(c, false);
         return data;
     }
@@ -556,8 +582,8 @@ function createInlineReview(vscode, context, execute = run) {
         }
         fileRows = [...files.values()];
         listBaseMessage = visible.length ? `${visible.length} 项待审 · 点击编号在同一审核页切换` : '暂无待审候选。';
-        reviewList.setRows(fileRows);
         listCount();
+        reviewList.setRows(fileRows);
         if (workbench.active && listActiveSession === batch) selectReviewItem(workbench.active, false).catch(error => vscode.window.showErrorMessage('论文评论定位失败：' + error.message));
     }
     function selectReviewItem(c, activeChange = true, followPDF = true) {
@@ -677,12 +703,14 @@ function createInlineReview(vscode, context, execute = run) {
         });
     }
     async function requestRefresh(file) {
-        if (path.extname(file).toLowerCase()==='.tex') chapterGeneration++;
-        if (watchedScope && latestReviewState && latestReviewScope?.owner===watchedScope.owner &&
-            !busy && sameFile(latestReviewScope.repo,watchedScope.repo) && path.extname(file).toLowerCase()==='.tex') {
-            const relative=path.relative(watchedScope.repo,file);
-            if (relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))
-                scheduleChapterIndex(watchedScope,latestReviewState);
+        if (watchedScope && path.extname(file).toLowerCase()==='.tex') {
+            const relative = path.relative(watchedScope.repo,file);
+            const parts = relative.split(path.sep);
+            if (!path.isAbsolute(relative) && parts[0] !== '..' && !parts.slice(0,-1).some(part=>EXCLUDED_FOLDERS.has(part))) {
+                chapterGeneration++;
+                if (latestReviewState && latestReviewScope?.owner===watchedScope.owner && !busy && sameFile(latestReviewScope.repo,watchedScope.repo))
+                    scheduleChapterIndex(watchedScope,latestReviewState);
+            }
         }
         if (relevantFile(file)) {
             changedFiles.add(file);
@@ -713,15 +741,20 @@ function createInlineReview(vscode, context, execute = run) {
             const files=[...pendingSync];pendingSync.clear();
             if (watchedScope!==scope || batch!==session) return;
             try {
-                for (const file of files) {
+                const revisions = await Promise.all(files.map(async file => {
+                    const key = [...seenSources.keys()].find(p => sameFile(p, file));
+                    const observed = seenSources.get(key);
                     try {
                         const text=(await fs.readFile(file,'utf8')).replace(/^\uFEFF/,'');
-                        if (watchedScope!==scope || batch!==session) return;
-                        if (![...pendingSync].some(path=>sameFile(path,file))) dueSync.set(file,crypto.createHash('sha256').update(text,'utf8').digest('hex'));
+                        return {file,key,observed,revision:crypto.createHash('sha256').update(text,'utf8').digest('hex')};
                     }
                     catch(error) {if(error.code!=='ENOENT') throw error;}
-                }
+                }));
                 if (watchedScope!==scope || batch!==session) return;
+                for (const entry of revisions) {
+                    if (entry && seenSources.get(entry.key)===entry.observed && ![...pendingSync].some(p=>sameFile(p,entry.file)))
+                        dueSync.set(entry.file,entry.revision);
+                }
                 for (const file of files) changedFiles.add(file);
                 publishSyncStatus();
                 await flushRefresh(true,session);
@@ -738,9 +771,9 @@ function createInlineReview(vscode, context, execute = run) {
     }
     function publishSyncStatus() {if (watchedScope) workbench.syncStatus(watchedScope,syncStatus());}
     async function changedSinceRender(files, scope = watchedScope) {
-        for (const file of files) {
-            if (!relevantFile(file)) continue;
-            if ([...deferredFiles].some(p => sameFile(file, p))) return true;
+        const relevant = files.filter(relevantFile);
+        if (relevant.some(file => [...deferredFiles].some(p => sameFile(file, p)))) return true;
+        const changes = await Promise.all(relevant.map(async file => {
             let raw;
             try {raw = await fs.readFile(file);} catch (error) {if (error.code === 'ENOENT') return true; throw error;}
             if (watchedScope !== scope) return false;
@@ -757,8 +790,9 @@ function createInlineReview(vscode, context, execute = run) {
                     .find(([rel]) => sameFile(file, path.join(scope.repo, rel)))?.[1];
                 if ((cached?.data.source.text ?? excerpt ?? stage) !== text) return true;
             }
-        }
-        return false;
+            return false;
+        }));
+        return watchedScope === scope && changes.some(Boolean);
     }
     async function synchronizeSaved(c, files, scope, session, revisions) {
         if (c.owner !== '.codex-review/state.json') return;
@@ -813,11 +847,12 @@ function createInlineReview(vscode, context, execute = run) {
                     if (files.some(file => sameFile(file, path.join(watchedScope.repo, watchedScope.owner))))
                         for (const file of deferredFiles) if (!files.some(p => sameFile(p, file))) files.push(file);
                     let changed = force || files.some(file=>[...dueSync.keys()].some(path=>sameFile(path,file))) || await changedSinceRender(files);
-                    if (!changed) for (const file of files) {
-                        const previous = processed.get(file);
-                        if (previous === undefined) continue;
-                        const text = (await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, '');
-                        if (crypto.createHash('sha256').update(text, 'utf8').digest('hex') !== previous) {changed = true; break;}
+                    if (!changed) {
+                        const matches = await Promise.all(files.filter(file => processed.has(file)).map(async file => {
+                            const text = (await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, '');
+                            return crypto.createHash('sha256').update(text, 'utf8').digest('hex') === processed.get(file);
+                        }));
+                        changed = matches.includes(false);
                     }
                     if (busy) {for (const file of files) changedFiles.add(file); break;}
                     if (watchedScope !== scope || batch !== session) break;
@@ -829,18 +864,18 @@ function createInlineReview(vscode, context, execute = run) {
                         if (busy) {for (const file of files) changedFiles.add(file); break;}
                         if (sourceChanged) {
                             let invalidate = false;
-                            const revisions = [];
-                            for (const file of sourceFiles) {
+                            const revisions = await Promise.all(sourceFiles.map(async file => {
                                 let revision;
                                 try {revision = crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');}
                                 catch (error) {if (error.code !== 'ENOENT') throw error; revision = null;}
-                                if (watchedScope !== scope || batch !== session || busy) break;
-                                if (!invalidated.has(file) || invalidated.get(file) !== revision) invalidate = true;
-                                revisions.push([file, revision]);
-                            }
+                                return [file, revision];
+                            }));
                             if (watchedScope !== scope || batch !== session) break;
                             if (busy) {for (const file of files) changedFiles.add(file); break;}
-                            for (const [file, revision] of revisions) invalidated.set(file, revision);
+                            for (const [file, revision] of revisions) {
+                                if (!invalidated.has(file) || invalidated.get(file) !== revision) invalidate = true;
+                                invalidated.set(file, revision);
+                            }
                             if (invalidate) pdfIntents.set('source|' + scope.repo, crypto.randomUUID());
                         }
                         const dueFiles=retryTimer ? [] : [...dueSync.keys()].filter(file=>files.some(path=>sameFile(path,file)));
@@ -926,6 +961,14 @@ function createInlineReview(vscode, context, execute = run) {
         return Object.fromEntries([...source].filter(([, record]) => record.c.repo === c.repo && record.c.owner === c.owner)
             .map(([id, record]) => [id, record.c.version]));
     }
+    function restoreCardDiff(data, previous) {
+        if (!previous || previous.version !== data.version || previous.original !== data.original || previous.candidate !== data.candidate ||
+            previous.options.length !== data.options.length || data.options.some((o, i) => o.label !== previous.options[i].label || o.after !== previous.options[i].after))
+            throw new Error('不可变候选版本与已显示内容不一致；已停止复用差异。');
+        data.options = data.options.map((o, i) => ({...o, changes: previous.options[i].changes, scope: previous.options[i].scope, fact_changes: previous.options[i].fact_changes}));
+        data.changes = previous.changes;
+        delete data.diff_reused;
+    }
     function refresh(c, explicitPanel = false, automatic = false, packet) {
         const task = refreshChain.then(() => renderRefresh(c, explicitPanel, automatic, packet));
         // Recover the sequencing tail only; the caller still receives failures.
@@ -946,28 +989,25 @@ function createInlineReview(vscode, context, execute = run) {
         if (packet) {
             const owner = await fs.readFile(path.join(c.repo, c.owner));
             if (crypto.createHash('sha256').update(owner).digest('hex') !== packet.sha256) packet = undefined;
-            else for (const [file, text] of Object.entries({...packet.sources, ...packet.excerpt_sources})) {
-                try {if ((await fs.readFile(path.join(c.repo, file), 'utf8')).replace(/^\uFEFF/, '') !== text) {packet = undefined; break;}}
-                catch (error) {if (error.code !== 'ENOENT') throw error; packet = undefined; break;}
+            else {
+                const matches = await Promise.all(Object.entries({...packet.sources, ...packet.excerpt_sources}).map(async ([file, text]) => {
+                    try {return (await fs.readFile(path.join(c.repo, file), 'utf8')).replace(/^\uFEFF/, '') === text;}
+                    catch (error) {if (error.code === 'ENOENT') return false; throw error;}
+                }));
+                if (matches.includes(false)) packet = undefined;
             }
         }
         if (packet && Object.entries(packet.cards).some(([id, data]) => data.diff_reused && oldRecords.get(id)?.data.version !== data.version)) packet = undefined;
         const state = packet || await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c, oldRecords));
-        for (const [id, data] of Object.entries(state.cards)) if (data.diff_reused) {
-            const previous = oldRecords.get(id)?.data;
-            if (!previous || previous.version !== data.version || previous.original !== data.original || previous.candidate !== data.candidate ||
-                previous.options.length !== data.options.length || data.options.some((o, i) => o.label !== previous.options[i].label || o.after !== previous.options[i].after))
-                throw new Error('不可变候选版本与已显示内容不一致；已停止复用差异。');
-            data.options = data.options.map((o, i) => ({...o, changes: previous.options[i].changes, scope: previous.options[i].scope, fact_changes: previous.options[i].fact_changes}));
-            data.changes = previous.changes;
-            delete data.diff_reused;
-        }
+        for (const [id, data] of Object.entries(state.cards)) if (data.diff_reused) restoreCardDiff(data,oldRecords.get(id)?.data);
         if (writeEpoch!==epoch || watchedScope!==scope) return stale();
-        const documents = new Map(), documentViews = new Map();
+        const files = new Set(Object.keys(state.sources));
+        for (const data of Object.values(state.cards)) if (OPEN.has(data.edit.status) && data.source_match) files.add(data.edit.file);
+        const documents = new Map(await Promise.all([...files].map(async file => [file, await vscode.workspace.openTextDocument(uri(c, file))])));
+        const documentViews = new Map();
         const blocked = new Set();
         for (const [file, text] of Object.entries(state.sources)) {
-            const doc = await vscode.workspace.openTextDocument(uri(c, file));
-            documents.set(file, doc);
+            const doc = documents.get(file);
             const view = positions.view(doc.getText()); documentViews.set(file, view);
             // State comments can reach disk before VS Code synchronizes its
             // buffer. They must not hold back a new, read-only candidate.
@@ -975,15 +1015,13 @@ function createInlineReview(vscode, context, execute = run) {
                 blocked.add(file);
             }
         }
-        for (const data of Object.values(state.cards)) if (OPEN.has(data.edit.status) && data.source_match && !documents.has(data.edit.file))
-            documents.set(data.edit.file, await vscode.workspace.openTextDocument(uri(c, data.edit.file)));
         if (writeEpoch!==epoch || watchedScope!==scope) return stale();
         watchEvidence(c, state);
         const previousIndex = latestReviewScope && sameFile(latestReviewScope.repo,c.repo) && latestReviewScope.owner===c.owner &&
             latestReviewState?.session===state.session ? latestReviewState.chapter_index : undefined;
         if (previousIndex) state.chapter_index = Object.fromEntries(Object.entries(previousIndex).map(([file,entry])=>
             [file,latestReviewState.sha256===state.sha256 ? entry : {...entry,blocks:{}}]));
-        latestReviewState = state; latestReviewScope = {repo:c.repo, owner:c.owner}; questionLocations = new Map();
+        latestReviewState = state; latestReviewScope = {repo:c.repo, owner:c.owner}; inspectedPacket = undefined; questionLocations = new Map();
         scheduleChapterIndex(c,state);
         for (const [rel,base] of Object.entries(state.source_mirrors || {})) {
             const file=path.join(c.repo,rel), previous=editorPositions.get(file);
@@ -1272,19 +1310,19 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (verifyScope) {verifyScope(); workbench.assertBatchSafe(ownWorkbench);}
         workbench.assertAcceptable(items);
-        const sourceBytes = new Map(), questionBytes = new Map();
-        for (const item of items) {
-            const file=state.edits[item.id].file;
-            if (!sourceBytes.has(file)) sourceBytes.set(file, await fs.readFile(path.join(c.repo,file)));
+        // Read independent chapter, excerpt and question files together, once per physical path.
+        // The write still checks the complete batch against these snapshots.
+        async function readFiles(files) {
+            for (const file of files) cleanBuffers(c,file);
+            const entries = await Promise.all([...files].map(async file => [file, await fs.readFile(path.join(c.repo,file))]));
+            for (const file of files) cleanBuffers(c,file);
+            return new Map(entries);
         }
-        if (initialGuard) for(const file of Object.keys(initialGuard.sources)) {
-            cleanBuffers(c,file);
-            if(!sourceBytes.has(file)) sourceBytes.set(file,await fs.readFile(path.join(c.repo,file)));
-        }
-        if (initialGuard) for(const file of Object.keys(initialGuard.questions)) {
-            cleanBuffers(c,file);
-            questionBytes.set(file,sourceBytes.get(file) || await fs.readFile(path.join(c.repo,file)));
-        }
+        const sourceFiles = new Set([...items.map(item => state.edits[item.id].file), ...Object.keys(initialGuard?.sources || {})]);
+        const questionFiles = Object.keys(initialGuard?.questions || {});
+        const snapshot = await readFiles(new Set([...sourceFiles, ...questionFiles]));
+        const sourceBytes = new Map([...sourceFiles].map(file => [file, snapshot.get(file)]));
+        const questionBytes = new Map(questionFiles.map(file => [file, snapshot.get(file)]));
         const adoptFresh = async fresh => {
             if (fresh.session!==session) throw new Error('审核批次已变化；未接收任何项。');
             const changed=[];
@@ -1300,10 +1338,8 @@ function createInlineReview(vscode, context, execute = run) {
             for (const item of items) for (const file of acceptanceFiles(fresh,item.id,fresh.cards[item.id])) decisionFiles.add(file);
             const questionFiles=new Set(items.flatMap(item=>[...acceptanceQuestionFiles(fresh,item.id)]).filter(file=>typeof fresh.stage_sources?.[file]==='string'));
             const freshFiles=new Set([...decisionFiles,...questionFiles]);
-            for (const file of freshFiles) {
-                if (nextBytes.has(file)) continue;
-                cleanBuffers(c,file);
-                const raw=await fs.readFile(path.join(c.repo,file)),text=raw.toString('utf8').replace(/^\uFEFF/,'');
+            for (const [file, raw] of await readFiles(freshFiles)) {
+                const text=raw.toString('utf8').replace(/^\uFEFF/,'');
                 const exact=fresh.acceptance_sources?.[file];
                 const expected=decisionFiles.has(file) ? (fresh.acceptance_sources ? exact : fresh.sources[file] ?? fresh.excerpt_sources?.[file]) : fresh.stage_sources?.[file];
                 const observed=exact!==undefined || fresh.sources[file]!==undefined || fresh.stage_sources?.[file]!==undefined ? text : positions.view(text)?.body;
@@ -1335,18 +1371,19 @@ function createInlineReview(vscode, context, execute = run) {
             const fresh = await backend(c, ['cards', '--reuse-diffs'], reusableVersions(c));
             if (initialGuard) {await adoptFresh(fresh);return;}
             if (fresh.session !== session || fresh.sha256 !== state.sha256) throw new Error('审核状态或批次已变化；未接收，请重新核对。');
+            const checked = await readFiles(new Set(sourceBytes.keys()));
             for (const item of items) {
                 const edit=fresh.edits[item.id];
                 if (!edit || !OPEN.has(edit.status) || edit.versions.at(-1)!==item.version) throw new Error('审核项已变化：'+item.id+'；未接收。');
                 cleanBuffers(c,edit.file);
-                const source=await fs.readFile(path.join(c.repo,edit.file));
-                if (!source.equals(sourceBytes.get(edit.file))) throw new Error('正文已变化；未接收，请重新核对。');
+                const source=checked.get(edit.file);
+                if (!source || !source.equals(sourceBytes.get(edit.file))) throw new Error('正文已变化；未接收，请重新核对。');
                 const shown=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,path.join(c.repo,edit.file)));
                 if (shown && shown.getText()!==source.toString('utf8').replace(/^\uFEFF/,'')) throw new Error('编辑区与磁盘不一致；未接收，请重新核对。');
             }
             for(const [file,original] of sourceBytes) {
                 cleanBuffers(c,file);
-                if(!(await fs.readFile(path.join(c.repo,file))).equals(original)) throw new Error('相关正文已变化；未接收，请重新核对。');
+                if(!checked.get(file).equals(original)) throw new Error('相关正文已变化；未接收，请重新核对。');
             }
             if (verifyScope) verifyScope();
             workbench.assertBatchSafe(ownWorkbench);workbench.assertAcceptable(items);
@@ -1528,21 +1565,47 @@ function createInlineReview(vscode, context, execute = run) {
         workbench.setRecords(new Map(orderedRecords().map(r => [r.c.id, r])));
         await workbench.annotate(c, selected);
     }
+    async function currentForEdit(c) {
+        const session = batch, scope = activeScope;
+        const record = records.get(c.id);
+        // An excerpt can change in another file while the displayed document stays identical.
+        const data = c.owner === '.codex-review/state.json' && !record?.displayConflict && !record?.data.excerpt_files?.length
+            ? await currentFromRecords(c) : await current(c);
+        if (batch !== session || activeScope !== scope || !OPEN.has(data.edit.status) || data.edit.versions.at(-1) !== c.version)
+            throw new Error('审核批次或候选已变化，请重新打开；批注草稿仍保留。');
+        cleanBuffers(c, data.edit.file);
+        const shown = vscode.workspace.textDocuments.find(doc => doc.uri.scheme === 'file' && sameFile(doc.uri.fsPath, path.join(c.repo, data.edit.file)));
+        if (shown && shown.getText() !== data.source.text) throw new Error('编辑区正在同步磁盘内容，请待同步后重新点击；批注草稿仍保留。');
+        return data;
+    }
     async function saveNote(c, note, text) {
-        const data = await current(c);
-        const saved = await backend(c, ['feedback'], {id: c.id, version: c.version, side: note.side,
+        const session = batch, scope = activeScope;
+        const data = await currentForEdit(c);
+        const sourceRevision=crypto.createHash('sha256').update(data.source.text, 'utf8').digest('hex');
+        const ticket=c.owner === '.codex-review/state.json' && session && scope ? crypto.randomUUID() : undefined;
+        if (ticket) noteCommits.set(ticket,{c,session,scope,state:data.sha256,file:data.edit.file,sourceRevision});
+        let saved;
+        try {
+            saved = await backend(c, ['feedback'], {id: c.id, version: c.version, side: note.side,
+            ...(session ? {expected_session:session} : {}),
+            expected_source_revision:sourceRevision, ...(ticket ? {host_commit:ticket} : {}),
             start: note.start, end: note.end, quote: note.quote, text, ...(note.option ? {option: note.option} : {}),
             ...(note.purpose !== undefined ? {purpose:note.purpose} : {}),
             ...(note.display_context ? {display_context: note.display_context} : {}),
             ...(note.segments ? {segments:note.segments} : {}),
             ...(note.request_id ? {request_id: note.request_id, previous_text: note.previous_text, ...(note.previous_purpose !== undefined ? {previous_purpose:note.previous_purpose} : {})} : {})}, data.sha256);
-        updateSaved(c, saved);
+        } finally {
+            if (ticket) noteCommits.delete(ticket);
+        }
+        if (saved.card.diff_reused) restoreCardDiff(saved.card, data);
+        if (activeScope === scope && batch === session && records.get(c.id)?.c.version === c.version) updateSaved(c, saved);
         vscode.window.showInformationMessage(`${c.id} 批注已保存，原文和编号保留；尚未发送给 Agent。`);
         if (!saved.card.source_match) vscode.window.showWarningMessage('批注已保存，但原文随后发生变化；请核对并刷新，不会猜测重新定位。');
         return {id:c.id, version:saved.card.version, file:saved.card.edit.file, kind:saved.card.edit.kind, source:'requests', note:saved.request};
     }
     function updateSaved(c, saved) {
         ownerAfterWrite = saved.owner_text;
+        inspectedPacket = undefined;
         const previous = records.get(c.id);
         if (previous.c.version !== saved.card.version) for (const peer of records.values()) workbenchPDFStatus.delete(choiceKey(peer.c));
         const record = {...previous, c: {...c, version: saved.card.version}, data: {...saved.card, source: saved.card.source || previous.data.source}};
@@ -1551,11 +1614,11 @@ function createInlineReview(vscode, context, execute = run) {
         updateList();
         // Feedback changes only the embedded state. Rebase cached owner offsets
         // across that header's size change, without rereading/repainting its peers.
-        const offsets = new Map(), newLength = positions.codePointOffset(saved.owner_text, saved.owner_text.length);
         if (c.owner === '.codex-review/state.json') {
             workbench.sync(new Map(records), c);
             return;
         }
+        const offsets = new Map(), newLength = positions.codePointOffset(saved.owner_text, saved.owner_text.length);
         for (const [id, peer] of records) {
             const source = peer.data.source;
             if (peer.data.edit.file !== c.owner || source.text === saved.owner_text) continue;
@@ -1664,7 +1727,8 @@ function createInlineReview(vscode, context, execute = run) {
         visit(id);return files;
     }
     async function reusableAcceptanceState(run, items) {
-        const state=latestReviewState, scope=latestReviewScope;
+        const scope=latestReviewScope, visibleState=latestReviewState;
+        const state=inspectedPacket && inspectedPacket.scope===scope ? inspectedPacket.state : visibleState;
         if (run.owner!=='.codex-review/state.json' || !state || !scope || !sameFile(scope.repo,run.repo) ||
             scope.owner!==run.owner || state.session!==run.session || !state.acceptance_sources || !state.stage_sources) return;
         const sources=new Map();
@@ -1688,10 +1752,10 @@ function createInlineReview(vscode, context, execute = run) {
             const full=path.join(run.repo,file),doc=vscode.workspace.textDocuments.find(d=>d.uri.scheme==='file' && sameFile(d.uri.fsPath,full));
             if (!bytes || bytes.toString('utf8').replace(/^\uFEFF/,'')!==text || doc && (doc.isDirty || doc.getText()!==text)) return;
         }
-        if (latestReviewState!==state || latestReviewScope!==scope || batch!==run.session || activeScope?.owner!==run.owner ||
+        if (latestReviewState!==visibleState || latestReviewScope!==scope || batch!==run.session || activeScope?.owner!==run.owner ||
             !sameFile(activeScope.repo,run.repo)) return;
         const after=await read(owner);
-        if (!after || !after.equals(raw) || latestReviewState!==state || latestReviewScope!==scope || batch!==run.session) return;
+        if (!after || !after.equals(raw) || latestReviewState!==visibleState || latestReviewScope!==scope || batch!==run.session) return;
         return state;
     }
     function invalidAcceptanceDependency(state,id) {
@@ -1756,6 +1820,7 @@ function createInlineReview(vscode, context, execute = run) {
         const verify=()=>{if (!activeScope || !sameFile(activeScope.repo,run.repo) || activeScope.owner!==run.owner || batch!==run.session)
             throw new Error('项目或审核批次已变化；未接收任何项。');};
         return (async()=>{
+            let releaseRefresh;
             try {
                 const checkCancelled=()=>{if(run.cancelled) {const error=new Error(run.cancelled);error.cancelled=true;throw error;}};
                 // A cancelled read-only wait can yield its turn, but never bypass the prior write.
@@ -1763,6 +1828,7 @@ function createInlineReview(vscode, context, execute = run) {
                 if (previous?.after) for (const row of run.entries) advanceOwnAcceptance(row,previous.before,previous.after);
                 verify();if (uncertainBatches.has(uncertaintyKey(run))) throw new Error('上一批结果尚未确认；请在审核页点击“核对刚才这批”。本批未执行。');
                 let items=run.entries.map(row=>({...row.item,option:row.item.option || 'A'}));
+                releaseRefresh = workbench.deferDecisionRefresh(items[0], items, run.session);
                 let fresh=previous?.after;
                 if (fresh && (fresh.session!==run.session || crypto.createHash('sha256').update(await fs.readFile(path.join(run.repo,run.owner))).digest('hex')!==fresh.sha256)) fresh=undefined;
                 if (!fresh) fresh=await reusableAcceptanceState(run,items);
@@ -1820,6 +1886,7 @@ function createInlineReview(vscode, context, execute = run) {
                 throw error;
             }
             finally {
+                releaseRefresh?.();
                 writingAcceptances.delete(run);for(const row of run.entries) clearIntent(row);queueChanged();
                 if (workbench.active && records.has(workbench.active.id) && !pdfNavigation(workbench.active,batch)) followReviewPDF(workbench.active);
             }
@@ -2001,7 +2068,7 @@ function createInlineReview(vscode, context, execute = run) {
         },
         previewColorMarks: (c, option) => backend(c, ['preview-color-marks', '--id', c.id, '--version', c.version, '--option', option]),
         save: (c, option, after, colorSourceRevision) => exclusive(async () => {
-            const data = await current(c);
+            const data = await currentForEdit(c);
             const saved = await backend(c, ['edit-option', '--id', c.id, '--version', c.version, '--option', option], {after, ...(colorSourceRevision ? {color_source_revision:colorSourceRevision} : {})}, data.sha256);
             const chosen = selectedOption(c);
             updateSaved(c, saved);
@@ -2293,8 +2360,9 @@ function createInlineReview(vscode, context, execute = run) {
         const text = data.source?.text ?? await fs.readFile(path.join(c.repo, data.edit.file), 'utf8');
         if (/^\s*\\documentclass\b/m.test(text)) return path.join(c.repo, data.edit.file);
         const files = await vscode.workspace.findFiles(new vscode.RelativePattern(c.repo, '**/*.tex'), EXCLUDE);
-        const roots = [];
-        for (const file of files) if (/^\s*\\documentclass\b/m.test(await fs.readFile(file.fsPath, 'utf8'))) roots.push({label: path.relative(c.repo, file.fsPath), file: file.fsPath});
+        const roots = (await Promise.all(files.map(async file =>
+            /^\s*\\documentclass\b/m.test(await fs.readFile(file.fsPath, 'utf8'))
+                ? {label: path.relative(c.repo, file.fsPath), file: file.fsPath} : undefined))).filter(Boolean);
         return (roots.length === 1 ? roots[0] : await vscode.window.showQuickPick(roots, {placeHolder: '选择实际所属的可编译主文档'}))?.file;
     }
     const allPDFOpen = new Map(), allPDFUpdate = new Map();
@@ -3149,7 +3217,39 @@ function createInlineReview(vscode, context, execute = run) {
             }
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
-    require('./plugin_control').registerReview(context,async (root,operation)=>{
+    require('./plugin_control').registerReview(context,async (root,operation,hasAuthority)=>{
+        if (operation.method==='commit_note') {
+            const pending=noteCommits.get(operation.ticket);
+            if (!pending) throw new Error('批注提交凭据已失效；未保存。');
+            noteCommits.delete(operation.ticket);
+            const {c,session,scope,state,file,sourceRevision}=pending, disk=require('node:fs');
+            if (!hasAuthority() || activeScope!==scope || batch!==session || !sameFile(root,c.repo) ||
+                scope.owner!==c.owner || records.get(c.id)?.c.version!==c.version || operation.state!==state ||
+                operation.file!==file || operation.source_revision!==sourceRevision || !Array.isArray(operation.checks))
+                throw new Error('批注提交期间审核上下文已变化；未保存。');
+            const {regular, sha, utf8, decode, replaceStateFile} = require('./review_host_transaction');
+            const rootPath = disk.realpathSync(root);
+            const owner = regular(rootPath, c.owner, '.json');
+            const source = regular(rootPath, file, '.tex');
+            cleanBuffers(c,file);
+            let checkedSource = false;
+            for (const item of operation.checks) {
+                if (!item || typeof item.file!=='string' || !/^[a-f0-9]{64}$/.test(item.sha256) || !['.tex','.txt','.md'].includes(path.extname(item.file).toLowerCase())) throw new Error('批注核对文件无效。');
+                const target = regular(rootPath, item.file);
+                const raw = disk.readFileSync(target);
+                const doc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && sameFile(d.uri.fsPath, target));
+                if (sha(raw) !== item.sha256 || doc && (doc.isDirty || doc.getText() !== utf8(raw)))
+                    throw new Error('批注来源或编辑区已变化；未保存。');
+                if (sameFile(target, source)) checkedSource = sha(utf8(raw)) === sourceRevision;
+            }
+            if (!checkedSource) throw new Error('批注正文版本无法确认；未保存。');
+            const raw = decode(operation.final);
+            const final = JSON.parse(utf8(raw));
+            if (final.session!==session || final.edits?.[c.id]?.versions?.at(-1)!==c.version || !hasAuthority()) throw new Error('批注状态或宿主资格已变化；未保存。');
+            if (sha(disk.readFileSync(owner)) !== state) throw new Error('审核状态已变化；未保存批注。');
+            // Python holds the writer. Keep the editor checks and atomic rename in this host turn.
+            return replaceStateFile(owner, raw, config().get('pythonPath','python'));
+        }
         if (operation.method==='chapter_index') {
             if (!activeScope || !sameFile(activeScope.repo,root) || activeScope.owner!=='.codex-review/state.json' ||
                 !latestReviewState || latestReviewState.session!==batch) return null;

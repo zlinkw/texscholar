@@ -21,7 +21,7 @@ function createReviewListView(vscode, context, actions) {
     const list={
         get selection(){return selection;},set selection(value){selection=value;selected=value[0]?.id;},
         get current(){return selected;},
-        get message(){return message;},set message(value){message=value;render();},
+        get message(){return message;},set message(value){message=value;},
         set description(value){if(view)view.description=value;},
         async reveal(item, options={}) {selected=item.id;if(!options.preserveSelection)selection=[item];const parents=[];for(let p=item.parent;p;p=p.parent)parents.push(p.id);view?.webview.postMessage({type:'reveal',id:item.id,parents});},
         clearCurrent(){if(selected!==undefined){selected=undefined;view?.webview.postMessage({type:'selection',id:undefined});}},
@@ -97,10 +97,18 @@ function html() {
       current.selected=id;
       visibleRows.get(id)?.classList.add('selected');
     }
-    function draw(m){current=m;document.getElementById('message').textContent=m.message;const old=document.activeElement?.dataset?.id,scroll=document.scrollingElement.scrollTop;tree.replaceChildren();visibleRows.clear();const seen=new Set();
-      function add(items,level){for(const [index,item] of items.entries()){seen.add(item.id);if(!known.has(item.id)&&item.expandable)expanded.add(item.id);const row=document.createElement('div');visibleRows.set(item.id,row);row.className='row'+(item.id===m.selected?' selected':'');row.dataset.id=item.id;row.dataset.key=item.key;row.tabIndex=0;row.setAttribute('role','treeitem');row.setAttribute('aria-level',level);if(item.expandable)row.setAttribute('aria-expanded',expanded.has(item.id));if(item.checked!==undefined){row.setAttribute('aria-checked',String(item.checked));row.setAttribute('data-vscode-context',JSON.stringify({webviewSection:'reviewItem',rowKey:item.key}));}
+    function draw(m){current=m;document.getElementById('message').textContent=m.message;const old=document.activeElement?.dataset?.id,scroll=document.scrollingElement.scrollTop,previous=new Map(visibleRows);visibleRows.clear();const seen=new Set();
+      function add(items,level){for(const [index,item] of items.entries()){seen.add(item.id);if(!known.has(item.id)&&item.expandable)expanded.add(item.id);
+      const existing=previous.get(item.id),last=level===3&&index===items.length-1,open=!!item.expandable&&expanded.has(item.id);
+      const prior=existing?.rendered;
+      if(prior && existing.dataset.key===item.key && prior.level===level && prior.last===last && prior.open===open &&
+        ['expandable','checked','label','tooltip','description'].every(field=>prior.item[field]===item[field])){
+        visibleRows.set(item.id,existing);existing.classList.toggle('selected',item.id===m.selected);
+        if(open)add(item.children,level+1);continue;
+      }
+      const row=document.createElement('div');visibleRows.set(item.id,row);row.rendered={level,last,open,item};row.className='row'+(item.id===m.selected?' selected':'');row.dataset.id=item.id;row.dataset.key=item.key;row.tabIndex=0;row.setAttribute('role','treeitem');row.setAttribute('aria-level',level);if(item.expandable)row.setAttribute('aria-expanded',expanded.has(item.id));if(item.checked!==undefined){row.setAttribute('aria-checked',String(item.checked));row.setAttribute('data-vscode-context',JSON.stringify({webviewSection:'reviewItem',rowKey:item.key}));}
       if(level===3){const branch=document.createElement('span');branch.className='branch'+(index===items.length-1?' last':'');branch.setAttribute('aria-hidden','true');row.appendChild(branch);}
-      row.style.paddingLeft=((level-1)*16)+'px';row.title=item.tooltip||'';const twist=document.createElement('span');twist.className='twisty';twist.textContent=item.expandable?(expanded.has(item.id)?'▾':'▸'):'';twist.onclick=e=>{e.stopPropagation();if(item.expandable){expanded.has(item.id)?expanded.delete(item.id):expanded.add(item.id);draw(m);}};row.appendChild(twist);
+      row.style.paddingLeft=((level-1)*16)+'px';row.title=item.tooltip||'';const twist=document.createElement('span');twist.className='twisty';twist.textContent=item.expandable?(expanded.has(item.id)?'▾':'▸'):'';twist.onclick=e=>{e.stopPropagation();if(item.expandable){expanded.has(item.id)?expanded.delete(item.id):expanded.add(item.id);draw(current);}};row.appendChild(twist);
       if(item.checked!==undefined){const box=document.createElement('input');box.type='checkbox';box.checked=item.checked;box.tabIndex=-1;box.setAttribute('aria-label','选择 '+item.label);box.onclick=e=>e.stopPropagation();box.onkeydown=e=>e.stopPropagation();box.onchange=()=>api.postMessage({type:'check',key:item.key,checked:box.checked});row.appendChild(box);}
       const label=document.createElement('span');label.className='label';label.textContent=item.label;row.appendChild(label);if(item.description){const d=document.createElement('span');d.className='description';d.textContent=item.description;row.appendChild(d);}
       const activate=e=>{
@@ -108,9 +116,13 @@ function html() {
         api.postMessage({type:'activate',key:item.key,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey,visible});
       };
       row.onclick=activate;
-      row.onkeydown=e=>{const all=[...tree.querySelectorAll('[role=treeitem]')],i=all.indexOf(row);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[Math.max(0,Math.min(all.length-1,i+(e.key==='ArrowDown'?1:-1)))]?.focus();}else if(e.key==='ArrowLeft'){e.preventDefault();if(item.expandable&&expanded.has(item.id)){expanded.delete(item.id);draw(m);}else for(let j=i-1;j>=0;j--)if(Number(all[j].getAttribute('aria-level'))<level){all[j].focus();break;}}else if(e.key==='ArrowRight'&&item.expandable){e.preventDefault();if(!expanded.has(item.id)){expanded.add(item.id);draw(m);}else all[i+1]?.focus();}else if(e.key===' '&&item.checked!==undefined){e.preventDefault();api.postMessage({type:'check',key:item.key,checked:!item.checked});}else if(e.key==='Enter'){e.preventDefault();activate(e);}};
-      tree.appendChild(row);if(item.expandable&&expanded.has(item.id))add(item.children,level+1);}}
-      add(m.rows,1);known=seen;document.scrollingElement.scrollTop=scroll;visibleRows.get(old)?.focus({preventScroll:true});}
+      row.onkeydown=e=>{const all=[...tree.querySelectorAll('[role=treeitem]')],i=all.indexOf(row);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[Math.max(0,Math.min(all.length-1,i+(e.key==='ArrowDown'?1:-1)))]?.focus();}else if(e.key==='ArrowLeft'){e.preventDefault();if(item.expandable&&expanded.has(item.id)){expanded.delete(item.id);draw(current);}else for(let j=i-1;j>=0;j--)if(Number(all[j].getAttribute('aria-level'))<level){all[j].focus();break;}}else if(e.key==='ArrowRight'&&item.expandable){e.preventDefault();if(!expanded.has(item.id)){expanded.add(item.id);draw(current);}else all[i+1]?.focus();}else if(e.key===' '&&item.checked!==undefined){e.preventDefault();api.postMessage({type:'check',key:item.key,checked:!item.checked});}else if(e.key==='Enter'){e.preventDefault();activate(e);}};
+      if(open)add(item.children,level+1);}}
+      add(m.rows,1);known=seen;
+      for(const [id,row] of previous)if(visibleRows.get(id)!==row)row.remove();
+      let cursor=tree.firstChild;
+      for(const row of visibleRows.values()){if(row===cursor)cursor=cursor.nextSibling;else tree.insertBefore(row,cursor);}
+      document.scrollingElement.scrollTop=scroll;const focused=visibleRows.get(old);if(focused&&focused!==document.activeElement)focused.focus({preventScroll:true});}
     window.addEventListener('message',e=>{
       const m=e.data;
       if(m.type==='rows')draw(m);

@@ -7,6 +7,8 @@ from review_blocks import MARKER, index
 UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 REFERENCE = re.compile(r'\\TSExcerpt\s*\{([^{}\r\n]+)\}\s*\{(' + UUID + r')\}')
 VERBATIM = {'verbatim', 'verbatim*', 'lstlisting', 'minted'}
+REFERENCE_OR_LITERAL = re.compile(r'\\(?:TSExcerpt|verb|begin\{(?:' +
+                                  '|'.join(re.escape(name) for name in sorted(VERBATIM)) + r')\})')
 
 
 def safe_source(name):
@@ -48,6 +50,9 @@ def commands(text):
             pos += 1
 
 def references(text):
+    # The lexer also diagnoses unfinished verbatim regions in sources without excerpts.
+    if not REFERENCE_OR_LITERAL.search(text):
+        return []
     rows = []
     for pos, command in commands(text):
         if command != r'\TSExcerpt':
@@ -125,20 +130,22 @@ def resolve(text, read, locate=None):
     return result
 
 
-def protect(text, start, end, replacement):
+def protect(text, start, end, replacement, spans=None):
     """Keep every reference slot unchanged when editing surrounding prose."""
     from review_blocks import changes
-    slots = references(text)
-    if any(max(start, row['start']) < min(end, row['end']) and
-           not (start <= row['start'] and row['end'] <= end) or
-           start == end and row['start'] < start < row['end'] for row in slots):
+    if spans is None:
+        spans = [(r['start'], r['end']) for r in references(text)]
+    if any(max(start, a) < min(end, b) and not (start <= a and b <= end) or
+           start == end and a < start < b for a, b in spans):
         raise ValueError('编辑范围不能切断摘录引用。')
-    inside = [row for row in slots if start <= row['start'] and row['end'] <= end]
-    if [row['reference'] for row in references(replacement)] != [row['reference'] for row in inside]:
+    inside = [(a,b) for a,b in spans if start <= a and b <= end]
+    if [row['reference'] for row in references(replacement)] != [text[a:b] for a,b in inside]:
         raise ValueError('解释编辑不能创建、删除或修改摘录引用；请使用摘录入口。')
+    if not inside:
+        return
     for a, b, _ in changes(text[start:end], replacement):
-        for row in inside:
-            x, y = row['start'] - start, row['end'] - start
+        for lo, hi in inside:
+            x, y = lo - start, hi - start
             if max(a, x) < min(b, y) or a == b and x < a < y:
                 raise ValueError('解释编辑不能改动摘录引用槽。')
 
@@ -148,7 +155,7 @@ def prepare_build(document):
     from pathlib import Path
     from review_archive import list_sources, plain_file
     from review_pdf import source_graph
-    from source_review import Review, Conflict
+    from source_review import Review, Conflict, read_snapshot_bytes
     document = Path(document).resolve()
     if not document.suffix:
         document = document.with_suffix('.tex')
@@ -193,7 +200,7 @@ def prepare_build(document):
             raise Conflict('摘录支持文件含人工修改，请先核对：' + name)
     # Compilation itself never holds this lock. Only publish a current maintenance copy.
     with review.writer_lock():
-        if review.state_path.read_bytes() != review.raw or any(plain_file(root, name.as_posix()).read_bytes() != raw for name, raw in sources.items()):
+        if read_snapshot_bytes(review.state_path) != review.raw or any(plain_file(root, name.as_posix()).read_bytes() != raw for name, raw in sources.items()):
             raise Conflict('源码或审核状态在编译准备期间变化，请重新编译。')
         for name, raw in styles.items():
             path = plain_file(root, name)

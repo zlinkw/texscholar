@@ -204,7 +204,7 @@ async function execute(vscode, context, root, operation, hasAuthority) {
     if (operation.action==='review') {
         const handler=reviewHandlers.get(context);
         if (!handler) throw new Error('审核宿主尚未就绪。');
-        return handler(root,operation);
+        return handler(root,operation,hasAuthority);
     }
     if (operation.action==='read_settings') return {project:root,settings:Object.keys(properties).map(read)};
     if (operation.action==='update_setting') {

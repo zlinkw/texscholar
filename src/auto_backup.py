@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from source_review import Review, Conflict, digest, body, backup_ledger_lock
+from source_review import Review, Conflict, digest, body, backup_ledger_lock, read_snapshot_bytes
 from review_checkpoint import source_text
 
 
@@ -168,7 +168,7 @@ def saved_sources(root, names, git_exe, overrides=None):
                 raise Conflict('备份不处理链接：' + name)
         if path.exists() and not path.is_file():
             raise Conflict('备份不处理特殊文件：' + name)
-        originals[name] = path.read_bytes() if path.exists() else None
+        originals[name] = read_snapshot_bytes(path) if path.exists() else None
     owners = []
     for folder, directories, leaves in os.walk(root, followlinks=False):
         directories[:] = [name for name in directories if name not in ('.git', '.codex-review', '.latex-build', 'clean_dir', 'node_modules', '.semantic-researcher-overleaf')
@@ -180,7 +180,7 @@ def saved_sources(root, names, git_exe, overrides=None):
             name = path.relative_to(root).as_posix()
             raw = originals.get(name)
             if raw is None:
-                raw = path.read_bytes()
+                raw = read_snapshot_bytes(path)
             if b'% CODEX-REVIEW-DATA ' in raw:
                 owners.append(name)
                 originals.setdefault(name, raw)
@@ -222,7 +222,7 @@ def saved_sources(root, names, git_exe, overrides=None):
         raw = (overrides or {}).get(name, originals[name])
         text = MARKER.sub('', text)
         files[name] = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
-    if anchor_review and anchor_review.state_path.read_bytes() != anchor_review.raw:
+    if anchor_review and read_snapshot_bytes(anchor_review.state_path) != anchor_review.raw:
         raise SavedSourceChanged('摘录定位在备份期间变化；未创建提交。')
     return originals, files
 
@@ -305,7 +305,7 @@ def saved_commit(root, git_exe, spec, storage=None):
     def unchanged():
         for name, original in originals.items():
             path = root / name
-            if (path.read_bytes() if path.exists() else None) != original:
+            if (read_snapshot_bytes(path) if path.exists() else None) != original:
                 raise SavedSourceChanged('备份期间源码发生变化：' + name)
     def capture_review():
         unchanged()
@@ -344,7 +344,7 @@ def saved_commit(root, git_exe, spec, storage=None):
                         except (Conflict, ValueError, KeyError):
                             continue
                     accepted[id_] = edit['versions'][-1]
-                if r.state_path.read_bytes() != r.raw:
+                if read_snapshot_bytes(r.state_path) != r.raw:
                     raise SavedSourceChanged('备份期间审核状态发生变化。')
                 unchanged()
                 return {'session':r.state['session'], 'accepted':accepted,

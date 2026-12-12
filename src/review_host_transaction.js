@@ -171,7 +171,7 @@ async function applyTransaction(vscode, registry, root, generation, expectedStat
     return {files:files.map(item => item.relative)};
 }
 
-function finishTransaction(root, expectedState, commit, finalEncoded) {
+function finishTransaction(root, expectedState, commit, finalEncoded, python) {
     const current = intent(root, expectedState, commit);
     const finalRaw = decode(finalEncoded), finalState = JSON.parse(utf8(finalRaw));
     const expected = {...current.state}; delete expected.transaction;
@@ -183,11 +183,23 @@ function finishTransaction(root, expectedState, commit, finalEncoded) {
     for (const item of current.resources) if (!item.exists || !fs.readFileSync(item.file).equals(item.after))
         throw new Error('摘录支持文件已变化：' + item.relative);
     if (!fs.readFileSync(current.statePath).equals(current.stateRaw)) throw new Error('事务状态已变化。');
-    const temporary = current.statePath + '.write-' + crypto.randomUUID();
+    return replaceStateFile(current.statePath, finalRaw, python);
+}
+
+function replaceStateFile(statePath, finalRaw, python = 'python') {
+    const temporary = statePath + '.write-' + crypto.randomUUID();
     const fd = fs.openSync(temporary,'wx');
     try {fs.writeFileSync(fd,finalRaw); fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
-    fs.renameSync(temporary, current.statePath);
+    try {
+        fs.renameSync(temporary, statePath);
+    } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM','EACCES','EBUSY'].includes(error.code)) throw error;
+        // The validated temporary already contains the final bytes. Keep the
+        // editor authority check and publication in the same synchronous turn.
+        require('node:child_process').execFileSync(python, ['-I','-B',path.join(__dirname,'review_state_io.py'),temporary,statePath],
+            {windowsHide:true, stdio:['ignore','pipe','pipe']});
+    }
     return {sha256:sha(finalRaw)};
 }
 
-module.exports = {applyTransaction, finishTransaction, regular, decode, utf8, sha};
+module.exports = {applyTransaction, finishTransaction, replaceStateFile, regular, decode, utf8, sha};
