@@ -2704,6 +2704,7 @@ class MCP(unittest.TestCase):
             folder.mkdir(parents=True)
             (root / 'package.json').write_text(json.dumps({'version': version}), encoding='utf-8')
             server = folder / 'mcp_server.py'
+            (folder / 'editor_actions.json').write_bytes((src / 'editor_actions.json').read_bytes())
             # Observe module imports and actual runtime publication without polling.
             probe = f"""import sys, os
 with open({str(log)!r}, 'a', encoding='utf-8') as stream:
@@ -2805,6 +2806,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
             (directory / 'package.json').write_text(json.dumps({'version': version}), encoding='utf-8')
             server = directory / 'src' / 'mcp_server.py'
             server.parent.mkdir()
+            (server.parent / 'editor_actions.json').write_bytes((src / 'editor_actions.json').read_bytes())
             server.write_text(probe + before + (src / 'mcp_server.py').read_text(encoding='utf-8') + '\n' + after, encoding='utf-8')
             return json.dumps({'registrations': str(registrations), 'server': str(server), 'version': version})
 

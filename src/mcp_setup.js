@@ -60,6 +60,15 @@ const TASKS = [
     {id:'selection', label:'仅加入当前选区上下文', goal:'读取指定选区及必要上下文，按我随后提供的目标工作；仅添加上下文不授权改写。'},
     {id:'custom', label:'自定义任务'}
 ];
+async function approveTask(vscode, preview) {
+    if (vscode.window.createWebviewPanel)
+        return require('./library_review').approve(vscode,'核对写作任务',preview,'确认加入');
+    return await vscode.window.showInformationMessage(preview,{modal:true},'确认加入') === '确认加入';
+}
+function libraryGoal(scope,project,goal) {
+    return JSON.stringify({scope,project,expected_plugin_version:require('../package.json').version}) + '\n' +
+        (goal.trim() || '等我说明具体变更目标和材料后再处理。');
+}
 async function chooseLibraryTask(vscode, folders) {
     const scope = await vscode.window.showQuickPick([
         {id:'personal', label:'个人资源库', description:'仅在本机生效'},
@@ -83,9 +92,9 @@ async function chooseLibraryTask(vscode, folders) {
     const request = goal.trim() || '等我说明具体变更目标和材料后再处理。';
     const preview = ['建库 · ' + scope.label, ...roots, request, '目标：' + destination.label,
         '仅准备交接说明，不自动发送。变更须在 VS Code 中另行确认。'].join('\n\n');
-    if (await vscode.window.showInformationMessage(preview, {modal:true}, '确认加入') !== '确认加入') return;
+    if (!await approveTask(vscode,preview)) return;
     return {taskKind:'library', roots, destination,
-        goal:JSON.stringify({scope:scope.id, project:roots[0], expected_plugin_version:require('../package.json').version}) + '\n' + request};
+        goal:libraryGoal(scope.id,roots[0],request)};
 }
 async function chooseTask(context, vscode, readRoles) {
     const previous = context.globalState.get('paperTaskKind');
@@ -261,10 +270,42 @@ async function chooseTask(context, vscode, readRoles) {
         '目标：' + destination.label, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),
         '论文资料和批注由 MCP 按需读取；确认后可能登记连接。仅加入输入区或复制，不自动发送，也不接收修改。'].join('\n\n');
-    const answer = await vscode.window.showInformationMessage(preview,
-        {modal:true}, '确认加入');
-    if (answer !== '确认加入') return;
+    if (!await approveTask(vscode,preview)) return;
     return {goal, roots:[folder.uri.fsPath], readRequest, taskKind:task.id, destination, verify:response?.verify, materialEntries:chosenMaterials, materialOrder:materialReferences, roles:{status:roles.status, authority:roles.authority, files:roles.files}};
+}
+const taskHosts = new WeakMap();
+async function prepareTask(vscode, context, root, task, hasAuthority) {
+    const {mode, scope='personal', goal='', destination='preview', ids, scopes, reference_templates, evidence_scopes, material_order} = task;
+    if (!['preview','manual','codex','codex-new'].includes(destination) || typeof goal !== 'string' ||
+        !['draft','revise','library'].includes(mode)) throw new Error('写作任务或交接方式无效。');
+    const request={taskKind:mode,roots:[root],destination:{id:destination}};
+    if (mode==='library') {
+        if (!['personal','source','project'].includes(scope) || ids || scopes || evidence_scopes || material_order || reference_templates !== undefined)
+            throw new Error('请核对建库范围。');
+        if (scope!=='project') request.roots=[];
+        request.goal=libraryGoal(scope,request.roots[0],goal);
+    } else {
+        if (task.scope !== undefined || (reference_templates !== undefined && (mode!=='revise' || typeof reference_templates!=='boolean')) ||
+            !!ids===!!scopes || (ids && (material_order || evidence_scopes || !Array.isArray(ids) || ids.length!==1 ||
+                typeof ids[0]!=='string' || !/^(?:[1-9]\d*|[a-z]+)$/.test(ids[0]))) ||
+            (scopes && (!Array.isArray(scopes) || !scopes.length || (scopes.length>1 && !material_order))))
+            throw new Error('请选择一个准确的候选、光标、选区或章节。');
+        request.readRequest={project:root,mode,projection:'compact',...(ids?{ids}:{scopes}),
+            ...(material_order?{material_order}:{}),...(evidence_scopes?{evidence_scopes}:{}),
+            ...(mode==='draft'?{draft:{profile:'method_experiment'}}:reference_templates?{reference_templates:true}:{})};
+        request.goal=[TASKS.find(t=>t.id===mode).goal,goal.trim()].filter(Boolean).join('\n');
+    }
+    const text=await taskRequest(request.goal, request.roots, false, undefined, request.readRequest, mode);
+    if (destination==='preview') return {status:'preview',text};
+    const label={manual:'打开本地附件',codex:'加入 Codex 输入区','codex-new':'加入 Codex 新聊天'}[destination];
+    if (!await approveTask(vscode,label+'，不自动发送。\n\n'+text)) return {status:'cancelled'};
+    request.verify=async()=>{
+        if (!vscode.workspace.isTrusted || !hasAuthority()) throw new Error('写作宿主已变化，未交接。');
+    };
+    await request.verify();
+    const deliver=taskHosts.get(context);
+    if (!deliver) throw new Error('写作宿主尚未就绪。');
+    return deliver({},request);
 }
 function activate(context, vscode = require('vscode'), dependencies = {}) {
     let chain = Promise.resolve();
@@ -600,12 +641,11 @@ with HostSession(sys.argv[3]) as host:
                 await vscode.commands.executeCommand(type.id==='background'?'localLatex.paperBackground':'localLatex.personalPrompts');
         } catch(error) {vscode.window.showErrorMessage('资料迁移未完成：'+error.message);}
     }));
-    context.subscriptions.push(vscode.commands.registerCommand('localLatex.startPaperTask', async (options = {}) => {
-        try {
+    async function deliver(options, prepared) {
             const setup = options.setup === true;
             if (!vscode.workspace.isTrusted) throw new Error('请先信任本地 LaTeX 工作区。');
             if (options.goal !== undefined && !(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) throw new Error('请先打开含 .tex 的本地论文项目。');
-            const selected = options.goal === undefined ? await chooseTask(context, vscode, dependencies.readRoles) : undefined;
+            const selected = prepared || (options.goal === undefined ? await chooseTask(context, vscode, dependencies.readRoles) : undefined);
             if (options.goal === undefined && !selected) return;
             if (selected?.verify) await selected.verify();
             const goal = options.goal ?? selected.goal;
@@ -644,6 +684,11 @@ with HostSession(sys.argv[3]) as host:
                 '任务、三方案入口' + (setup ? '与完整环境配置' : connectionError ? '与连接修复要求' : '') + '已合为一份说明：') + delivery.destination + '；请检查并自行发送。';
             if (connectionError) vscode.window.showWarningMessage(notice + ' MCP 尚未连接成功：' + connectionError);
             else vscode.window.showInformationMessage(notice + (connected?.restart_required ? ' 首次连接需重启 Codex，之后可再用本入口准备任务；不必分别配置或复制规则。' : ' 未修改全局 SKILL。'));
+            return {status:'prepared',file,destination:destination.id,connection_error:connectionError,sent:false};
+    }
+    taskHosts.set(context,deliver);
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.startPaperTask', async (options = {}) => {
+        try {return await deliver(options);
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
     context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => queued(false).catch(error => vscode.window.showErrorMessage(error.message))));
@@ -651,5 +696,5 @@ with HostSession(sys.argv[3]) as host:
     context.subscriptions.push(watcher, watcher.onDidCreate(file => {if (file.scheme === 'file' && !/(?:^|[\\/])(?:\.git|\.codex-review|\.latex-build|node_modules|clean_dir)(?:[\\/]|$)/.test(file.fsPath)) return queued(false).catch(error => vscode.window.showErrorMessage(error.message));}));
     return {ready: queued(false).catch(error => vscode.window.showErrorMessage('TeXScholar MCP 登记失败：' + error.message)), register: queued};
 }
-module.exports = {activate, taskRequest, chooseTask, TASKS,
+module.exports = {activate, taskRequest, chooseTask, prepareTask, TASKS,
     get launcher() {return require('node:fs').readFileSync(path.join(__dirname, 'mcp_launcher.py'), 'utf8');}};

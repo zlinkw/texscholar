@@ -7,8 +7,23 @@ const path = require('node:path');
 const {createInlineReview, markedWords, displayText, summary, deletionPreview} = require('./inline_review');
 const disposable = () => ({dispose() {}});
 const fileWatcher = () => ({dispose() {}, onDidChange: disposable, onDidCreate: disposable, onDidDelete: disposable});
+// Wait for real fixture reads instead of spinning through the checks while Windows
+// is still servicing the first read. Test-controlled gates stay outside this hook.
+const fixtureReads = new Set();
+const readFile = fs.promises.readFile;
+test.before(() => {
+    fs.promises.readFile = async function (...args) {
+        const read = readFile.apply(this, args);
+        fixtureReads.add(read);
+        try {return await read;} finally {fixtureReads.delete(read);}
+    };
+});
+test.after(() => {fs.promises.readFile = readFile;});
 async function waitUntil(predicate) {
-    for(let i=0;i<1000 && !predicate();i++) await new Promise(resolve=>setImmediate(resolve));
+    for(let i=0;i<1000 && !predicate();i++) {
+        if (fixtureReads.size) await Promise.allSettled([...fixtureReads]);
+        else await new Promise(resolve=>setImmediate(resolve));
+    }
     assert(predicate());
 }
 const {view, locateDisplay} = require('./review_positions');
@@ -1377,6 +1392,18 @@ test('clicking a review note only switches review selection and never requests P
     await f.handlers.get(second.command.command)(second.command.arguments[0]);
     assert.equal(f.ui.workbench.active.id,'2');
     assert(!f.backendCalls.some(call=>call.args.some(arg=>String(arg).endsWith('review_pdf.py'))));
+});
+
+test('MCP sees an external candidate revision before the owner watcher fires',async()=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    const {execute}=require('./plugin_control');
+    const list=()=>execute(f.vscode,f.context,f.root,{action:'review',method:'list'},()=>true);
+    const owner=path.join(f.root,'.codex-review','state.json');
+    f.cardsTransform=packet=>({...packet,sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(owner)).digest('hex')});
+    assert.equal((await list()).items[0].version,'v1');
+    f.data.version='v2';f.edit.versions.push('v2');
+    fs.writeFileSync(owner,'{"revision":2}','utf8');
+    assert.equal((await list()).items[0].version,'v2');
 });
 
 test('MCP opens only an exact editor review identity without PDF follow', async () => {

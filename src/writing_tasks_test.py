@@ -10,6 +10,41 @@ from writing_tasks import host_command
 
 
 class WritingTasks(unittest.TestCase):
+    def test_pending_list_and_stale_diff_precede_confirmation(self):
+        a, b = self.propose('first'), self.propose('second')
+        query = dict(scope='personal', kind='proposal', limit=1)
+        page = self.server.call('library_query', query)
+        self.assertEqual(page['remaining'], 1)
+        self.assertEqual(dict(page['items'][0], plugin_version=page['plugin_version']), b)
+        self.confirm(a)
+        with self.assertRaises(Conflict):
+            self.server.call('library_query', dict(query, cursor=page['cursor']))
+        remaining = self.server.call('library_query', query)['items']
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]['status'], 'stale')
+        self.assertEqual(self.server.call('library_change',dict(scope='personal', action='request_apply',
+                         proposal_id=b['proposal_id']))['conflicts'],remaining[0]['conflicts'])
+        for result in (self.server.call('library_query',dict(operation_id='second')),
+                       host_command(self.root, dict(action='diff',proposal_id=b['proposal_id']))):
+            self.assertEqual(result['status'],'stale')
+            self.assertIn('concept method',result['conflicts'])
+        with self.assertRaises(Conflict):
+            self.confirm(b)
+
+    def test_scoped_editor_requests_are_not_arbitrary_commands(self):
+        with patch('writing_tasks.ask_host', return_value={'status':'cancelled'}) as host:
+            for name, extra in [('request_editor_action',dict(action='writing_library')),
+                                ('prepare_writing_task',dict(mode='revise',scopes=[dict(file='main.tex',quote='The model is strong and fast.')])),
+                                ('request_review_feedback',dict(target={'id':'3'},note=dict(side='original',
+                                    start=0,end=0,quote='',text='Explain.')))]:
+                result=self.server.call(name,dict(project=str(self.root),**extra))
+                self.assertEqual(result['status'],'cancelled')
+            self.assertEqual(host.call_count,3)
+            for op in ['workbench.action.closeWindow','__proto__','constructor']:
+                with self.assertRaises(Conflict):
+                    self.server.call('request_editor_action',dict(project=str(self.root),action=op))
+            self.assertEqual(host.call_count,3)
+
     apply = mcp_test.MCP.apply
     review = mcp_test.MCP.review
 

@@ -2373,6 +2373,8 @@ function createInlineReview(vscode, context, execute = run) {
         toolbar: () => vscode.workspace.getConfiguration('localLatex').inspect('reviewToolbar')?.globalValue,
         saveToolbar: value => vscode.workspace.getConfiguration('localLatex').update('reviewToolbar', value, vscode.ConfigurationTarget.Global),
         style, records, read: c => currentFromRecords(c, false), readNext: c => currentFromRecords(c, false), selection: selectedOption,
+        decisionStatus: c => latestReviewScope && sameFile(c.repo, latestReviewScope.repo) &&
+            latestReviewScope.owner === c.owner ? latestReviewState?.edits[c.id]?.status : undefined,
         activeChanged: (c, followPDF = true) => selectReviewItem(c, true, followPDF),
         modeChanged: () => {
             updateList();
@@ -3665,12 +3667,35 @@ function createInlineReview(vscode, context, execute = run) {
         await startup;
         if (operation.method==='accept_options') return delegatedAcceptance(root,operation,hasAuthority);
         if (!activeScope || !sameFile(activeScope.repo,root)) throw new Error('指定项目不是当前审核项目，请先打开该项目审核。');
+        // A tool call can arrive before the file watcher delivers the writer's change.
+        const scope = activeScope;
+        await refreshChain;
+        if (scope !== activeScope) throw new Error('审核项目已切换，请重新读取。');
+        if (await changedSinceRender([path.join(scope.repo, scope.owner)])) {
+            if (busy || scope !== activeScope) throw new Error('审核状态同步中，请重新读取。');
+            await refresh(scope);
+        }
+        if (hasAuthority?.() === false || scope !== activeScope || busy ||
+            Object.entries(latestReviewState?.edits || {}).some(([id, edit]) =>
+                OPEN.has(edit.status) && records.get(id)?.c.version !== edit.versions.at(-1)))
+            throw new Error('审核项与编辑器尚未同步，请核对未保存的文件并重新读取。');
         if (operation.method==='list') return {project:root,session:batch,owner:activeScope.owner,items:[...records.values()].map(row=>({id:row.c.id,version:row.c.version,file:row.data.edit.file,status:row.data.edit.status}))};
         const target=operation.target;
         if (!target || target.session!==batch || target.owner!==activeScope.owner) throw new Error('审核目标批次或归属已变化。');
         const row=records.get(target.id);
         if (!row || row.c.version!==target.version) throw new Error('审核项版本已变化，请重新读取。');
         const c={...row.c,session:batch};
+        if (operation.method === 'feedback') {
+            const note = operation.note;
+            if (!note?.text?.trim() || (note.request_id && typeof note.previous_text !== 'string'))
+                throw new Error('请提供批注正文，编辑时需提供上一版批注原文。');
+            const approved = await require('./library_review').approve(vscode,
+                '确认保存作者批注 · ' + root + ' · ' + row.data.edit.file + ' · ' + c.id, note, '确认保存批注');
+            if (!approved) return {status:'cancelled'};
+            if (!hasAuthority() || scope !== activeScope || batch !== target.session ||
+                records.get(c.id)?.c.version !== c.version) throw new Error('审核上下文已变，未保存批注。');
+            return exclusive(async () => ({status:'completed', ...await saveNote(c, note, note.text)}));
+        }
         if (operation.method==='accept' || operation.method==='reject') {
             const action=operation.method==='accept'?'接收':'拒绝';
             if (busy) throw new Error('审核写入正在进行，请完成后重新读取。');

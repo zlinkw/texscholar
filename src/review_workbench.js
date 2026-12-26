@@ -558,12 +558,20 @@ function createWorkbench(vscode, context, services) {
             throw new Error('批注已保存，但加入 Agent 失败：' + error.message + '；可点“重试本项交接”，无需重复保存。');
         }
     }
+    function unavailableMessage() {
+        const state = services.decisionStatus?.(active);
+        const reason = state === 'accepted' ? '已接收并保存' : state === 'rejected' ? '已拒绝' :
+            loaded?.source_match === false ? '原文定位冲突，请核对位置' : '已不在当前待审列表，请刷新核对';
+        const next = [...lastRecords.values()].find(r => r.data.source_match !== false && !r.displayConflict);
+        return '第 ' + active.id + ' 项' + reason + '。' +
+            (next ? '可在论文评论中选择第 ' + next.c.id + ' 项继续。' : '可重新读取审核项。');
+    }
     function sendContent(translate = true) {
         if (!ready || !panel?.visible) return;
         post(packet()); post({type: 'backupStatus', ...services.backupStatus?.(active)}); post({type: 'configuration', ...configuration.status()});
         post({type: 'handoffRetry', available: !!handoffRetry && validHandoff(handoffRetry.c) && handoffRetry.session===services.session?.(active)});
         if (hasPending && pending && pending.c.version !== active.version && (dirty || noteDirty)) post({type: 'conflict', message: 'AI 已生成新版。未保存编辑仍保留；请保存到别处或放弃后载入最新。'});
-        if (!lastRecords.has(active.id)) post({type: 'unavailable', message: '当前项已处理或原文冲突；未覆盖任何未保存内容。'});
+        if (!lastRecords.has(active.id)) post({type: 'unavailable', message: unavailableMessage()});
         if (notice?.message) post(notice);
         if (translations.size) for (const item of translationItems(loaded)) {
             const entry = translations.get(translationKey(services.provider(), item));
@@ -739,7 +747,7 @@ function createWorkbench(vscode, context, services) {
             if (row && ['可撰写回复','回复待更新','正文待处理','正文审核中','回复审核中'].includes(row.phase))
                 post({type:'responsePhase', questionKey:row.key, questions:rows, unavailable:true,
                     message:questionPhaseMessage(row)});
-            else post({type: 'unavailable', message: '当前项已处理或原文冲突；未覆盖任何未保存内容。'});
+            else post({type: 'unavailable', message: unavailableMessage()});
             return;
         }
         if (next.c.version === active.version) {

@@ -8,6 +8,11 @@
 
 新增或调整功能时，在验收记录中逐项列出按钮位置、MCP 调用和两端实测结果。受宿主限制暂时无法对应时，记录缺口和原因。
 
+- **选择写作任务** 对应 `prepare_writing_task`。按模式传入精确范围或建库作用域。默认仅预览，选择交接目的地须经作者确认，不自动发送。
+- **资源库与逐句起稿** 复用 `library_query`、`library_change`、`read_context`、`render_draft`、`prepare_block` 和 `propose_options`。用 `kind=proposal` 列出待审及过期提案，按操作 ID 查询结果。确认时重新核对版本。
+- **审核页批注** 对应 `request_review_feedback`。按 `read_editor_review` 的批次、编号和版本定位，编辑时携带旧批注 ID 与原文。按作者确认结果核对 `read_feedback`。
+- 其余依赖当前选区或勾选项的按钮见 [受限操作清单](src/editor_actions.json)。`request_editor_action` 只允许清单中的操作，经作者确认后调用现有入口。`command_returned` 仅表示命令返回，须另行读取实际结果。
+
 ## 0.10.1 起稿段落的返修
 
 待审起稿转为自由返修时，沿用已有方案的段落分隔换行。接收后再修改时，以当前源文件为准。普通插入槽仍允许行内插入。

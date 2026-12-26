@@ -287,7 +287,7 @@ def dispatch(server, name, args, version):
     if not change and args.get('kind') == 'help':
         return {
             'scope':'personal (default), source (configured maintainer), project (registered project path)',
-            'query':'Omit kind for revision. Filter by ids, q, fields, limit, cursor. proposal_id for diff, operation_id for status.',
+            'query':'Omit kind for revision. Filter by ids, q, fields, limit, cursor. kind=proposal lists pending and stale proposals. proposal_id for diff, operation_id for status.',
             'propose':'action=propose, scope, expected_revision, unique operation_id, changes [{kind,id,op?:upsert|delete|reset,batch_group?,...full record}]. To subset instead pass proposal_id with include_groups or exclude_ids and a new operation_id.',
             'file':'Instead of changes, pass changes_file with one JSON array filename placed by the maintainer in the selected library inbox.',
             'confirm':'action=request_apply, scope, proposal_id and registered project, or confirm the ID in VS Code. Never assume author consent.',
@@ -316,13 +316,23 @@ def dispatch(server, name, args, version):
     if not isinstance(proposal, str) or not proposal.startswith(scope + '-'):
         raise Conflict('请核对提案作用域。')
     if not args.get('project'):
-        return {'status':'needs_confirmation','proposal_id':proposal,'next':'在 VS Code 运行“确认资源库变更”并输入此 ID。'}
+        result = store.diff(proposal)
+        if result['status'] != 'pending':
+            result.pop('changes')
+            return result
+        return {'status':'needs_confirmation','proposal_id':proposal,'next':'在资源库与逐句起稿的提案审批中核对并确认。'}
     root, _ = server.project(args['project'])
     return ask_host(root, {'action':'confirm_library_change','proposal_id':proposal})
 
 
 def host_command(storage, args):
     # Only the local editor invokes apply, after showing an immutable diff.
+    if args['action'] == 'tool':
+        from mcp_server import Server
+        if args['name'] not in ('library_query','library_change','read_context','render_draft',
+                                'prepare_block','propose_options','rework_options'):
+            raise Conflict('不支持的写作面板操作。')
+        return Server(Path(storage)/'mcp-workspaces').call(args['name'], args['params'])
     proposal = args['proposal_id']
     store = resources(storage, proposal.startswith('source-'))
     if args['action'] == 'diff':

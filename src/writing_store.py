@@ -374,6 +374,17 @@ def _scope(proposal_id):
     return _string(proposal_id, 'proposal_id').partition('-')[0]
 
 
+def _review_status(db, proposal, revision):
+    if proposal['status'] == 'pending' and proposal['revision'] != revision:
+        changes = proposal.get('changes')
+        if changes is None:
+            changes = _proposal(db, proposal['scope'], proposal['proposal_id'], True)['changes']
+        proposal.update(status='stale', current_revision=revision,
+                        conflicts=[f"{c['kind']} {c['id']}" for c in changes
+                                   if c['before'] != _get(db, c['kind'], c['id'])])
+    return proposal
+
+
 def page(args, revision):
     limit = args.get('limit', 50)
     if type(limit) is not int or limit <= 0 or limit >= 2**63:
@@ -456,10 +467,10 @@ class WritingStore:
                                     (_string(args['operation_id'], 'operation_id'),)).fetchone()
                 if not record:
                     raise Conflict('该作用域中找不到操作。')
-                return _proposal(db, scope, record[0])
+                return _review_status(db, _proposal(db, scope, record[0]), revision)
             result = dict(scope=scope, revision=revision)
             if 'proposal_id' in args:
-                result = _proposal(db, scope, args['proposal_id'], details=True)
+                result = _review_status(db, _proposal(db, scope, args['proposal_id'], details=True), revision)
                 changes = result['changes']
                 if 'batch_group' in args:
                     changes = [c for c in changes if c['batch_group'] == args['batch_group']]
@@ -467,6 +478,12 @@ class WritingStore:
                 result['changes'] = changes[offset:offset + limit]
                 total = len(changes)
                 count = len(result['changes'])
+            elif args.get('kind') == 'proposal':
+                rows = db.execute('SELECT proposal_id FROM proposals WHERE applied IS NULL ORDER BY rowid DESC').fetchall()
+                limit, offset, identity = page(args, [revision, [r[0] for r in rows]])
+                result['items'] = [_review_status(db, _proposal(db, scope, key), revision)
+                                   for key, in rows[offset:offset + limit]]
+                total, count = len(rows), len(result['items'])
             elif 'kind' in args:
                 limit, offset, identity = page(args, revision)
                 rows, total = _search(db, args['kind'], args, (limit, offset))
@@ -498,7 +515,7 @@ class WritingStore:
             if previous:
                 if previous[1] != request:
                     raise Conflict('operation_id 已用于其他变更。')
-                return _proposal(db, scope, previous[0])
+                return _review_status(db, _proposal(db, scope, previous[0]), revision)
             if args.get('expected_revision') != revision:
                 raise Conflict(f'库修订已变，请先读取 {revision}。')
             changes = _changes(db, args, packaged)
@@ -516,8 +533,8 @@ class WritingStore:
 
     def diff(self, proposal_id):
         scope = _scope(proposal_id)
-        with self._open(scope) as (db, _, _):
-            return _proposal(db, scope, proposal_id, details=True)
+        with self._open(scope) as (db, revision, _):
+            return _review_status(db, _proposal(db, scope, proposal_id, details=True), revision)
 
     def apply(self, proposal_id, expected_revision):
         scope = _scope(proposal_id)

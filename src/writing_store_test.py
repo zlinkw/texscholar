@@ -86,7 +86,9 @@ class WritingResources(unittest.TestCase):
         self.assertNotEqual(chosen['proposal_id'], original['proposal_id'])
         self.store.apply(chosen['proposal_id'], chosen['revision'])
         self.assertEqual(self.store.rows('concept'), [concept()])
-        self.assertEqual(self.store.query(dict(operation_id='all')), original)
+        current = self.store.query(dict(operation_id='all'))
+        self.assertEqual(current, dict(original, status='stale', conflicts=['concept net'],
+                                       current_revision=self.store.query({})['revision']))
 
     def test_combined_lookup_and_pagination_are_revision_bound(self):
         self.commit('all', paragraph())

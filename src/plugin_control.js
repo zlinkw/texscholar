@@ -51,6 +51,31 @@ async function execute(vscode, context, root, operation, hasAuthority) {
     if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
     const folder=(vscode.workspace.workspaceFolders||[]).find(item=>item.uri.scheme==='file' && require('./tools').samePath(item.uri.fsPath,root));
     if (!folder) throw new Error('指定项目不属于当前宿主。');
+    if (operation.action==='prepare_writing_task' || operation.action==='request_editor_action') {
+        if (!hasAuthority()) throw new Error('编辑器宿主资格已失效。');
+        if (operation.action==='prepare_writing_task')
+            return require('./mcp_setup').prepareTask(vscode, context, root, operation.task, hasAuthority);
+        const actions=require('./editor_actions.json');
+        if (!Object.hasOwn(actions,operation.button)) throw new Error('不支持的编辑器操作。');
+        const command='localLatex.'+actions[operation.button];
+        const title=require('../package.json').contributes.commands.find(item=>item.command===command).title;
+        const editor=vscode.window.activeTextEditor, version=editor?.document.version;
+        const selection=editor?.selection;
+        const check=()=>{
+            if (!vscode.workspace.isTrusted || !hasAuthority() || editor!==vscode.window.activeTextEditor ||
+                editor?.document.version!==version || (selection && !selection.isEqual(editor.selection)) ||
+                (editor?.document.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(editor.document.uri)!==folder) ||
+                (vscode.workspace.workspaceFolders.length>1 && !editor))
+                throw new Error('请先在目标项目中选定要操作的文件和范围。');
+        };
+        check();
+        const choice=await vscode.window.showQuickPick([{label:'取消'},{label:'执行 · '+title,run:true}],
+            {title:'MCP 请求使用当前窗口的按钮',placeHolder:editor?.document.uri.fsPath||root});
+        if (!choice?.run) return {status:'cancelled'};
+        check();
+        const result=await vscode.commands.executeCommand(command);
+        return {status:result?.status||'command_returned',button:operation.button};
+    }
     if (operation.action === 'confirm_library_change')
         return require('./library_review').confirm(vscode,context,operation.proposal_id,hasAuthority);
     if (operation.action === 'confirm_term_patch') {

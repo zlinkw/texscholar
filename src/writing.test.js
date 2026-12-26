@@ -320,6 +320,20 @@ test('writing mode and optional template references belong only to the selected 
     assert.match(await packet(library), /"project":"\/paper"[\s\S]*action=patch/);
 });
 
+test('MCP previews use the same scope and writing protocol without delivery',async()=>{
+    const {prepareTask}=require('./mcp_setup');
+    const prepare=task=>prepareTask({}, {}, 'D:/fixture',task,()=>true);
+    const draft=await prepare({mode:'draft',ids:['3']});
+    assert.equal(draft.status,'preview');
+    assert.match(draft.text,/render_draft/);
+    assert.match(draft.text,/"ids":\["3"\]/);
+    assert.match((await prepare({mode:'revise',scopes:[{file:'sample.tex',quote:'exact'}],reference_templates:true})).text,/"reference_templates":true/);
+    const personal=await prepare({mode:'library',scope:'personal'});
+    assert.match(personal.text,/action=propose/);
+    assert(!personal.text.includes('fixture'));
+    await assert.rejects(prepare({mode:'draft',ids:['0']}),/候选/);
+});
+
 test('task choices retain exact selection, project identity and distinct instructions', async () => {
     const {chooseTask, taskRequest} = require('./mcp_setup');
     const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};

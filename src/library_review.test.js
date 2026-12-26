@@ -4,6 +4,39 @@ const assert = require('node:assert/strict');
 const review = require('./library_review');
 const terminology = require('./terminology');
 
+test('persistent approval shows a final receipt and cannot apply a stale proposal',async t=>{
+    const context={globalStorageUri:{fsPath:'fixture'}};
+    const calls=[];
+    let state='stale', receive, close, panel;
+    const vscode={ViewColumn:{Active:1},workspace:{isTrusted:true,getConfiguration:()=>({get:()=>''})},window:{
+        createWebviewPanel(){return panel={visible:true,onDidDispose(fn){close=fn;},webview:{onDidReceiveMessage(fn){receive=fn;}}};}
+    }};
+    t.mock.method(require('./tools'),'discover',()=>({found:{pythonPath:'fixture'}}));
+    t.mock.method(require('./backup'),'run',async (_py,_args,_root,input)=>{
+        calls.push(JSON.parse(input).action);
+        return JSON.stringify({status:calls.at(-1)==='diff'?state:'applied',revision:'rev',changes:['</pre><script>']});
+    });
+    assert.equal((await review.confirm(vscode,context,'personal-1')).status,'stale');
+    assert.equal(panel,undefined);
+    state='pending';
+    const first=review.confirm(vscode,context,'personal-1');
+    await new Promise(setImmediate);close();
+    assert.equal((await first).status,'cancelled');
+    const second=review.confirm(vscode,context,'personal-1');
+    await new Promise(setImmediate);
+    assert.match(panel.webview.html,/&lt;script&gt;/);
+    receive('approve');receive('approve');
+    assert.equal((await second).status,'applied');
+    assert.match(panel.webview.html,/已应用/);
+    assert.doesNotMatch(panel.webview.html,/id="approve"/);
+    assert.deepEqual(calls,['diff','diff','diff','apply']);
+});
+
+test('each additional MCP button maps to a declared TeXScholar action',()=>{
+    const ids=new Set(require('../package.json').contributes.commands.map(c=>c.command));
+    for(const name of Object.values(require('./editor_actions.json')))assert(ids.has('localLatex.'+name),name);
+});
+
 test('library changes need a visible, live preview and explicit editor confirmation', async t => {
     let provider, command, choice, closed, trusted = true;
     const calls = [];

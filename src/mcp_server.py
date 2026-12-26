@@ -115,7 +115,23 @@ SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'respo
         'protected_terms': {'type':'array', 'items':STRING, 'description':'Only exact terms the author explicitly requires to preserve.'},
         'fact_evidence': {'type':'array', 'items':FACT_EVIDENCE}}
 LIBRARY = {key:STRING for key in ('project','expected_plugin_version','scope','operation_id','proposal_id')}
+EDITOR_ACTIONS = json.loads((HERE/'editor_actions.json').read_text(encoding='utf-8'))
+REVIEW_TARGET = schema({key:STRING for key in ('owner','session','id','version')}, ['owner','session','id','version'])
+NOTE = schema({'side':{'type':'string','enum':['original','candidate']}, 'option':{'type':'string','enum':['A','B','C']},
+               'start':{'type':'integer','minimum':0}, 'end':{'type':'integer','minimum':0}, 'quote':STRING, 'text':STRING,
+               'request_id':STRING, 'previous_text':STRING, 'previous_purpose':STRING, 'purpose':STRING},
+              ['side','start','end','quote','text'])
 TOOLS = [
+    ('prepare_writing_task', 'Prepare the same scoped task as the writing assistant. Preview by default. Delivery requires author confirmation and never sends. Use scopes for source, cursor or section, ids for a candidate, scope for library. Project identifies the host only for personal/source tasks.',
+     schema({**BASE, 'mode':{'type':'string','enum':['draft','revise','library']}, 'goal':STRING,
+             'ids':STRINGS,'scopes':SCOPES,'evidence_scopes':EVIDENCE_SCOPES,'material_order':MATERIAL_ORDER,
+             'reference_templates':{'type':'boolean'},
+             'scope':{'type':'string','enum':['personal','source','project']},
+             'destination':{'type':'string','enum':['preview','manual','codex','codex-new']}}, ['project','mode']), False),
+    ('request_editor_action', 'Request a named TeXScholar button in the registered window. Uses the active selection or checked rows after author confirmation. command_returned is dispatch only. Never infer a save, export or decision from dispatch.',
+     schema({**BASE,'action':{'type':'string','enum':list(EDITOR_ACTIONS)}},['project','action']),False),
+    ('request_review_feedback', 'Ask the author to save an exact annotation in VS Code. Use Unicode offsets and quote. Provide option for candidate, request_id and previous_text for edits. Never sends to an agent.',
+     schema({**BASE,'target':REVIEW_TARGET,'note':NOTE},['project','target','note']),False),
     ('library_query', 'Read personal (default), project or source revision. kind=help for fields. Query IDs, groups or proposal differences.',
      schema({**LIBRARY, **{k:STRING for k in ('kind','profile','section','role','slot','group','parent','from_slot','to_slot','from_id','to_id','concept','form','q','batch_group','cursor')},
              'ids':STRINGS, 'fields':STRINGS, 'limit':{'type':'integer'}}), True),
@@ -790,6 +806,29 @@ class Server:
                 raise Conflict('请先读取并提供当前个人资料身份。')
             return {**write_personal(self.registrations.parent, args.get('profile_id'), args.get('revision'), args.get('entries')), 'plugin_version':VERSION}
         root, git = self.project(args['project'])
+        if name in ('prepare_writing_task', 'request_editor_action', 'request_review_feedback'):
+            from writing_tasks import ask_host
+            contract = next(t[2] for t in TOOLS if t[0] == name)
+            if set(args) - contract['properties'].keys() or set(contract['required']) - args.keys():
+                raise Conflict('请核对操作参数。')
+            if name == 'request_review_feedback':
+                note = args['note']
+                if not isinstance(note, dict) or set(note) - NOTE['properties'].keys() or set(NOTE['required']) - note.keys():
+                    raise Conflict('请提供批注的精确原文、位置和内容。')
+                operation = dict(action='review', method='feedback', target=args['target'], note=note)
+            elif name == 'request_editor_action':
+                if args['action'] not in EDITOR_ACTIONS:
+                    raise Conflict('未知编辑器操作。')
+                operation = dict(action=name, button=args['action'])
+            else:
+                if args['mode'] in ('draft', 'revise'):
+                    read = {key:value for key,value in args.items() if key in READ}
+                    packet = self.call('read_context', read)
+                    if 'ids' in args and any(packet['context'].get('items', {}).get(key, {}).get('status') not in PENDING
+                                             for key in args['ids']):
+                        raise Conflict('请指定当前批次的待审候选。')
+                operation = dict(action=name, task={key:value for key,value in args.items() if key not in BASE})
+            return {**ask_host(root, operation), 'plugin_version':VERSION}
         if name == 'check_plugin_updates':
             from update_check import latest
             release=latest()

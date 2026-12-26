@@ -2,7 +2,7 @@
   "name": "latex-writing-tools",
   "displayName": "TeXScholar · 本地论文写作与审核",
   "publisher": "local-research",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "本地 LaTeX 写作、逐处审核、批注返修、完整审核 PDF 与私有 GitHub 备份；自动配置，适配 Windows 11 / macOS。",
   "license": "MIT",
   "engines": {
@@ -479,6 +479,11 @@
         "title": "AI 论文助手：选择写作任务（起稿、修改、建库）",
         "category": "TeXScholar",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "localLatex.writingLibrary",
+        "title": "资源库与逐句起稿",
+        "category": "TeXScholar"
       },
       {
         "command": "localLatex.confirmLibraryChange",
