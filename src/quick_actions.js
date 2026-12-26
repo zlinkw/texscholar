@@ -22,7 +22,8 @@ const GROUPS = [
         ['备份已接收论文修改','localLatex.finishReview']
     ]},
     {label:'资料与设置', actions:[
-        ['AI 论文助手','localLatex.startPaperTask'],
+        ['AI 论文助手 · 起稿、修改、建库','localLatex.startPaperTask'],
+        ['确认资源库变更','localLatex.confirmLibraryChange'],
         ['复制 AI 协作配置提示词','localLatex.copyAISetupPrompt'],
         ['当前论文背景','localLatex.paperBackground'],
         ['当前论文术语库','localLatex.projectTerminology'],

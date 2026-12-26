@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', 'menu_commands.js', 'quick_actions.js',
+           'library_review.js', 'writing_tasks.py', 'writing_store.py', 'draft_engine.py',
            'pdf_viewer.js', 'pdf_viewer_client.js', 'pdf_marks.js', 'pdf_text_marks.js',
            'chktex_actions.js', 'chktex_messages.js', 'chktex_filter.py', 'inline_review.js', 'review_list_view.js', 'review_positions.js', 'candidate_panel.js', 'review_pdf.py', 'review_translate.py', 'review_translation.js', 'tools.js',
            'setup.js', 'questions.js', 'writing.js', 'ai_setup.js', 'review_style.js', 'pdf_navigation.js', 'writing-guide.md', 'question-linking-guide.md', 'writing-presets.json',
@@ -20,6 +21,10 @@ RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', '
            'mcp_launcher.py', 'mcp_session.py', 'mcp_runtime.py', 'mcp_clients.py', 'mcp_version.js', 'updates.js', 'update_check.py', 'ai_context.py', 'chapter_index.py', 'review_state_io.py', 'reference_context.py', 'paper_background.py', 'final_review.py', 'final_review_requirements.js', 'final_review_report.js', 'final_review_skill.js')
 
 
+if (ROOT / 'src' / 'writing.sqlite').is_file():
+    RUNTIME += ('writing.sqlite',)
+
+
 def archive_bytes(files):
     stream = io.BytesIO()
     # Store the small text resources without compressor-version differences
@@ -28,7 +33,7 @@ def archive_bytes(files):
         for name, raw in sorted(files.items()):
             # Normalize text to Git's canonical line endings; preserve binary
             # tutorial screenshots and bundled font resources byte for byte.
-            if not name.endswith(('.png', '.woff2')):
+            if not name.endswith(('.png', '.woff2', '.sqlite')):
                 raw = raw.replace(b'\r\n', b'\n')
             entry = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
             entry.compress_type = zipfile.ZIP_STORED
@@ -64,6 +69,7 @@ def build(output):
 <Default Extension="png" ContentType="image/png"/>
 <Default Extension="svg" ContentType="image/svg+xml"/><Default Extension="css" ContentType="text/css"/><Default Extension="woff2" ContentType="font/woff2"/>
 <Default Extension="py" ContentType="text/x-python"/><Default Extension="md" ContentType="text/markdown"/><Default Extension="sty" ContentType="text/x-tex"/>
+<Default Extension="sqlite" ContentType="application/vnd.sqlite3"/>
 <Default Extension="code-snippets" ContentType="application/json"/><Default Extension="vsixmanifest" ContentType="text/xml"/>
 </Types>'''
     files = {'extension/package.json': (ROOT / 'package.json').read_bytes(),
@@ -90,6 +96,7 @@ def build(output):
     sources.update(vendor)
     sources.update({'src/' + name: (ROOT / 'src' / name).read_bytes() for name in RUNTIME})
     for name in ('terminology.test.js', 'terminology_test.py', 'review_archive.py', 'review_host_test_support.py', 'review_host_edit.test.js', 'review_host_registry.test.js',
+                 'library_review.test.js', 'writing_tasks_test.py', 'writing_store_test.py', 'draft_engine_test.py',
                  'review_host_transaction.test.js', 'review_host_legacy.test.js', 'native_review_test.py', 'source_review_test.py', 'review_color_marks_test.py', 'mcp_test.py', 'review_pdf_test.py', 'review_pdf_batch_test.py', 'review_translate_test.py',
                  'document_roles_test.py', 'review_facts_test.py', 'review_excerpts_test.py', 'review_option_migration_test.py', 'review_header_migration_test.py', 'document_roles.test.js', 'inline_review.test.js', 'agent_handoff.test.js', 'candidate_panel.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'extension.test.js',
                  'core.test.js', 'backup.test.js', 'export_groups.test.js', 'preferences_ui.test.js', 'preferences_transfer.test.js', 'menu_commands.test.js', 'quick_actions.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'writing.test.js', 'pdf_navigation.test.js', 'review_list_view.test.js', 'final_review_requirements.test.js', 'final_review_report.test.js', 'final_review_skill.test.js', 'final_review_test.py'):

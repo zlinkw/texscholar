@@ -5,3 +5,4 @@
 *.md text eol=lf
 *.code-snippets text eol=lf
 *.woff2 binary
+*.sqlite binary

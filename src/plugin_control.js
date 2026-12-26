@@ -51,6 +51,13 @@ async function execute(vscode, context, root, operation, hasAuthority) {
     if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
     const folder=(vscode.workspace.workspaceFolders||[]).find(item=>item.uri.scheme==='file' && require('./tools').samePath(item.uri.fsPath,root));
     if (!folder) throw new Error('指定项目不属于当前宿主。');
+    if (operation.action === 'confirm_library_change')
+        return require('./library_review').confirm(vscode,context,operation.proposal_id,hasAuthority);
+    if (operation.action === 'confirm_term_patch') {
+        if (!hasAuthority()) throw new Error('审核宿主资格已失效。');
+        const accepted = await require('./library_review').approve(vscode, '请核对本篇术语变更 ' + root, operation.changes);
+        return {status:accepted && hasAuthority() ? 'confirmed' : 'cancelled'};
+    }
     if(operation.action==='task_materials'){
         if(!hasAuthority())throw new Error('审核宿主资格已失效；任务材料未读取或更改。');
         return require('./writing').manageMcpMaterial(vscode,root,operation);

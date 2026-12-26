@@ -21,6 +21,10 @@ class Publish(unittest.TestCase):
     def test_legacy_profile_and_candidate_runtime_dependencies_are_packaged(self):
         src = Path(__file__).resolve().parent.parent / 'src'
         for consumer, dependency in (('source_review.py', 'review_option_migration.py'),
+                                     ('main.js', 'library_review.js'),
+                                     ('mcp_server.py', 'writing_tasks.py'),
+                                     ('writing_tasks.py', 'writing_store.py'),
+                                     ('writing_tasks.py', 'draft_engine.py'),
                                      ('review_host_legacy.js', 'profile_transition_check.py'),
                                      ('profile_transition_check.py', 'review_header_migration.py'),
                                      ('mcp_setup.js', 'mcp_launcher.py'),
@@ -82,6 +86,9 @@ class Publish(unittest.TestCase):
         self.assertEqual(api.call_args.kwargs['method'], 'PATCH')
 
     def test_source_line_endings_and_annotated_tag_digests(self):
+        binary = b'SQLite format 3\x00\r\n\xff'
+        with zipfile.ZipFile(io.BytesIO(archive_bytes({'src/writing.sqlite':binary}))) as archive:
+            self.assertEqual(archive.read('src/writing.sqlite'),binary)
         canonical = archive_bytes({'source.tex': '中文\nBody.\n'.encode('utf-8')})
         self.assertEqual(canonical, archive_bytes({'source.tex': '中文\r\nBody.\r\n'.encode('utf-8')}))
         with zipfile.ZipFile(io.BytesIO(canonical)) as archive:

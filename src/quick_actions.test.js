@@ -15,6 +15,7 @@ test('full activation registers sidebar targets while background discovery is pe
     require('node:vm').runInNewContext(fs.readFileSync(require.resolve('./main'),'utf8'),{
         exports:module.exports, require:name=>{
             if(name==='vscode')return {window:{showErrorMessage:message=>errors.push(message)}};
+            if(name==='./library_review')return {register:(api,context)=>{assert(api.window && context.subscriptions);calls.push(name);}};
             if(name==='./pdf_viewer')return {activate(){calls.push(name);},get:()=>({bindReview(...args){bound=args;}})};
             if(!modules.has(name)) modules.set(name,{activate:(...args)=>{
                 calls.push(name);
@@ -29,7 +30,7 @@ test('full activation registers sidebar targets while background discovery is pe
     const result=await module.exports.activate({subscriptions:[]});
     assert.equal(result,inline);
     assert.deepEqual(bound,[inline.pdfReview,inline.warmPDFPages,inline.watchPDFTranslations,inline.closedPDFItems]);
-    for(const name of ['menu_commands','backup','questions','document_roles','mcp_setup','updates','writing','pdf_navigation','inline_review'])
+    for(const name of ['menu_commands','backup','questions','document_roles','library_review','mcp_setup','updates','writing','pdf_navigation','inline_review'])
         assert(calls.includes('./'+name));
     reject(Error('discovery failed'));
     await new Promise(resolve=>setImmediate(resolve));
@@ -51,7 +52,8 @@ test('activity bar actions route only to registered features while keeping the e
     for (const command of [
         'localLatex.prepareReviewBlock','localLatex.jumpQuestion','localLatex.openPluginSettings',
         'localLatex.resolveReviewHost','localLatex.migrateReviewState','localLatex.recoverReviewMigration','localLatex.confirmFileRoles',
-        'localLatex.connectCodex','localLatex.checkMCPVersion','localLatex.exportFinalPDF'
+        'localLatex.connectCodex','localLatex.checkMCPVersion','localLatex.exportFinalPDF',
+        'localLatex.startPaperTask','localLatex.confirmLibraryChange'
     ]) assert(actionIds.includes(command),`missing standalone sidebar action: ${command}`);
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
     assert(pkg.contributes.viewsContainers.activitybar.some(view=>view.id==='texscholarTools'));

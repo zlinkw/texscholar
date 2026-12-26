@@ -21,3 +21,5 @@ src/package.json
 /extension/
 /extensions-empty/
 /profile/
+writing-personal.sqlite*
+writing-source.sqlite*

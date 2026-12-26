@@ -1,5 +1,25 @@
 # 开发与平台验证
 
+## 0.10.0 三种任务与四个逻辑库
+
+沿用本机 stdio MCP 和 VS Code 审核宿主。初次升级刷新工具契约。日常任务只传本次模式，无全局开关。只读空库不会创建持久数据库。每次局部起稿在一个 SQLite 读事务中解析所选句位、连接与术语。不新增常驻服务或向量索引。
+
+### 建库维护
+
+- 通过 `library_query(kind=help)` 查字段。全局三库共用一套稳定的 `kind,id`。结构类型为 `profile`，默认 `method_experiment`。新增类型按 ID 登记，不增加工具。句位 `slot` 记录 section、group、role 和可选 order。多级 `variant` 用 parent 继承字段和条件，叶子写完整固定英文及 `{key}` 空位。跨句和跨段的 `link` 指定两侧句位及组、叶子或通配符，支持 allow、prefer、deny 和 when。全局 concept 记录规范名、别名及父概念，expression 按 concept、form 和适用条件区分表达。
+- 个人库为 VS Code 插件全局存储目录下的 `writing-library/writing-personal.sqlite`。仅存本地变更及提案，按 ID 覆盖只读发行包。升级冲突见 `library_query(scope=personal)` 的 conflicts。用 reset 恢复指定项的发行定义。需维护发布源时，由维护者在同目录 `maintainer.json` 填写 `{"workspace":"D:/path/to/maintenance"}`，指向独立的既有维护目录。MCP 无权指定该路径。发布源使用该目录中的 `writing-source.sqlite`，不参与用户的日常起稿。
+- 先查 revision，再以 `library_change(action=propose)` 提交 scope、expected_revision、唯一 operation_id 及 changes 数组。每项为完整 upsert 记录，也可用 delete 或个人 reset。多项依赖可以同批提交。大批量可将 UTF-8 JSON 数组直接放入所选库目录下的 `inbox`，改传 `changes_file` 单个文件名。查询支持 fields、ids、q、limit、cursor，返回 remaining。按 proposal_id 读取差异，可带 batch_group；按 operation_id 查结果，丢失回执不要重放。需部分确认时，以新 operation_id 传原 proposal_id 和 include_groups 或 exclude_ids，不再上传原数组。
+- 作者可用 VS Code 确认命令，也可在已登记项目由 `action=request_apply` 请求确认。用户未确认时不应用。版本变化后重新核对。发布前仅由维护者在源码的 src 目录用 Python 调用 `WritingStore(Path(维护目录), source_enabled=True).export_builtin(Path("writing.sqlite"))` 导出到尚不存在的新路径。类来自 writing_store，Path 来自 pathlib。打包只收录可选的 `src/writing.sqlite`，不带个人库、维护源或提案。当前版本没有预制数据。
+- `scope=project` 需要登记的 project。用 `action=patch` 和 expected_revision 按 id 浅合并，旧词条用返回的 entry 与新 id 绑定。forms 映射词形，concept 和 parents 关联对象。作者在编辑器查看局部差异并确认后，沿用原写锁、旧版本和未保存缓冲检查。完整替换仍须用 read_terminology 获取单独的 sha256。
+
+### 起稿与修改协议
+
+`read_context(mode=draft,projection=compact)` 在缺少句位时先给当前类型的句位目录。通过 draft.slots 按顺序请求一段，按需附带 section、group、previous、next、locked、facts、defined、used 和 bindings。previous、next 均为包含 slot 和 variant 的相邻边界。已知下文反向过滤后再应用前文可达性。按 collapsed 的 expand 或 term_page 的 next 补取。相同后继集合合并传输。已有段落路径只作来源提示，手改后一律按实际正文核对。
+
+新段落在安全位置创建 `prepare_block` 空槽，spec 带 mode=draft、kind=slot、start=end。预览用 `render_draft` 传 project、draft、context_revision 和有序 sentences。每句仅含 slot、variant、fills。术语引用 term 和可选 form、expression。phrase 只接受预设 choices，number、symbol、citation、reference 按类型校验。保存沿用原版本和审核字段，在 spec 传 mode、draft、context_revision，在各方案传 sentences。每个方案在写锁内重验渲染，选择与表达保留到审核记录，接收后保留所选定义。批量逐项返回回执，失败前已保存项不重放。
+
+修改用 mode=revise，方案传 after。旧稿不依赖库，可用 reference_templates 显式请求局部参考。待审起稿转自由返修后保留来源并标记 revised。紧凑读取按片段编号复用选区和证据，材料顺序保留原索引。只有同轮已读时才将 resources_receipt 作为 known_resources 回传。丢失上下文需补读。完整视图和旧客户端仍走已有契约。
+
 ## 0.9.131 三角色设置与模板起稿
 
 文件角色设置改为同一页的正文、回复信、原始审稿意见，选择对应文件后一次保存，编译入口默认同文件并允许修改或不编译。已保存的自定义入口、同文件多角色和同类多文件继续支持；辅助文件沿用原映射。空稿可以登记自身为编译入口，实际编译仍检查 LaTeX 源码。已确认角色直接供 AI 助手使用，不重复弹出角色核对。

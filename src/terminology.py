@@ -29,6 +29,7 @@ def read(root):
 def validate(data):
     if not isinstance(data, dict) or not isinstance(data.get('terms'), list):
         raise Conflict('术语库需要 terms 数组。')
+    seen = set()
     for term in data['terms']:
         if (not isinstance(term, dict) or not isinstance(term.get('preferred'), str)
                 or not term['preferred'].strip()
@@ -36,6 +37,18 @@ def validate(data):
                 or not isinstance(term.get('variants', []), list)
                 or any(not isinstance(value, str) for value in term.get('variants', []))):
             raise Conflict('词条需要非空 preferred；meaning、scope、source 为文字，variants 为文字数组。')
+        def valid(value):
+            return isinstance(value, str) and bool(value.strip()) and not re.search(r'[\r\n]', value)
+        if (any(not valid(term[k]) for k in ('id','concept') if k in term)
+                or not isinstance(term.get('parents', []), list)
+                or not all(map(valid, term.get('parents', [])))
+                or not isinstance(term.get('forms', {}), dict)
+                or any(not valid(k) or not valid(v) for k,v in term.get('forms', {}).items())):
+            raise Conflict('id、concept、parents 中的 ID 和 forms 的键值需要非空单行文字。')
+        if 'id' in term:
+            if term['id'] in seen:
+                raise Conflict('重复的本篇术语 ID：' + term['id'])
+            seen.add(term['id'])
         rule = term.get('author_rule')
         if rule is not None and (not isinstance(rule, dict) or type(rule.get('enforced')) is not bool
                 or not isinstance(rule.get('forbidden'), list) or not rule['forbidden']
@@ -45,6 +58,46 @@ def validate(data):
                 or not isinstance(rule.get('exceptions', []), list)
                 or any(not isinstance(value, str) or not value.strip() for value in rule.get('exceptions', []))):
             raise Conflict('author_rule 需要 enforced、正文或回复 roles、禁用词 forbidden 和可选 exceptions。')
+
+
+def patch(terms, changes):
+    """Merge by stable ID. A legacy entry needs an explicit one-based entry number to acquire an ID."""
+    if not isinstance(changes, list) or not changes:
+        raise Conflict('需要本篇术语增量 changes。')
+    rows = list(terms)
+    positions = {row['id']: i for i, row in enumerate(rows) if 'id' in row}
+    diff, seen = [], set()
+    for change in changes:
+        if not isinstance(change, dict) or not isinstance(change.get('id'), str) or change['id'] in seen:
+            raise Conflict('每条变更需有唯一 id。')
+        key = change['id']
+        seen.add(key)
+        pos = positions.get(key, len(rows))
+        if 'entry' in change:
+            entry = change['entry']
+            if (key in positions or type(entry) is not int or not 1 <= entry <= len(terms)
+                    or not rows[entry-1] or 'id' in rows[entry-1]):
+                raise Conflict('entry 只用于给无 ID 的现有术语分配 ID。')
+            pos = entry-1
+        old = rows[pos] if pos < len(rows) else None
+        if change.get('op') == 'delete':
+            if old is None or set(change) != {'op','id'}:
+                raise Conflict('移除现有词条只需 op 和 id。')
+            new = None
+        elif change.get('op', 'upsert') == 'upsert':
+            new = {**(old or {}), **{k:v for k,v in change.items() if k not in ('entry','op')}}
+        else:
+            raise Conflict('本篇术语只支持 upsert 和 delete。')
+        if old is None:
+            rows.append(new)
+        else:
+            rows[pos] = new
+        if old != new:
+            diff.append({'id':key, 'before':old, 'after':new})
+    result = [row for row in rows if row is not None]
+    validate({'terms':result})
+    check_author_rules_unchanged(terms, result)
+    return result, diff
 
 
 def protected_rules(terms):

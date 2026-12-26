@@ -18,6 +18,25 @@ function preferenceText(entry) {
     return [labels[entry.kind || entry.category],entry.text,entry.evidence && evidence[entry.evidence],entry.source && '来源：'+entry.source,entry.scope && '范围：'+entry.scope,entry.enabled===false && '已停用'].filter(Boolean).join(' · ');
 }
 async function taskRequest(goal, roots, setup, connection, readRequest, taskKind, materialOrder) {
+    if (taskKind === 'library') {
+        return ['# TeXScholar 建库', goal, connection,
+            '先用 texscholar MCP library_query 核对指定范围及修订，仅按作者提供的材料和要求用 library_change 提交按 ID 的差量。',
+            roots.length ? '用 action=patch，传 expected_revision 和 changes，由作者在 VS Code 中核对差异并确认。'
+                : '用 action=propose，展示提案编号和变更摘要，按需查询差异。由作者通过“确认资源库变更”核对并应用。',
+            '不得代为确认、改论文或自行学习其他资料。'
+        ].filter(Boolean).join('\n');
+    }
+    if (taskKind === 'draft' || taskKind === 'revise') {
+        return ['# TeXScholar 写作任务', goal, connection,
+            '先调用 texscholar MCP read_context，以下选区与上下文只用于定位。',
+            JSON.stringify({...readRequest, expected_plugin_version: require('../package.json').version}),
+            taskKind === 'draft'
+                ? '按段用 library_query 补取句位和模板，带 draft.slots 重读局部。新段用 prepare_block 建立 mode=draft 的空插入槽（kind=slot，start=end），已有待审起稿沿用原 ID。用 render_draft 核对整段后经 submit_options 提交，spec 带 mode=draft、draft、context_revision，各方案用 sentences，不传 after。缺模板、术语或连接时指出缺口，不能改为自由写稿。'
+                : '按现有审核流程提交完整自由文本，spec.mode=revise。返修保留原 ID 和基线，保留作者手改、批注及关联依赖。' +
+                    (readRequest.reference_templates ? '按需参考局部模板，可全部不用。' : '不查模板或衔接图。'),
+            '按 writing_guidance 核对事实、证据、术语和角色。仅生成待审候选，不直接改稿或接收。混合任务按目标分别读取和提交，新增完整段落用 draft，改已有文字用 revise。'
+        ].filter(Boolean).join('\n');
+    }
     const rules = setup ? await require('./ai_setup').buildPrompt() : ['discuss', 'selection'].includes(taskKind) ? '仅分析或提供上下文，不自动创建候选或修改正文。' : '候选保存前按 read_context 返回的 writing_guidance 核对并修正候选，作者决定是否接收。';
     return ['# TeXScholar AI 论文任务', '', '插件版本：' + require('../package.json').version,
         '首次 read_context 传 expected_plugin_version 为上方版本；按返回提示区分重新准备旧附件与重启旧 MCP 服务，不混用另一版本 CLI。旧服务缺少版本信息时先核对活动连接。', '', '本次任务：', goal.trim(), '', '当前工作区：', ...roots, '',
@@ -30,7 +49,10 @@ async function taskRequest(goal, roots, setup, connection, readRequest, taskKind
         '按需读取 read_feedback、read_personal_prompts 和 read_paper_background；查询当前论文要求可按 kinds=["constraints"] 筛选，历史资料按来源查询。作者约定按其来源及适用范围执行，待确认的候选意图不是已批准规则；写资料前读取完整内容。', rules].join('\n');
 }
 const TASKS = [
-    {id:'new-paper', label:'从模板开始写论文', goal:'从作者提供的模板或空稿开始撰写论文。先读取已确认的正文文件、模板结构、论文背景和已有证据，与作者确认研究问题、贡献、章节安排及首批撰写范围；已有明确计划则沿用。缺少材料时只询问必要信息，模板示例不作为研究事实，缺少证据的结论标为 unsupported 或 needs experiment，不编造实验结果与引用。保留模板导言区、文档类、宏、版式和现有人工内容；仅供参考的 template 文件不改写，写入作者选为正文的目标文件。通过插件 prepare_block 预览并建立外置插入槽 kind=slot、start=end，再用 before="" 的 propose_options/submit_options 逐段追加待审候选；替换模板示例或占位文字时使用精确原文的替换候选，不把示例混入新正文。不直接写正文、不手写定位注释或审核状态，无明确接收授权时不自动接收。新正文一句一行，段内不插空行。每次接收或人工保存后重新读取当前内容与位置，继续下一批；保留已接收和人工修改，避免重复追加。'},
+    {id:'draft', label:'起稿', goal:'按模板起草一个新段落，保留现有正文。'},
+    {id:'revise', label:'修改', goal:'自由修改现稿或返修待审候选，保留事实、术语和引用。'},
+    {id:'library', label:'建库', goal:'维护模板、衔接关系或术语，先预览变更再确认。'},
+    {id:'new-paper', label:'从模板开始写论文', goal:'从作者提供的模板或空稿开始撰写论文。先读取已确认的正文文件、模板结构、论文背景和已有证据，与作者确认研究问题、贡献、章节安排及首批撰写范围；已有明确计划则沿用。缺少材料时只询问必要信息，模板示例不作为研究事实，缺少证据的结论标为 unsupported 或 needs experiment，不编造实验结果与引用。保留模板导言区、文档类、宏、版式和现有人工内容；仅供参考的 template 文件不改写，写入作者选为正文的目标文件。新增完整段落时按目标用 read_context 传 mode=draft、projection=compact 和 draft，按需用 library_query 补取句位。通过插件 prepare_block 在 spec 中指定 mode=draft，预览并建立外置插入槽 kind=slot、start=end。用 render_draft 核对后，再用 before="" 的 propose_options/submit_options 逐段追加待审候选，spec 带 mode=draft、draft、context_revision，各方案用 sentences，不传 after。缺少可用模板、术语或连接时说明缺口，不降级为自由写稿。替换模板示例或占位文字时使用精确原文的替换候选，不把示例混入新正文。不直接写正文、不手写定位注释或审核状态，无明确接收授权时不自动接收。新正文一句一行，段内不插空行。每次接收或人工保存后重新读取当前内容与位置，继续下一批；保留已接收和人工修改，避免重复追加。'},
     {id:'polish', label:'润色已有文字', goal:'润色指定文字，保留原意、事实、术语与引用；按现有 A/B/C 审核流程提供候选，不自动接受。'},
     {id:'rewrite', label:'重写或补写内容', goal:'按指定位置和目标重写或补写；先查相关章节计划，事实或证据不足时说明缺口，不编造。'},
     {id:'response', label:'回复审稿意见', goal:'每次按精确问题调用 read_review_question 查关联，再用 read_context 按实际正文来源和范围读取最新现稿；区分已写入现稿与待审方案，不把设想称为已完成。关联不足如实说明，不猜测。正文和回复可联合或独立准备，默认由作者显式接收；已接收回复需更新时基于保存内容另建新编号，保留旧决定。'},
@@ -38,13 +60,43 @@ const TASKS = [
     {id:'selection', label:'仅加入当前选区上下文', goal:'读取指定选区及必要上下文，按我随后提供的目标工作；仅添加上下文不授权改写。'},
     {id:'custom', label:'自定义任务'}
 ];
+async function chooseLibraryTask(vscode, folders) {
+    const scope = await vscode.window.showQuickPick([
+        {id:'personal', label:'个人资源库', description:'仅在本机生效'},
+        {id:'project', label:'当前论文术语库', description:'仅对所选论文生效'},
+        {id:'source', label:'预制资源发布源', description:'仅限维护者已配置的工作区'}
+    ], {title:'选择建库范围', placeHolder:'仅准备建库任务，不会应用变更'});
+    if (!scope) return;
+    const roots = [];
+    if (scope.id === 'project') {
+        if (!folders.length) throw new Error('请先打开需要维护术语的本地论文项目。');
+        const folder = folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({placeHolder:'选择术语所属论文'});
+        if (!folder) return;
+        if (folder.uri.scheme !== 'file' || !(await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.tex'), EXCLUDE, 1)).length)
+            throw new Error('请选择含 .tex 的本地论文项目。');
+        roots.push(folder.uri.fsPath);
+    }
+    const goal = await vscode.window.showInputBox({title:'建库 · ' + scope.label, prompt:'输入本次变更目标，或留空后在聊天中说明'});
+    if (goal === undefined) return;
+    const destination = await require('./agent_handoff').chooseDestination(vscode, true);
+    if (!destination) return;
+    const request = goal.trim() || '等我说明具体变更目标和材料后再处理。';
+    const preview = ['建库 · ' + scope.label, ...roots, request, '目标：' + destination.label,
+        '仅准备交接说明，不自动发送。变更须在 VS Code 中另行确认。'].join('\n\n');
+    if (await vscode.window.showInformationMessage(preview, {modal:true}, '确认加入') !== '确认加入') return;
+    return {taskKind:'library', roots, destination,
+        goal:JSON.stringify({scope:scope.id, project:roots[0], expected_plugin_version:require('../package.json').version}) + '\n' + request};
+}
 async function chooseTask(context, vscode, readRoles) {
     const previous = context.globalState.get('paperTaskKind');
-    const choices = TASKS.map(item => ({...item, description: item.id === previous ? '上次使用' : undefined}));
+    const choices = TASKS.map(item => ({...item, description: item.id === previous ? '上次使用' : undefined,
+        detail:['draft','revise','library'].includes(item.id) ? item.goal : undefined}));
     choices.sort((a, b) => Number(b.id === previous) - Number(a.id === previous));
     const task = await vscode.window.showQuickPick(choices, {title:'AI 论文助手：选择任务', placeHolder:'只准备说明，不自动发送或修改论文'});
     if (!task) return;
     const folders = (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file');
+    if (task.id === 'library') return chooseLibraryTask(vscode, folders);
+    if (!folders.length) throw new Error('请先打开含 .tex 的本地论文项目。');
     const editor = vscode.window.activeTextEditor;
     const current = editor && vscode.workspace.getWorkspaceFolder(editor.document.uri);
     let folder = folders.length === 1 ? folders[0] : undefined;
@@ -82,8 +134,11 @@ async function chooseTask(context, vscode, readRoles) {
     const textSelection = inProject && ['discuss', 'selection'].includes(task.id) && /\.(?:txt|md)$/i.test(editor.document.uri.fsPath);
     const hasSelection = (latex || textSelection) && !editor.selection.isEmpty;
     const materialEntries=require('./writing').projectMaterials(folder.uri.fsPath);
+    const writingMode = task.id === 'draft' || task.id === 'revise';
     const scopes = [
         ...(hasSelection ? [{label:'当前选区', id:'selection', description:editor.document.uri.fsPath}] : []),
+        ...(writingMode && latex && !hasSelection ? [{label:'当前光标位置', id:'cursor', description:editor.document.uri.fsPath}] : []),
+        ...(writingMode ? [{label:'指定待审候选编号', id:'candidate'}] : []),
         ...(hasSelection && latex ? [{label:'选中引用键及指定定义来源', id:'references'}] : []),
         ...(materialEntries.length ? [{label:'本次任务材料清单', id:'materials', description:materialEntries.length+' 条'}] : []),
         {label:'选择文件中的章节', id:'section'},
@@ -92,7 +147,9 @@ async function chooseTask(context, vscode, readRoles) {
         {label:'稍后向 Agent 说明范围', id:'later'}
     ];
     if (task.id === 'selection' && !hasSelection && !materialEntries.length) throw new Error('请先在当前项目的 LaTeX、TXT 或 Markdown 文件中选中文字，再添加选区上下文。');
-    const scope = response || template ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
+    const ranges = writingMode ? scopes.filter(item=>['selection','cursor','candidate','section'].includes(item.id))
+        : task.id==='selection' ? scopes.filter(item=>['selection','materials'].includes(item.id)) : scopes;
+    const scope = response || template ? undefined : task.id === 'selection' && !materialEntries.length ? scopes[0] : await vscode.window.showQuickPick(ranges, {title:'选择任务范围', placeHolder:'不会自动读取整篇论文'});
     if (!scope && !response && !template) return;
     let readRequest = template ? {project:folder.uri.fsPath, ids:[], files:[template.file]} : response?.readRequest, chosenMaterials, chosenSection, chosenSectionLine, chosenReferences;
     const selectMaterials = async () => {
@@ -100,7 +157,13 @@ async function chooseTask(context, vscode, readRoles) {
             {canPickMany:true,title:'选择本次使用的材料',placeHolder:'未选择的材料保留在清单中'});
         return picked?.length ? materialEntries.filter(item=>picked.some(choice=>choice.item===item)) : undefined;
     };
-    if (scope?.id === 'selection') readRequest = require('./writing').selectedScope(editor, folder);
+    if (scope?.id === 'selection' || scope?.id === 'cursor') readRequest = require('./writing').selectedScope(editor, folder);
+    else if (scope?.id === 'candidate') {
+        const id = await vscode.window.showInputBox({title:'指定待审候选编号', prompt:'输入当前批次中的一个编号，例如 3 或 a',
+            validateInput:value=>/^(?:[1-9]\d*|[a-z]+)$/.test(value.trim()) ? undefined : '请输入正文数字编号或回复信小写字母编号。'});
+        if (!id) return;
+        readRequest = {project:folder.uri.fsPath, ids:[id.trim()]};
+    }
     else if (scope?.id === 'references') {
         if (editor.document.isDirty) throw new Error('当前文件有未保存的编辑，请先保存选中引用键。');
         const kind=await vscode.window.showQuickPick([{label:'文献键',kind:'citation'},{label:'标签',kind:'label'},{label:'宏名称',kind:'macro'}],{title:'选择引用类型'});
@@ -159,6 +222,19 @@ async function chooseTask(context, vscode, readRoles) {
         if (selectedFiles.some(file=>!file || path.isAbsolute(file) || file.split(path.sep).includes('..'))) throw new Error('所选文件不属于论文项目。');
         readRequest = {project:folder.uri.fsPath, files:selectedFiles.map(file=>file.split(path.sep).join('/'))};
     }
+    if (writingMode) {
+        readRequest.mode = task.id;
+        readRequest.projection = 'compact';
+        if (task.id === 'draft') readRequest.draft = {profile:'method_experiment'};
+        else {
+            const reference = await vscode.window.showQuickPick([
+                {label:'自由修改', description:'默认不查模板', use:false},
+                {label:'参考模板', description:'只查本次修改涉及的写法，可不用', use:true}
+            ], {title:'本次修改是否参考模板'});
+            if (!reference) return;
+            if (reference.use) readRequest.reference_templates = true;
+        }
+    }
     let extra = '';
     if (task.id !== 'custom') {
         const more = await vscode.window.showQuickPick([{label:'无需补充，继续', edit:false}, {label:'补充本次要求', edit:true}], {title:'是否补充要求'});
@@ -175,10 +251,12 @@ async function chooseTask(context, vscode, readRoles) {
     const destination = await require('./agent_handoff').chooseDestination(vscode, true);
     if (!destination) return;
     const selectedScope = readRequest?.scopes?.[0];
-    const range = response ? '精确问题与阶段：\n' + response.preview : chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, '选中原文：\n' + selectedScope.quote,
+    const range = response ? '精确问题与阶段：\n' + response.preview : chosenReferences ? '引用定义：\n'+chosenReferences.map(item=>`${item.kind} · ${item.key} · ${item.files.join('、')}`).join('\n') : chosenMaterials ? ['材料清单：\n'+materialOrder,sectionDescription].filter(Boolean).join('\n\n') : selectedScope?.section ? sectionDescription : selectedScope ? ['文件：' + selectedScope.file, scope?.id === 'cursor' ? '当前光标位置' : '选中原文：\n' + selectedScope.quote,
         '前文：\n' + selectedScope.left, '后文：\n' + selectedScope.right].join('\n\n')
+        : scope?.id === 'candidate' ? '待审候选编号：' + readRequest.ids[0]
         : readRequest?.files ? '文件：' + readRequest.files.join('、') : '范围：稍后向 Agent 说明';
-    const description = task.id === 'new-paper' ? '保留模板结构，先确定论文安排与证据，再逐段生成待审内容；由你决定接收。' : task.goal;
+    const description = task.id === 'new-paper' ? '保留模板结构，先确定论文安排与证据，再逐段生成待审内容；由你决定接收。'
+        : readRequest?.reference_templates ? task.goal + ' 本次参考局部模板。' : task.goal;
     const preview = ['任务：' + task.label, ...(description ? ['任务说明：' + description] : []),
         '目标：' + destination.label, '项目：' + folder.uri.fsPath, '文件角色：' + (roles.status === 'confirmed' ? '已确认\n' + roles.files.map(f=>`${f.file}：${roleLabels(f.roles)}；编译入口 ${f.root || '未指定'}`).join('\n') : '未确认；本次只按指定范围读取，不推断文件用途。'), range,
         ...(extra.trim() ? ['补充要求：\n' + extra.trim()] : []),
@@ -246,7 +324,7 @@ with HostSession(sys.argv[3]) as host:
             if ((await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.tex'), EXCLUDE, 1)).length)
                 roots.push(await fs.realpath(folder.uri.fsPath));
         }
-        if (!roots.length) {if (connect) throw new Error('当前不是含 .tex 的本地论文项目。'); return;}
+        if (!roots.length && !connect) return;
         const cfg = vscode.workspace.getConfiguration('localLatex');
         const python = require('./tools').discover(key => cfg.get(key)).found.pythonPath;
         if (!python) throw new Error('请先配置可用的 Python 3.12+，再连接 Codex。');
@@ -255,9 +333,11 @@ with HostSession(sys.argv[3]) as host:
         for (const folder of [storage, path.join(storage, 'mcp-workspaces')]) {
             const info = await fs.lstat(folder); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('MCP 登记目录存在链接或类型异常。');
         }
-        let id = context.workspaceState.get('mcpWorkspaceId');
-        if (!id) {id = crypto.randomUUID(); await context.workspaceState.update('mcpWorkspaceId', id);}
-        await write(path.join(storage, 'mcp-workspaces', id + '.json'), JSON.stringify({roots, git: cfg.get('gitPath', 'git')}));
+        if (roots.length) {
+            let id = context.workspaceState.get('mcpWorkspaceId');
+            if (!id) {id = crypto.randomUUID(); await context.workspaceState.update('mcpWorkspaceId', id);}
+            await write(path.join(storage, 'mcp-workspaces', id + '.json'), JSON.stringify({roots, git: cfg.get('gitPath', 'git')}));
+        }
         // Workspace registration may change during a session. An older window
         // must never repoint the shared launcher when handing off a later task.
         const script = path.join(storage, 'texscholar-mcp.py');
@@ -524,7 +604,7 @@ with HostSession(sys.argv[3]) as host:
         try {
             const setup = options.setup === true;
             if (!vscode.workspace.isTrusted) throw new Error('请先信任本地 LaTeX 工作区。');
-            if (!(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) throw new Error('请先打开含 .tex 的本地论文项目。');
+            if (options.goal !== undefined && !(await vscode.workspace.findFiles('**/*.tex', EXCLUDE, 1)).length) throw new Error('请先打开含 .tex 的本地论文项目。');
             const selected = options.goal === undefined ? await chooseTask(context, vscode, dependencies.readRoles) : undefined;
             if (options.goal === undefined && !selected) return;
             if (selected?.verify) await selected.verify();
@@ -551,15 +631,17 @@ with HostSession(sys.argv[3]) as host:
                     ? '活动 MCP 版本不一致。请保存桌面应用中未发送的输入，按“查看桌面端重启步骤”重启桌面端 MCP 或重新打开桌面应用，之后核对实际 MCP 版本再继续。'
                     : '活动 MCP 版本不一致。请在插件通知中使用“保存文件并重载 VS Code”，随后核对实际 MCP 版本再继续。'
                 : connected.restart_required ? 'MCP 配置刚更新；首次连接或配置变化后需重启 Codex，再在新会话核对 texscholar。连接配置不等于当前会话已加载工具。'
-                : connected.runtime.state === 'unknown' ? '当前 MCP 运行版本尚未核验。' + (connected.runtime.reason || '') + '首次 read_context 时核对版本，版本不匹配时按实际连接归属处理。' : undefined;
+                : connected.runtime.state === 'unknown' ? '当前 MCP 运行版本尚未核验。' + (connected.runtime.reason || '') +
+                    (taskKind === 'library' ? '首次 library_query' : '首次 read_context') + ' 时核对版本，版本不匹配时按实际连接归属处理。' : undefined;
             const directory = path.join(context.globalStorageUri.fsPath, 'task-requests'); await fs.mkdir(directory, {recursive: true});
             const file = path.join(directory, 'first-message-' + crypto.randomUUID() + '.txt');
             await write(file, await taskRequest(goal, roots, setup, connection, readRequest, taskKind, selected?.materialOrder));
             const delivery = await require('./agent_handoff').handoff(vscode,file,selected?.verify,destination);
             if (selected?.materialEntries) require('./writing').consumeMaterials(selected.materialEntries);
             if (selected) await context.globalState.update('paperTaskKind', selected.taskKind);
-            if (destination.id !== 'manual') await vscode.commands.executeCommand('localLatex.checkAIConfiguration');
-            const notice = '任务、三方案入口' + (setup ? '与完整环境配置' : connectionError ? '与连接修复要求' : '') + '已合为一份说明：' + delivery.destination + '；请检查并自行发送。';
+            if (destination.id !== 'manual' && taskKind !== 'library') await vscode.commands.executeCommand('localLatex.checkAIConfiguration');
+            const notice = (taskKind === 'library' ? '建库任务说明已准备：' :
+                '任务、三方案入口' + (setup ? '与完整环境配置' : connectionError ? '与连接修复要求' : '') + '已合为一份说明：') + delivery.destination + '；请检查并自行发送。';
             if (connectionError) vscode.window.showWarningMessage(notice + ' MCP 尚未连接成功：' + connectionError);
             else vscode.window.showInformationMessage(notice + (connected?.restart_required ? ' 首次连接需重启 Codex，之后可再用本入口准备任务；不必分别配置或复制规则。' : ' 未修改全局 SKILL。'));
         } catch (error) {vscode.window.showErrorMessage(error.message);}

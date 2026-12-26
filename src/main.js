@@ -13,6 +13,7 @@ exports.activate = async context => {
     require('./chktex_actions').activate(context);
     require('./questions').activate(context);
     const roles = require('./document_roles').activate(context);
+    require('./library_review').register(require('vscode'), context);
     const mcp = require('./mcp_setup').activate(context);
     require('./updates').activate(context);
     const writing = require('./writing').activate(context, undefined, mcp.ready);

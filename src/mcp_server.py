@@ -35,7 +35,7 @@ ACCEPTANCE_GUIDANCE = (
 INSTRUCTIONS = (
     'TeXScholar manages local LaTeX manuscript and reviewer-response drafting/revision. '
     'For project tasks, first call read_context. For personal preferences alone, call read_personal_prompts directly without project or state. '
-    'Use author-confirmed file_roles, never guess filenames or overwrite templates. For a blank or template-only start, preserve the template, create an external slot with prepare_block at the selected safe position, then append full text as a before-empty proposal through propose_options/submit_options; continue all AI drafting through plugin tools. '
+    'Use confirmed file_roles. For new manuscript paragraphs preserve templates, use mode=draft in read_context and prepare_block spec (empty slot), then submit spec.mode=draft with draft, context_revision and options[].sentences only via plugin tools. Never fall back to free text on a missing template. For edits or replies use mode=revise and options[].after. Library tasks start with library_query without a paper. '
     'When authorized to draft, follow the pre-submission writing guidance below and submit ranked A/B/C together per source location; use submit_options for multiple locations, or propose_options/rework_options for one; '
     'never directly overwrite formal prose. No global SKILL edits without explicit author approval of the specific proposal. '
     'Read exact author notes, current versions and feedback; no guessed question links. '
@@ -49,9 +49,14 @@ def schema(properties, required=()):
     return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
 
 STRING = {'type': 'string'}
+MODE = {'type':'string','enum':['draft','revise']}
+DRAFT = {'type':'object','description':'Ordered slots, optional profile, locked, previous/next, facts, defined, used, bindings, expand, term_ids.'}
+SENTENCES = {'type':'array','items':{'type':'object'},'description':'Ordered {slot,variant,fills} per sentence. No prose override.'}
 OPTION = schema({'label': {'type': 'string', 'enum': ['A', 'B', 'C']}, 'after': STRING,
+                 'sentences': SENTENCES,
                  'reason': {'type': 'string', 'description': 'Normally one sentence stating the actual tradeoff. Detailed explanation only when needed.'},
-                 'summary': {'type': 'string', 'description': 'Optional short headline only when reason needs a longer explanation; do not repeat reason.'}}, ['label', 'after', 'reason'])
+                 'summary': {'type': 'string', 'description': 'Optional short headline only when reason needs a longer explanation; do not repeat reason.'}}, ['label', 'reason'])
+OPTION['oneOf'] = [{'required':['after']}, {'required':['sentences']}]
 QUESTION = schema({k: STRING for k in ('id', 'file', 'quote')}, ['id', 'file', 'quote'])
 BASE = {'project': STRING, 'state': STRING,
         'expected_plugin_version': {'type': 'string', 'description': 'Version from the current plugin task/feedback packet. Follow the mismatch response: refresh an older packet or restart the older MCP service; do not use CLI fallback.'}}
@@ -89,6 +94,8 @@ ROLE_SPEC = schema({'owner':STRING, 'previous_owner':{'type':['string','null']},
                     'owner_sha256':STRING, 'structure':{'type':'array','items':ROLE_STRUCTURE}, 'files':{'type':'array','items':ROLE_ENTRY},
                     'revision':{'type':'integer','minimum':0}}, ['owner','previous_owner','previous_files','owner_sha256','structure','files','revision'])
 READ = {**BASE, **RULES, 'ids': STRINGS, 'files': STRINGS, 'scopes': SCOPES, 'known_feedback': FEEDBACK_RECEIPTS, 'references': REFERENCES, 'evidence_scopes':EVIDENCE_SCOPES,
+        'mode':MODE, 'draft':DRAFT, 'projection':{'enum':['compact','full'],'type':'string'},
+        'reference_templates':{'type':'boolean'}, 'term_ids':STRINGS, 'known_resources':STRING,
         'include_feedback': {'type':'boolean', 'description':'Set false when using read_feedback with explicitly selected note identities.'}, 'material_order':MATERIAL_ORDER}
 FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change_index':{'type':'integer'},
     'kind':{'type':'string','enum':['number','citation','math','term']}, 'change_old':{'type':'array','items':{'type':'array'}},
@@ -96,6 +103,7 @@ FACT_EVIDENCE = schema({'option':{'type':'string','enum':['A','B','C']}, 'change
     'end':{'type':'integer'}, 'quote':STRING, 'source_revision':STRING},
     ['option','change_index','kind','change_old','change_new','file','start','end','quote','source_revision'])
 SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'response']},
+        'mode':MODE, 'draft':DRAFT, 'context_revision':STRING,
         'block_id': STRING, 'source_revision': STRING,
         'review_scope': {'type':'string', 'enum':['group'], 'description':'Only for an author-requested exact group: all selected paragraphs/list are one decision; otherwise omit. Complete standard lists are recognized automatically.'},
         'intent': schema({'goal': STRING, 'preserve': STRING}, ['goal', 'preserve']),
@@ -106,7 +114,16 @@ SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'respo
         'resolve_requests': {'type': 'array', 'items': STRING}, 'fulfillment': {'type':'array', 'items':FULFILLMENT},
         'protected_terms': {'type':'array', 'items':STRING, 'description':'Only exact terms the author explicitly requires to preserve.'},
         'fact_evidence': {'type':'array', 'items':FACT_EVIDENCE}}
+LIBRARY = {key:STRING for key in ('project','expected_plugin_version','scope','operation_id','proposal_id')}
 TOOLS = [
+    ('library_query', 'Read personal (default), project or source revision. kind=help for fields. Query IDs, groups or proposal differences.',
+     schema({**LIBRARY, **{k:STRING for k in ('kind','profile','section','role','slot','group','parent','from_slot','to_slot','from_id','to_id','concept','form','q','batch_group','cursor')},
+             'ids':STRINGS, 'fields':STRINGS, 'limit':{'type':'integer'}}), True),
+    ('library_change', 'Propose changes with operation_id and expected_revision. request_apply asks the host. Project patch by ID requires author confirmation.',
+     schema({**LIBRARY,'action':STRING, 'expected_revision':STRING,'changes_file':STRING,'changes':{'type':'array','items':{'type':'object'}},
+             'include_groups':STRINGS,'exclude_ids':STRINGS}, ['action','scope']), False),
+    ('render_draft', 'Preview one candidate using read_context draft and context_revision. Submit the same JSON as options[].sentences.',
+     schema({**BASE, 'draft':DRAFT, 'context_revision':STRING, 'sentences':SENTENCES}, ['project','draft','context_revision','sentences']), True),
     ('read_editor_host', 'Read editor host ownership and recovery/reset status without acquiring a source writer reservation.', schema(BASE, ['project']), True),
     ('check_plugin_updates', 'Read the latest stable TeXScholar release and compare it with the running MCP version. Does not download, install or restart.', schema(BASE, ['project']), True),
     ('request_plugin_update_install', 'Request installation of one exact version returned by check_plugin_updates. The registered VS Code host rechecks the release and asks the author to confirm; installation does not silently restart the editor.', schema({**BASE,'version':STRING}, ['project','version']), False),
@@ -154,8 +171,8 @@ TOOLS = [
     ('write_personal_prompts', 'Update this local profile only when the author explicitly requests a cross-paper preference. Omit project and state. Pass exact profile_id and revision, preserve other entries. Make new preferences self-contained and keep paper-specific details in paper background.', schema({**BASE, 'profile_id':{'type':['string','null']}, 'revision':{'type':'integer','minimum':0}, 'entries':{'type':'array','items':PERSONAL_ENTRY}}, ['profile_id','revision','entries']), False),
     ('begin_review', 'Explicit new batch only, after protecting unbacked accepted results. Reuses an existing author-approved state header; never silently starts a batch.',
      schema({**WRITE, 'round': STRING, 'files': {'type': 'array', 'items': STRING}, 'submission': STRING}, ['project', 'state', 'expected_sha256', 'round', 'files']), False),
-    ('prepare_block', 'For authorized writing, prepare a complete source block or an empty slot at an explicit insertion point. For a blank/template start, preserve all template text and choose the first safe content boundary (or the author-selected section); preview, apply with returned block_id and unchanged revisions, then submit the complete addition through propose_options with before="". Never write directly into source or create marker comments. Ask only when the file/section is genuinely ambiguous. Preparing a block does not accept a candidate.',
-     schema({**WRITE, 'spec': schema({'file': STRING, 'kind': {'type': 'string', 'enum': ['paragraph', 'group', 'display', 'slot', 'question']},
+    ('prepare_block', 'Preview an authorized block, apply with returned block_id and unchanged revisions. For a new paragraph set spec.mode=draft, kind=slot, start=end at a safe boundary. Preserve templates. Submit structured options separately, never write source or markers.',
+     schema({**WRITE, 'spec': schema({'file': STRING, 'mode':MODE, 'kind': {'type': 'string', 'enum': ['paragraph', 'group', 'display', 'slot', 'question']},
          'start': {'type': 'integer'}, 'end': {'type': 'integer'}, 'source_revision': STRING, 'block_id': STRING,
          'questions': {'type': 'array', 'items': QUESTION}},
          ['file', 'kind', 'start', 'end', 'source_revision'])}, ['project', 'state', 'expected_sha256', 'spec']), False),
@@ -536,6 +553,11 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                 item.update(version=version, historical_candidate_unavailable='已处理的旧依赖缺少候选迁移资料；保留原身份和决定，不能将旧候选作为当前正文或规则。需要现稿时请按范围读取该文件的当前保存正文。')
                 continue
         payload = review.payload(edit)
+        if 'draft_origin' in payload:
+            origin = payload['draft_origin']
+            item['draft_origin'] = {'revised':origin.get('revised', False), 'revision':origin['revision'],
+                                    'variants':{label:[s['variant'] for s in plan['sentences']]
+                                                for label,plan in origin['options'].items()}}
         if edit.get('accepted_option') and 'options' not in payload:
             stored = json.loads(review.contents(version, 'span.json'))
             options = [{'label': 'A', 'after': stored['after'], 'reason': '已有单方案'}]
@@ -600,6 +622,11 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                     if not kind_matches(registered.get('kind'), row['kind']):
                         raise Conflict('审核块类型不一致：' + identity)
                     row = {**row, 'kind': registered['kind']}
+                    if registered.get('mode') == 'draft':
+                        row['mode'] = 'draft'
+                    origin = registered.get('draft_origin', {})
+                    if 'selection' in origin and not origin.get('revised'):
+                        row['draft_path'] = [{k:s[k] for k in ('slot','variant')} for s in origin['selection']['sentences']]
                     if 'questions' in registered:
                         row['questions'] = review.question_links(registered['questions'])
                     if 'response_dependencies' in registered:
@@ -744,6 +771,12 @@ class Server:
                                'plugin_version_mismatch', {'action': 'restart_mcp', 'actual_version': VERSION,
                                                            'expected_version': args['expected_plugin_version'], 'server_pid': self.pid,
                                                            'parent_pid': self.parent_pid, 'automatic_retry': False})
+        if name in ('library_query','library_change','render_draft'):
+            from writing_tasks import dispatch
+            contract = next(tool[2] for tool in TOOLS if tool[0] == name)
+            if set(args) - contract['properties'].keys() or set(contract['required']) - args.keys():
+                raise Conflict('请核对工具的必填字段和允许参数。')
+            return {**dispatch(self, name, args, VERSION), 'plugin_version':VERSION}
         if name == 'accept_options':
             return self.accept_options(args)
         if name == 'submit_options':
@@ -828,25 +861,10 @@ class Server:
             except HostError as error:
                 raise Conflict(str(error)) from error
         if name == 'write_terminology':
-            from terminology import read, validate, check_author_rules_unchanged
-            from review_host_client import HostSession, HostError
-            from source_review import writer_lock_at
-            data={'terms':args.get('terms')}
-            validate(data)
+            from writing_tasks import save_terms
             if 'expected_sha256' not in args:
                 raise Conflict('请先读取术语库版本。')
-            try:
-                with writer_lock_at(root / '.codex-review'), HostSession(root,reserve=False) as host:
-                    before=read(root)
-                    if before['sha256'] != args['expected_sha256']:
-                        raise Conflict('术语库已变化，请重新读取。')
-                    check_author_rules_unchanged(before['terms'], data['terms'])
-                    result=host.plugin_operation({'action':'write_terminology','expected_sha256':before['sha256'],'text':json.dumps(data,ensure_ascii=False,indent=2)+'\n'})
-                    if result.get('status')=='cancelled':return {**result,'plugin_version':VERSION}
-                    if result.get('status')!='completed':raise Conflict('术语库保存结果不明确；请重新读取核对。')
-                    return {**result,'plugin_version':VERSION}
-            except HostError as error:
-                raise Conflict(str(error)) from error
+            return {**save_terms(root, args['expected_sha256'], args.get('terms')), 'plugin_version':VERSION}
         if name in ('read_editor_review', 'open_editor_review', 'locate_review_pdf', 'update_review_pdf', 'request_review_decision'):
             from review_host_client import HostSession, HostError
             if name == 'request_review_decision':
@@ -1012,12 +1030,14 @@ class Server:
                 context = initial_source_context(root, roles, args)
                 context.update(Review(root, '.codex-review/state.json', git, initialize=True).backup_packet())
                 references = self.references(root, args)
-                return {'initialized': False, 'plugin_version': VERSION, 'files': sources, 'writing_guidance': WRITING_GUIDANCE,
+                packet = {'initialized': False, 'plugin_version': VERSION, 'files': sources, 'writing_guidance': WRITING_GUIDANCE,
                         **(rule_packet(args) if 'modules' in args or 'known_rules' in args else {}),
                         'context': context,
                         **references, **ordered_materials(args, context, references),
                         'state': '.codex-review/state.json', 'sha256': digest(b''),
                         'next': 'Read actual author files. During authorized paper work use begin_review with this absent-state receipt. Do not initialize merely for tool installation.'}
+                from writing_tasks import project_context
+                return project_context(self, root, args, packet)
             elif len(owners) != 1:
                 raise Conflict('Reconcile multiple state owners; do not guess')
             else:
@@ -1036,9 +1056,8 @@ class Server:
             verify_read(review)
             packet = {'owner': state, 'sha256': digest(review.raw), 'context': result, 'plugin_version': VERSION, 'writing_guidance': WRITING_GUIDANCE, **references, **ordered_materials(args, result, references),
                       **(rule_packet(rules) if 'modules' in args or 'known_rules' in args else {})}
-            from terminology import read as read_terminology
-            packet['terminology'] = read_terminology(root)
-            return packet
+            from writing_tasks import project_context
+            return project_context(self, root, args, packet)
         if name == 'read_feedback':
             if 'notes' in args and 'ids' in args:
                 raise Conflict('Choose ids or exact notes, not both')
@@ -1143,8 +1162,11 @@ class Server:
                 if not entry or not allowed.intersection(entry['roles']) or 'template' in entry['roles']:
                     raise Conflict('候选类型与已确认文件角色不符，或目标是参考模板；请由作者确认用途，不自动改写参考资料。')
                 from terminology import read as read_terminology, candidate_matches
-                r.validate_options(spec, required=True)
                 terminology = read_terminology(root)
+                from writing_tasks import materialize
+                spec, origin, warnings = materialize(self, root, r, spec, terminology, VERSION,
+                                                     edit if name == 'rework_options' else None)
+                r.validate_options(spec, required=True)
                 terms = terminology['terms']
                 questions = [q.get('quote') for edit in r.state['edits'].values() for q in edit.get('questions', [])
                              if q.get('file') == file]
@@ -1166,7 +1188,9 @@ class Server:
                     if violations:
                         raise ToolConflict('候选含作者明确禁止的术语；请核对上下文并重新拟写。',
                                            'terminology_conflict', {'matches': violations, 'automatic_retry': False})
-                updated, result = r.propose_options(spec, args['id'] if name == 'rework_options' else None, args.get('version'), actual_roles, check_candidate)
+                updated, result = r.propose_options(spec, args['id'] if name == 'rework_options' else None, args.get('version'), actual_roles, check_candidate, origin)
+                if warnings:
+                    result['draft_warnings'] = warnings
                 if read_terminology(root)['sha256'] != terminology['sha256']:
                     raise Conflict('术语库在候选检查期间发生变化；请重新读取。')
                 if hits:

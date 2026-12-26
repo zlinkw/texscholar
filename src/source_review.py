@@ -1169,6 +1169,12 @@ class Review:
         self.advance_external_mirrors({rel: spec['source_revision']})
         self.check_block_overlap(rel, text, row)
         registration = {'file': rel, 'kind': spec['kind'], 'external': True}
+        if spec.get('mode', 'revise') not in ('draft','revise'):
+            raise Conflict('未知写作模式。')
+        if spec.get('mode') == 'draft':
+            if row['kind'] != 'slot' or row['start'] != row['end']:
+                raise Conflict('起稿需要空插入槽。')
+            registration['mode'] = 'draft'
         if 'questions' in spec:
             registration['questions'] = self.question_links(spec['questions'])
         self.state.setdefault('blocks', {})[row['id']] = registration
@@ -1388,6 +1394,8 @@ class Review:
                    'right': text[row['start'] + end:row['start'] + end + 120]}
         updated.pop('fulfillment', None)
         updated.pop('fact_evidence', None)
+        if 'draft_origin' in updated:
+            updated['draft_origin'] = {**updated['draft_origin'], 'revised':True}
         new_version = self.snapshot({'original.tex': before.encode('utf-8'), 'candidate.tex': options[0]['after'].encode('utf-8'),
                                      'span.json': json.dumps(updated, ensure_ascii=False).encode('utf-8')}, 'synchronized review item ' + id_)
         edit['generation'] = edit.get('generation', len(edit['versions'])) + 1
@@ -1727,7 +1735,7 @@ class Review:
             raise FieldConflict('spec.options', 'Options must contain distinct text, not duplicate candidates')
         return copy.deepcopy(options)
 
-    def propose_options(self, spec, id_=None, version=None, roles=None, candidate_check=None):
+    def propose_options(self, spec, id_=None, version=None, roles=None, candidate_check=None, draft_origin=None):
         self.validate_options(spec, required=True)
         edit = None
         if id_:
@@ -1735,7 +1743,7 @@ class Review:
             if not edit or edit['versions'][-1] != version:
                 raise Conflict('Displayed candidate is stale; reread before replacing options')
         spec = {**spec, 'deferred': True}
-        return self.propose(spec, id_, color_roles=roles, candidate_check=candidate_check)
+        return self.propose(spec, id_, color_roles=roles, candidate_check=candidate_check, draft_origin=draft_origin)
 
     def merge_color_options(self, file, original, options, roles, spec=None, source=None, offset=None, manual=False):
         from review_color_marks import confirmed_source, merge, supported_marks
@@ -2039,7 +2047,7 @@ class Review:
             revised['intent'] = old['intent']
         return self.propose(revised, id_, manual_anchor=spec, migration_carry=carried)
 
-    def propose(self, spec, rework=None, manual_anchor=None, migration_carry=None, color_roles=None, candidate_check=None):
+    def propose(self, spec, rework=None, manual_anchor=None, migration_carry=None, color_roles=None, candidate_check=None, draft_origin=None):
         self.assert_ready()
         discard_annotations = spec.get('discard_annotations', False)
         if type(discard_annotations) is not bool or (discard_annotations and not rework):
@@ -2314,6 +2322,10 @@ class Review:
         if rework and group_scope and edit.get('scope_policy') == 'single-unit':
             edit['scope_policy'] = 'group'
         item = {"before": original, "after": after, "left": text[max(0, a - max(120,len(left))):a], "right": text[b:b + max(120,len(right))]}
+        if draft_origin:
+            item['draft_origin'] = draft_origin
+        elif rework and 'draft_origin' in old:
+            item['draft_origin'] = {**old['draft_origin'], 'revised': True}
         if options:
             item['options'] = options
             item['fewer_options_reason'] = spec.get('fewer_options_reason', '')
@@ -2681,6 +2693,17 @@ class Review:
                 shift += len(replacement) - (b-a)
         for id_ in accept:
             edit, item = decisions[id_], self.payload(decisions[id_])
+            block = self.state.get('blocks', {}).get(edit.get('block_id'))
+            if block and block.get('mode') == 'draft':
+                block.pop('mode')
+                origin = item.get('draft_origin')
+                if origin:
+                    label = edit.get('accepted_option') or 'A'
+                    block['draft_origin'] = {k:v for k,v in origin.items() if k != 'options'}
+                    if not origin.get('revised'):
+                        block['draft_origin']['selection'] = origin['options'][label]
+            elif block and 'draft_origin' in block:
+                block['draft_origin']['revised'] = True
             rel = edit['file']
             if self.storage == 'files' and rel not in inline_files:
                 accepted[rel] = updated.get(rel, sources[rel])
