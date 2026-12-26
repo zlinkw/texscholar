@@ -2116,6 +2116,22 @@ test('unrelated state changes do not invalidate a precise queued intent', async 
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+function expectSingleAcceptance(f) {
+    let calls = 0;
+    const written = new Promise(resolve => {
+        f.batchHook = async (_, input) => {
+            calls++;
+            f.edit.status = 'accepted';
+            resolve();
+            return {accepted: input.items.map(item => item.id)};
+        };
+    });
+    return async () => {
+        await written;
+        assert.equal(calls, 1, JSON.stringify(f.notices));
+    };
+}
+
 for (const initial of [true,false]) test(`accepted dependency uses its authoritative source when pending projection ${initial?'disappears':'appears'}`, async t => {
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
@@ -2124,10 +2140,11 @@ for (const initial of [true,false]) test(`accepted dependency uses its authorita
     f.cardsTransform=packet=>{packet.acceptance_sources={...packet.sources,'dependency.tex':'Fictional dependency.'};packet.acceptance_dependencies={'2':true};
         if(pendingProjection)packet.sources['dependency.tex']='Fictional dependency.';return packet;};
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children.find(r=>r.reviewTarget.id==='1').reviewTarget;
-    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const checkAcceptance = expectSingleAcceptance(f);
     await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});pendingProjection=!initial;
-    t.mock.timers.tick(0);await waitUntil(()=>calls || f.notices.length);
-    assert.equal(calls,1,JSON.stringify(f.notices));f.context.subscriptions.forEach(item=>item.dispose());
+    t.mock.timers.tick(0);
+    await checkAcceptance();
+    f.context.subscriptions.forEach(item=>item.dispose());
 });
 
 test('unrelated changes in an accepted dependency do not invalidate a stable resolved excerpt', async t=>{
@@ -2137,21 +2154,23 @@ test('unrelated changes in an accepted dependency do not invalidate a stable res
     f.cardsTransform=packet=>{const raw=fs.readFileSync(file,'utf8');packet.acceptance_sources={...packet.sources,'dependency.tex':raw};packet.acceptance_dependencies={'2':true};packet.excerpt_sources={'dependency.tex':raw};
         packet.cards['1'].excerpt_views=[{file:'dependency.tex',block_id:'stable',text:'Stable excerpt.',source_revision:raw}];return packet;};
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children.find(r=>r.reviewTarget.id==='1').reviewTarget;
-    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const checkAcceptance = expectSingleAcceptance(f);
     await f.handlers.get('localLatex.inlineAccept')({...row,option:'A'});fs.appendFileSync(file,'Unrelated text.\n','utf8');
-    t.mock.timers.tick(0);await waitUntil(()=>calls || f.notices.length);
-    assert.equal(calls,1,JSON.stringify(f.notices));f.context.subscriptions.forEach(item=>item.dispose());
+    t.mock.timers.tick(0);
+    await checkAcceptance();
+    f.context.subscriptions.forEach(item=>item.dispose());
 });
 
 test('queued acceptance compares authoritative reused cards rather than derived display fields',async t=>{
     t.mock.timers.enable({apis:['setTimeout','Date'],now:0});const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     f.data.options.forEach(option=>Object.assign(option,{scope:{sentences:1},fact_changes:[]}));
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});const row=f.rows()[0].children[0].reviewTarget;
-    let calls=0;f.batchHook=async(_,input)=>{calls++;f.edit.status='accepted';return {accepted:input.items.map(i=>i.id)};};
+    const checkAcceptance = expectSingleAcceptance(f);
     await f.handlers.get('localLatex.inlineAccept')({...row,option:'B'});
     f.cardsTransform=packet=>{const card=packet.cards['1'];delete card.source.text;card.diff_reused=true;
         for(const option of card.options){delete option.changes;delete option.scope;delete option.fact_changes;}return packet;};
-    t.mock.timers.tick(0);await waitUntil(()=>calls || f.notices.length);assert.equal(calls,1,JSON.stringify(f.notices));
+    t.mock.timers.tick(0);
+    await checkAcceptance();
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
