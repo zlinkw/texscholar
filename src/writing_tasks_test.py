@@ -192,6 +192,31 @@ class WritingTasks(unittest.TestCase):
         self.assertEqual(item['before'],'')
         self.assertTrue(item['draft_origin']['revised'])
         self.assertEqual(r.read('main.tex'),text)
+        updates, _ = r.decide([saved['id']], [], {saved['id']:revised['version']}, 'A')
+        r.persist(updates, digest(r.raw))
+        ending = '\r\n' if '\r\n' in text else '\n'
+        self.assertIn(ending*2+'Free revision.'+ending*2+'\\end{document}',self.current().read('main.tex'))
+
+    def test_draft_revision_keeps_feedback_on_the_exact_saved_text(self):
+        saved = self.server.call('propose_options', self.ready())
+        r = self.current()
+        key, version = saved['id'], saved['version']
+        changes, result = r.feedback(dict(id=key, version=version, side='original',
+                                          start=0, end=0, quote='', text='Explain.'))
+        r.persist(changes, digest(r.raw))
+        note = result['request']
+        text = 'First sentence.\nSecond sentence.'
+        mapping = dict(request=note['id'], request_version=version, request_text=note['text'],
+                       option='A', start=0, end=len(text), quote=text, explanation='Added.', status='attempted')
+        spec = dict(mode='revise', options=[dict(label='A',after=text,reason='only')],
+                    fewer_options_reason='one', fulfillment=[mapping])
+        self.server.call('rework_options', dict(**self.base, id=key, version=version,
+                         expected_sha256=digest(self.current().raw), spec=spec))
+        item = self.current().inspect(key)
+        saved_range = item['fulfillment'][0]
+        value = item['options'][0]['after']
+        self.assertEqual(value[saved_range['start']:saved_range['end']], saved_range['quote'])
+        self.assertEqual(saved_range['quote'].replace('\r\n','\n'), text)
 
     def test_accept_draft_keeps_selected_definition_and_permits_later_revision(self):
         args = self.ready()
@@ -206,10 +231,15 @@ class WritingTasks(unittest.TestCase):
         self.assertEqual(block['draft_origin']['selection']['sentences'][0]['values'],{'m':'models'})
         ending = '\r\n' if '\r\n' in r.read('main.tex') else '\n'
         self.assertIn(ending*2+'We use models.'+ending*2+'\\end{document}',r.read('main.tex'))
-        self.server.call('propose_options',dict(**self.base,expected_sha256=digest(r.raw),spec=dict(
+        expected = r.read('main.tex').replace('We use models.', 'New version.')
+        revised = self.server.call('propose_options',dict(**self.base,expected_sha256=digest(r.raw),spec=dict(
             mode='revise',kind='manuscript',file='main.tex',block_id=args['spec']['block_id'],
             source_revision=r.source_digest(r.read('main.tex')),fewer_options_reason='one',
             options=[dict(label='A',after='New version.\n',reason='edit')])))
+        r = self.current()
+        updates, _ = r.decide([revised['id']], [], {revised['id']:revised['version']}, 'A')
+        r.persist(updates,digest(r.raw))
+        self.assertEqual(self.current().read('main.tex'), expected)
 
 
 if __name__ == '__main__':

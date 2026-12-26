@@ -2188,19 +2188,27 @@ class Review:
         if requested_scope not in (None, 'group'):
             raise Conflict('review_scope 只能显式指定 group。')
         block_identity = edit.get('block_id') if rework else spec.get('block_id')
-        block_kind = self.state.get('blocks', {}).get(block_identity, {}).get('kind')
+        block = self.state.get('blocks', {}).get(block_identity, {})
+        block_kind = block.get('kind')
         group_scope = (requested_scope == 'group' or rework and edit.get('scope_policy') == 'group' or block_kind == 'group'
                        or complete_review_list(original))
-        if original and (edit['kind'] if rework else spec['kind']) == 'manuscript' and not group_scope and block_kind != 'slot':
-            leading = re.match(r'^(?:\r\n|\r|\n)*', original)[0]
-            trailing = re.search(r'(?:\r\n|\r|\n)*$', original)[0]
+        # A pending draft has an empty baseline. Its rendered candidate owns
+        # the paragraph separators until acceptance transfers them to the source.
+        separators = original if block_kind != 'slot' or 'draft_origin' in block else ''
+        if rework and not original and 'draft_origin' in old and not draft_origin:
+            separators = old['after']
+        if separators and (edit['kind'] if rework else spec['kind']) == 'manuscript' and not group_scope:
+            leading = re.match(r'^(?:\r\n|\r|\n)*', separators)[0]
+            trailing = re.search(r'(?:\r\n|\r|\n)*$', separators)[0]
             boundary = len(leading) + len(trailing)
-            if boundary <= len(original):
+            if boundary <= len(separators):
                 def keep_source_breaks(value):
                     return leading + re.sub(r'^(?:\r\n|\r|\n)+|(?:\r\n|\r|\n)+$', '', value) + trailing
                 if options:
                     for option in options:
                         option['after'] = keep_source_breaks(option['after'])
+                    if len({o['after'] for o in options}) != len(options):
+                        raise FieldConflict('spec.options', 'Options become identical with the paragraph separators')
                     after = options[0]['after']
                 else:
                     after = keep_source_breaks(after)
@@ -2387,14 +2395,21 @@ class Review:
                 saved = copy.deepcopy(mapping)
                 stored = choices[mapping['option']]
                 if stored != candidate:
-                    if ending and source_eol(candidate) == stored:
-                        if any(source_eol(candidate[:point]) + source_eol(candidate[point:]) != stored for point in (a_, b_)):
-                            raise FieldConflict('spec.fulfillment', 'Range splits a line ending in the saved option')
-                        saved['start'] = len(source_eol(candidate[:a_]))
-                        saved['end'] = len(source_eol(candidate[:b_]))
-                        saved['quote'] = stored[saved['start']:saved['end']]
-                    else:
+                    normalized = source_eol(candidate) if ending else candidate
+                    if normalized.strip('\r\n') != stored.strip('\r\n'):
                         raise FieldConflict('spec.fulfillment', 'Range cannot be mapped to the saved option')
+                    if ending and any(source_eol(candidate[:point]) + source_eol(candidate[point:]) != normalized for point in (a_, b_)):
+                        raise FieldConflict('spec.fulfillment', 'Range splits a line ending in the saved option')
+                    # Preserve the exact range through line-ending conversion and
+                    # any paragraph separators restored around the option body.
+                    stored_prefix = len(stored) - len(stored.lstrip('\r\n'))
+                    input_prefix = len(normalized) - len(normalized.lstrip('\r\n'))
+                    shift = stored_prefix - input_prefix
+                    start = (len(source_eol(candidate[:a_])) if ending else a_) + shift
+                    quote = source_eol(mapping['quote']) if ending else mapping['quote']
+                    if start < 0 or stored[start:start + len(quote)] != quote:
+                        raise FieldConflict('spec.fulfillment', 'Range cannot be mapped to the saved option')
+                    saved.update(start=start, end=start + len(quote), quote=quote)
                 mappings.append(saved)
             item['fulfillment'] = mappings
         if self.storage == 'files':
