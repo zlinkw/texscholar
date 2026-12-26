@@ -61,13 +61,32 @@ async function bibliographySources(file, aux, sources, workspace) {
         for(const match of text.matchAll(/\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/g))
             for(const name of match[1].split(','))await add(name,[path.dirname(source),path.dirname(file),root]);
     }
-    return [...found].map(source=>path.relative(root,source).split(path.sep).join('/'));
+    return {bibs:[...found].map(source=>path.relative(root,source).split(path.sep).join('/')),auxText};
+}
+async function unusedKeys(raw,aux,auxText) {
+    // checkcites 2.8 can include inline BibTeX fields in a key and then miss its citation.
+    const reported=raw.split(/\r?\n/).filter(line=>line.startsWith('=>')).map(line=>line.slice(2).trim());
+    if (!reported.some(key=>key.includes(','))) return reported;
+    const cited=new Set(), pending=new Map([[aux,auxText]]);
+    for (const text of pending.values()) {
+        for (const match of text.matchAll(/^\\citation\{([^{}]+)\}/gm))
+            for (const key of match[1].split(',')) cited.add(key.trim());
+        for (const match of text.matchAll(/^\\@input\{([^{}]+\.aux)\}/gm)) {
+            const child=path.resolve(path.dirname(aux),match[1]);
+            const relative=path.relative(path.dirname(aux),child);
+            if (path.isAbsolute(relative) || relative.startsWith('..'+path.sep))
+                throw new Error('无法核实编译目录外的引用记录：'+match[1]);
+            if (!pending.has(child)) pending.set(child,await fs.readFile(child,'utf8'));
+        }
+    }
+    if (cited.has('*')) return [];
+    return [...new Set(reported.map(key=>key.split(',')[0].trim()).filter(key=>!cited.has(key)))];
 }
 async function openCitation(key, files, root) {
-    if (!files.length) return vscode.window.showInformationMessage('未找到编译记录或文档中明确指定的本地 BibTeX 来源；文献列表仍可查看。');
+    if (!files.length) throw new Error('未找到编译记录或文档中明确指定的本地 BibTeX 来源；文献列表仍可查看。');
     const python=vscode.workspace.getConfiguration('localLatex').get('pythonPath','python');
     const result=JSON.parse(await run(python,['-B','-X','utf8',path.join(__dirname,'reference_context.py'),'--project',root,'--key',key,'--files',JSON.stringify(files)],root));
-    if(!result.matches.length)return vscode.window.showInformationMessage('所列本地文献来源中没有该键：'+key);
+    if(!result.matches.length)throw new Error('所列本地文献来源中没有该键：'+key);
     const options=result.matches.map(item=>({label:item.file,description:item.text.split(/\r?\n/)[0] || key,item}));
     const chosen=options.length===1 ? options[0] : await vscode.window.showQuickPick(options,{title:'选择包含 '+key+' 的文献条目'});
     if(!chosen)return;
@@ -106,7 +125,7 @@ function activate(context) {
                 try {info = await fs.stat(source);} catch (error) {if (error.code === 'ENOENT') throw new Error('编译依赖已不存在，请核对文件并重新编译：' + source); throw error;}
                 if (info.mtimeMs > built.mtimeMs) throw new Error('编译依赖比 .aux 更新，请先重新编译：' + source);
             }
-            const root=workspace || dir, bibs=await bibliographySources(file,aux,sources,workspace);
+            const root=workspace || dir, {bibs,auxText}=await bibliographySources(file,aux,sources,workspace);
             for(const relative of bibs){const source=path.resolve(root,relative);
                 if ((vscode.workspace.textDocuments || []).some(doc=>doc.uri.scheme==='file' && doc.isDirty && require('./tools').samePath(doc.uri.fsPath,source)))
                     throw new Error('文献来源有未保存的编辑，请先保存并重新编译：'+relative);
@@ -114,7 +133,7 @@ function activate(context) {
             }
             const raw = await run(vscode.workspace.getConfiguration('localLatex').get('checkcitesPath'), ['-u', aux], dir, [1]);
             if (!/^Unused references in your TeX document:\s*\d+/m.test(raw)) throw new Error(raw.trim() || 'checkcites 未返回有效报告，请检查编译产物和参考文献路径。');
-            const unused = raw.split(/\r?\n/).filter(line => line.startsWith('=>')).map(line => line.slice(2).trim());
+            const unused = await unusedKeys(raw,aux,auxText);
             if (unused.length) {
                 const key=await vscode.window.showQuickPick(unused, {placeHolder: '选择文献键以定位；取消可仅查看列表，不删除'});
                 if(key) {
@@ -122,7 +141,8 @@ function activate(context) {
                 }
             }
             else vscode.window.showInformationMessage('checkcites 检查结束：未报告未引用文献；以最近编译快照为准，不代表文献真实性已核验。');
-        } catch (error) { vscode.window.showErrorMessage(error.message); }
+            return {status:'completed',unused};
+        } catch (error) { vscode.window.showErrorMessage(error.message); return {status:'failed'}; }
     }));
     const currentTex = () => {
         const tab = vscode.window.tabGroups?.activeTabGroup.activeTab;
@@ -136,10 +156,12 @@ function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.formatFromVisual', async () => {
         const uri = currentTex();
         if (!uri || !vscode.workspace.isTrusted) return;
-        await vscode.commands.executeCommand('latexVisualEditor.openSource', uri);
+        if (vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString())
+            await vscode.commands.executeCommand('latexVisualEditor.openSource', uri);
         if (vscode.window.activeTextEditor?.document.uri.toString() === uri.toString()) {
-            await vscode.commands.executeCommand('localLatex.formatOnly');
+            return vscode.commands.executeCommand('localLatex.formatOnly');
         }
+        return {status:'cancelled'};
     }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.foldReviewComments', async () => {
         const editor = vscode.window.activeTextEditor;

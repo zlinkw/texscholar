@@ -31,11 +31,11 @@ let comparison = 'original', draftFrame;
 const math = globalThis.TeXScholarMath;
 const instance = crypto.randomUUID();
 let rendering = false, stateFrame, restoration;
-const toolbarLabels = Object.fromEntries(Object.entries(toolbarDefinition).map(([id,[label]])=>[id,label]));
+const toolbarLabels = toolbarDefinition;
 const toolbarOrder = Object.keys(toolbarLabels), toolbarDefault = {order:toolbarOrder, visible:['previous','next','source','reopen','pdf','manageNotes','toggleChinese']};
 const toolbarNodes = Object.fromEntries(toolbarOrder.map(id => [id, document.querySelector('header [data-action="' + id + '"]')]));
 for (const [id,node] of Object.entries(toolbarNodes)) node.dataset.toolbarId=id;
-let toolbar = toolbarDefault, toolbarDraft, ribbonGroup='常用', draggingToolbar;
+let toolbar = toolbarDefault, toolbarDraft, draggingToolbar;
 let sourceDraftStale = false, candidateDraftStale = false, oldOriginal;
 let selectedBlockRevision;
 $('currentBlock').addEventListener('pointerup', () => {selectedBlockRevision = data?.block?.source_revision;});
@@ -54,13 +54,12 @@ function applyToolbar(value, draft=false) {
     if (!draft) toolbar = value;
     for (const id of value.order) {
         const primary=['previous','next'].includes(id) && value.visible.includes(id);
-        const shown=!['previous','next'].includes(id) && (ribbonGroup==='常用' ? value.visible.includes(id) : toolbarDefinition[id][1]===ribbonGroup);
+        const shown=!['previous','next'].includes(id) && value.visible.includes(id);
         (primary ? $('primaryNavigation') : shown ? $('toolbarCustom') : $('overflowActions')).appendChild(toolbarNodes[id]);
         toolbarNodes[id].draggable=!!toolbarDraft;
         toolbarNodes[id].setAttribute('aria-label',toolbarLabels[id]+(toolbarDraft ? '，拖动或 Alt 加左右键排序' : ''));
     }
     $('toolbarCount').textContent=value.visible.length;
-    for (const button of document.querySelectorAll('[data-action="ribbon"]')) button.setAttribute('aria-pressed',String(button.dataset.group===ribbonGroup));
     fitToolbar();
 }
 function showSettings(id) {
@@ -322,7 +321,7 @@ function cardButtonDisabled(button) {
 }
 function buttons() {
     if (phaseOnly) {
-        const available=new Set(['finalReview','editFinalRequirements','reopen','pdf','appearance','toolbarSettings','toolbarCancel','toolbarSave','toolbarReset','ribbon','collapseTools','followFont','resetAppearance','emptyPrepare','projectCommand']);
+        const available=new Set(['finalReview','editFinalRequirements','reopen','pdf','appearance','toolbarSettings','toolbarCancel','toolbarSave','toolbarReset','collapseTools','followFont','resetAppearance','emptyPrepare','projectCommand']);
         for (const button of document.querySelectorAll('header button[data-action]')) {
             button.disabled=!available.has(button.dataset.action);
             if (button.disabled) button.title='有待审候选后可用';
@@ -1480,15 +1479,13 @@ document.addEventListener('click', event => {
     if (type === 'checkLastBatch' || type === 'cancelQueuedAcceptances') {send(type,{},false); return;}
     localFeedback = feedbackFor(button);
     const menu = button.closest('.more'); if (menu) menu.open = false;
-    if (type === 'ribbon') {ribbonGroup=button.dataset.group;applyToolbar(toolbarDraft || toolbar,!!toolbarDraft);return;}
     if (type === 'collapseTools') {$('ribbonRow').hidden=!$('ribbonRow').hidden;button.textContent=$('ribbonRow').hidden?'展开工具':'收起工具';button.setAttribute('aria-expanded',String(!$('ribbonRow').hidden));return;}
     if (type === 'projectCommand') {
         const command=button.dataset.command;
-        if (command==='localLatex.reviewWorkbench') return;
         if (!phaseOnly && ['localLatex.openReviewList','localLatex.manageReviewNotes'].includes(command)) {focusSidebar(command);return;}
         $('projectStatus').textContent='正在打开…';send(type,{command,session:currentSession},false);return;
     }
-    if (type === 'toolbarSettings') {if(!toolbarDraft)toolbarDraft={order:[...toolbar.order],visible:[...toolbar.visible]}; ribbonGroup='常用';$('ribbonRow').hidden=false;$('toolbarStatus').textContent=''; document.body.classList.add('toolbar-editing');$('toolbarEditor').hidden=false;applyToolbar(toolbarDraft,true);renderToolbarChoices();showSettings('toolbarDialog');return;}
+    if (type === 'toolbarSettings') {if(!toolbarDraft)toolbarDraft={order:[...toolbar.order],visible:[...toolbar.visible]}; $('ribbonRow').hidden=false;$('toolbarStatus').textContent=''; document.body.classList.add('toolbar-editing');$('toolbarEditor').hidden=false;applyToolbar(toolbarDraft,true);renderToolbarChoices();showSettings('toolbarDialog');return;}
     if (type === 'toolbarCancel') {finishToolbarEdit();return;}
     if (type === 'toolbarReset') {toolbarDraft={order:[...toolbarDefault.order],visible:[...toolbarDefault.visible]};applyToolbar(toolbarDraft,true);renderToolbarChoices();return;}
     if (type === 'toolbarSave') {$('toolbarStatus').textContent='正在保存…'; send(type,{toolbar:toolbarDraft},false); return;}
@@ -1644,7 +1641,28 @@ function activateCardAction() {
 function executeCardAction(action) {
     if (!action || waiting || action.token!==consumedCardAction || !current || current.repo!==action.c.repo || current.owner!==action.c.owner || current.id!==action.c.id || current.version!==action.c.version || currentSession!==action.session) return;
     consumedCardAction=undefined;
-    if (action.intent==='open' || action.intent==='editToggle' || action.intent==='optionNote') {reviewMode='paragraph';renderQuestionMode();send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);}
+    if (reviewMode!=='paragraph') {reviewMode='paragraph';renderQuestionMode();send('reviewMode',{mode:reviewMode,questionKey:selectedQuestion,viewStyle:$('questionViewStyle').value},false);}
+    if (action.intent==='questions') {
+        const rows=[...$('questions').querySelectorAll('details')];
+        if(!rows.length) {status('当前项未关联审稿问题。');return;}
+        const expand=rows.some(row=>!row.open);
+        for(const row of rows) row.open=expand;
+        $('questions').scrollIntoView({block:'nearest'});
+        return;
+    }
+    if (action.intent==='translate') {
+        const visible=chinese && translatedText.has('original');
+        setTranslationLayout(visible?'hidden':'below');
+        if(!visible)send('translate',{},false);
+        return;
+    }
+    if (action.intent==='edit') {
+        const target=$('option-'+action.option)?.querySelector('[data-action="editToggle"]');
+        if (!target || target.disabled) {status('当前方案不可编辑，请核对状态。',true);return;}
+        if ($('editor-'+action.option).hidden) target.click();
+        else $('edit-'+action.option).focus();
+        return;
+    }
     if (action.intent==='open') {status('已打开 '+current.id+' 的段落审核；可切回问题审核。');return;}
     const target=$('option-'+action.option)?.querySelector('[data-action="'+action.intent+'"]');
     if (!target || target.disabled) {status('目标方案当前不可操作，请核对状态。',true);return;}
@@ -1660,9 +1678,16 @@ $('projectTools').addEventListener('toggle',positionProjectMenu);
 $('projectTools').addEventListener('keydown',event=>{
     if(event.key==='Escape') {event.preventDefault();event.stopPropagation();$('projectTools').open=false;$('projectTrigger').focus();}
 });
+$('projectSearch').addEventListener('input', () => {
+    const query=$('projectSearch').value.trim().toLocaleLowerCase();
+    for(const button of $('projectTools').querySelectorAll('[data-command]'))
+        button.hidden=!button.textContent.toLocaleLowerCase().includes(query);
+});
 function showProjectTools(command) {
+    $('projectSearch').value='';
     $('projectTools').open=true;positionProjectMenu();
     for(const button of $('projectTools').querySelectorAll('[data-command]')) {
+        button.hidden=false;
         const selected=button.dataset.command===command;button.classList.toggle('selected',selected);
         if(selected) {button.focus();button.scrollIntoView({block:'nearest'});}
     }

@@ -61,20 +61,30 @@ async function execute(vscode, context, root, operation, hasAuthority) {
         const title=require('../package.json').contributes.commands.find(item=>item.command===command).title;
         const editor=vscode.window.activeTextEditor, version=editor?.document.version;
         const selection=editor?.selection;
+        const tab=vscode.window.tabGroups?.activeTabGroup.activeTab;
+        const checked=async()=>{
+            const handler=reviewHandlers.get(context);
+            if (!handler) throw new Error('请先打开论文审核列表。');
+            return handler(root,{method:'checked'},hasAuthority);
+        };
         const check=()=>{
             if (!vscode.workspace.isTrusted || !hasAuthority() || editor!==vscode.window.activeTextEditor ||
+                tab!==vscode.window.tabGroups?.activeTabGroup.activeTab ||
                 editor?.document.version!==version || (selection && !selection.isEqual(editor.selection)) ||
                 (editor?.document.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(editor.document.uri)!==folder) ||
                 (vscode.workspace.workspaceFolders.length>1 && !editor))
                 throw new Error('请先在目标项目中选定要操作的文件和范围。');
         };
         check();
+        const items=operation.button.endsWith('_checked') ? await checked() : undefined;
         const choice=await vscode.window.showQuickPick([{label:'取消'},{label:'执行 · '+title,run:true}],
-            {title:'MCP 请求使用当前窗口的按钮',placeHolder:editor?.document.uri.fsPath||root});
+            {title:'MCP 请求使用当前窗口的按钮',placeHolder:items ? '已勾选 '+items.map(item=>item.id).join('、')+' · '+root : editor?.document.uri.fsPath||root});
         if (!choice?.run) return {status:'cancelled'};
+        if (items && !isDeepStrictEqual(items,await checked())) throw new Error('勾选的审核项已变化，请重新确认。');
         check();
         const result=await vscode.commands.executeCommand(command);
-        return {status:result?.status||'command_returned',button:operation.button};
+        const status=operation.button==='check_mcp' ? result?.state : result?.status;
+        return {status:status||'command_returned',button:operation.button};
     }
     if (operation.action === 'confirm_library_change')
         return require('./library_review').confirm(vscode,context,operation.proposal_id,hasAuthority);

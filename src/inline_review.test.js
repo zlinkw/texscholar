@@ -373,7 +373,7 @@ test('review list batch commands use only exact selected review rows', async () 
     assert(!f.backendCalls.slice(count).some(c=>c.args.includes('review-batch')));
     tree.selection=[row]; await f.handlers.get('localLatex.reviewListDelete')(row);
     assert(!f.backendCalls.slice(count).some(c=>c.args.includes('review-batch')), 'cancel does not write');
-    f.vscode.window.showWarningMessage=async ()=> '删除审核项';
+    f.vscode.window.showQuickPick=async choices=>choices.find(x=>x.label==='删除审核项');
     await f.handlers.get('localLatex.reviewListDelete')(row);
     call=f.backendCalls.findLast(c=>c.args.includes('review-batch'));
     assert.equal(call.input.action,'delete'); assert.deepEqual(call.input.items,[{id:'1',version:'v1'}]);
@@ -511,6 +511,13 @@ test('open all PDF entry reuses live tabs and opens only missing verified target
     await reopen();assert.deepEqual(calls.filter(c=>c[0]==='vscode.openWith').map(c=>c[1].fsPath),[files[0]]);
     assert.equal(group.tabs.filter(t=>t.input.uri.fsPath===files[0]).length,1);calls.length=0;
     await reopen();assert.equal(calls.filter(c=>c[0]==='vscode.openWith').length,0);
+    f.vscode.window.showQuickPick=async choices=>{
+        assert.deepEqual(choices.map(item=>item.file),[files[0],files[2]]);
+        return choices[0];
+    };
+    await f.handlers.get('localLatex.inlineReopenPreview')();
+    assert.deepEqual(calls.filter(c=>c[0]==='vscode.openWith').map(c=>c[1].fsPath),[files[0]]);
+    calls.length=0;
     other.tabs.splice(0,1);await Promise.all([reopen(),reopen()]);
     assert.deepEqual(calls.filter(c=>c[0]==='vscode.openWith').map(c=>c[1].fsPath),[files[2],files[0]]);
     assert.equal(other.tabs.filter(t=>t.input.uri.fsPath===files[3]).length,1);
@@ -2300,6 +2307,23 @@ test('a conflict-shaped unknown error never causes an automatic second write',as
     assert.equal(f.rows().length,0);f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('MCP confirms checked IDs and refuses a changed selection before dispatch',async t=>{
+    const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
+    t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
+    f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+    const rows=f.rows()[0].children.filter(row=>row.reviewTarget);
+    f.vscode.window.activeTextEditor=undefined;
+    f.check([[rows[0],1]]);
+    f.vscode.window.showQuickPick=async (choices,options)=>{
+        assert.match(options.placeHolder,/已勾选 1 ·/);
+        f.check([[rows[0],0],[rows[1],1]]);
+        return choices[1];
+    };
+    await assert.rejects(require('./plugin_control').execute(f.vscode,f.context,f.root,
+        {action:'request_editor_action',button:'reject_checked'},()=>true),/勾选的审核项已变化/);
+    assert(!f.calls.some(([id])=>id==='localLatex.reviewCheckedReject'));
+});
+
 test('sidebar command opens the full workbench without changing manuscript or review data',async()=>{
     const f=hostFixture({autoPDF:false});await f.ui.ready;
     const before=fs.readFileSync(f.file),data=JSON.stringify(f.allCards);
@@ -3801,7 +3825,7 @@ for (const action of ['reject', 'delete']) test(`first PDF snapshot is invalidat
     f.pdfHook=async()=>{started(); await gate; return {shown_ids:['1','2'],inputs:{items:{'1':{version:'v1',option:'A'},'2':{version:'v1',option:'A'}}}};};
     const old=f.ui.preview(c); await running;
     f.ui.reviewList.selection=[f.rows()[0].children.find(row=>row.reviewTarget?.id==='2')];f.check(f.ui.reviewList.selection.map(row=>[row,1]));
-    f.vscode.window.showWarningMessage=async()=>'删除审核项';
+    f.vscode.window.showQuickPick=async choices=>choices.find(x=>x.label==='删除审核项');
     f.batchHook=async()=>{if(action==='delete') delete f.allCards['2']; else f.allCards['2'].edit.status='rejected'; return {};};
     await f.handlers.get(action==='delete' ? 'localLatex.reviewListDelete' : 'localLatex.reviewListReject')();
     release(); await old; await f.ui.whenPDFIdle();

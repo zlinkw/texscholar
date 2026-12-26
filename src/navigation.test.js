@@ -50,10 +50,14 @@ test('native unused-citation check resolves output placeholders, preserves files
     assert.deepEqual(errors, []);
     assert.deepEqual(picks, [['unused']]);
     assert.deepEqual(fs.readFileSync(file), original);
+    fs.writeFileSync(path.join(root,'refs.bib'),'@misc{used,author={A, B},title={Demo},year={2020}}\n@misc{unused,author={C, D},title={Sample},year={2021}}\n','utf8');
+    fs.writeFileSync(aux,'\\relax\n\\citation{used}\n\\bibdata{refs}\n','utf8');
+    await commands['localLatex.checkUnusedCitations']();
+    assert.deepEqual(picks,[['unused'],['unused']]);
     fs.writeFileSync(aux, '\\relax\n\\citation{used}\n\\bibdata{missing-file}\n', 'utf8');
     await commands['localLatex.checkUnusedCitations']();
     assert.equal(errors.length, 1, 'exit 1 without a valid report must remain an error');
-    assert.equal(picks.length, 1);
+    assert.equal(picks.length, 2);
     fs.utimesSync(file, new Date(), new Date(Date.now() + 10000));
     await commands['localLatex.checkUnusedCitations']();
     assert.match(errors.at(-1), /重新编译/);
@@ -115,6 +119,9 @@ test('visual shortcuts pass the active custom-tab URI and never format another d
     switchCorrectly = true;
     await commands['localLatex.formatFromVisual']();
     assert.equal(calls.at(-1)[0], 'localLatex.formatOnly');
+    calls.length=0;
+    await commands['localLatex.formatFromVisual']();
+    assert.deepEqual(calls.map(row=>row[0]),['localLatex.formatOnly']);
 });
 
 test('citation checks reject changed or unsaved recorded dependencies and allow a current snapshot', async () => {

@@ -3,16 +3,15 @@ body{--space:.25em;--section-space:.4em;--settings-width:310px}
 button,.more>summary,.more>.menu button,#directoryResults button,#staleSelections button,.noteQuote{text-align:center}
 .more>summary{display:flex;align-items:center;justify-content:center}
 header{display:block;padding:6px 10px;z-index:5}
-.primaryBar,.ribbonTabs,.ribbonRow{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.primaryBar,.toolbarControls,.ribbonRow{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .primaryBar{padding-bottom:5px}
 .primaryBar .modeActions{margin-left:auto}
 #primaryNavigation{display:flex;gap:5px}
 #primaryNavigation button,#acceptRecommended{font-size:var(--primary-button-font,14px);min-height:var(--primary-button-height,34px);padding:4px var(--primary-button-padding,14px);font-weight:600}
 #progress{max-width:24em;font-size:var(--control-font-size,13px)}
-.ribbonTabs{gap:4px;padding-bottom:4px;border-bottom:1px solid var(--vscode-panel-border)}
-.ribbonTabs button{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);padding:3px 10px}
-.ribbonTabs button[aria-pressed=true]{background:color-mix(in srgb,var(--vscode-button-secondaryBackground) 75%,var(--vscode-list-activeSelectionBackground) 25%)}
-.ribbonTabs .ribbonTail{margin-left:auto}
+.toolbarControls{gap:4px;padding-bottom:4px;border-bottom:1px solid var(--vscode-panel-border)}
+.toolbarControls button{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);padding:3px 10px}
+.toolbarControls .customizeToolbar{margin-left:auto}
 .ribbonRow{padding-top:4px;min-height:28px}
 #toolbarCustom{gap:4px;flex-wrap:wrap}
 header button,header .more>summary{font-size:var(--tool-button-font,12px);min-height:var(--tool-button-height,26px);padding:2px var(--tool-button-padding,8px)}
@@ -43,7 +42,6 @@ h3{font-size:14px}h4{font-size:13px}
 article,.questionOption{border:1px solid var(--vscode-panel-border);border-radius:6px;box-shadow:none;padding:6px;background:var(--vscode-editor-background)}
 article.selected,.questionOption.selected{outline:1px solid var(--vscode-focusBorder);background:var(--vscode-editor-background)}
 article.selected .optionHeading,.questionOption.selected .optionHeading{border-color:var(--vscode-focusBorder)}
-.ribbonTabs button[aria-pressed=true]{box-shadow:inset 0 -2px var(--vscode-focusBorder)}
 .optionActions button:enabled:hover,#primaryNavigation button:enabled:hover,#acceptRecommended:enabled:hover{background:var(--vscode-button-hoverBackground);color:var(--vscode-button-foreground)}
 .optionActions button.secondary:enabled:hover,.more>summary:hover{background:var(--vscode-button-secondaryHoverBackground);color:var(--vscode-button-secondaryForeground)}
 textarea:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:1px}
@@ -70,7 +68,7 @@ body.translation-parallel .reference>h4,body.translation-parallel .reference>det
 #phaseQuestions details{border-bottom:1px solid var(--vscode-panel-border);padding:5px 0}
 #phaseQuestions pre{font-size:var(--review-font-size,16px)}
 #phaseView .phaseMessage{color:var(--vscode-descriptionForeground);font-size:13px}
-@media(max-width:760px){#options{grid-template-columns:1fr}.primaryBar .modeActions{margin-left:0}.settingsPane{--settings-width:270px;padding:8px}.settingsPane .appearanceFields,.settingsPane .buttonFields{grid-template-columns:1fr}.ribbonTabs button{padding:3px 6px}#progress{max-width:14em}}
+@media(max-width:760px){#options{grid-template-columns:1fr}.primaryBar .modeActions{margin-left:0}.settingsPane{--settings-width:270px;padding:8px}.settingsPane .appearanceFields,.settingsPane .buttonFields{grid-template-columns:1fr}.toolbarControls button{padding:3px 6px}#progress{max-width:14em}}
 @media(max-width:480px){body.settings-open{margin-right:0;margin-bottom:42vh}.settingsPane{inset:auto 0 0;max-width:none;width:100%;height:40vh}.settingsPane .buttonFields{grid-template-columns:1fr 1fr 1fr}body.translation-parallel #options .detail:has(>.zh:not([hidden]):not(:empty)),body.translation-parallel .reference:has(>#originalZh:not([hidden]):not(:empty)){display:block}body.translation-parallel .zh{border-left:0;border-top:1px solid var(--vscode-panel-border);padding:6px 0 0;margin-top:6px}}
 
 .settingsPane [data-action="followFont"]{align-self:end;font-size:11px;padding:5px}
@@ -80,7 +78,6 @@ body.translation-parallel .reference>h4,body.translation-parallel .reference>det
 #requirementsSection{font-size:12px}#requirementsSection .review-text{font-size:var(--review-font-size,16px)}
 
 #projectTools>.menu{right:auto;left:0;width:min(20em,calc(100vw - 16px));min-width:0}
-#projectTools section{display:grid;gap:4px;margin:0}
-#projectTools h3{font-size:12px;margin:6px 0;color:var(--vscode-descriptionForeground)}
+#projectSearch{width:100%;box-sizing:border-box;position:sticky;top:0}
 #projectTools button.selected{outline:1px solid var(--vscode-focusBorder)}
 #projectStatus:empty{display:none}

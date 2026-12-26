@@ -101,7 +101,7 @@ const notePurposes = {
     paper_requirements:'完善本论文要求', paper_background:'补充或纠正论文背景', discussion:'仅提问或讨论'
 };
 function html(nonce, assets = {}) {
-    const projectTools = require('./quick_actions').GROUPS.map(group => `<section><h3>${group.label}</h3>${group.actions.map(([label,command]) => `<button class="secondary" data-action="projectCommand" data-command="${command}">${label}</button>`).join('')}</section>`).join('');
+    const projectTools = require('./quick_actions').ACTIONS.filter(([,id])=>id!=='localLatex.reviewWorkbench').map(([label,command]) => `<button class="secondary" data-action="projectCommand" data-command="${command}">${label}</button>`).join('');
     const client = fs.readFileSync(path.join(__dirname, 'review_workbench_client.js'), 'utf8');
     const math = fs.readFileSync(path.join(__dirname, 'review_math.js'), 'utf8');
     const diff = fs.readFileSync(path.join(__dirname, 'vendor', 'diff', 'diff.min.js'), 'utf8');
@@ -139,7 +139,7 @@ ${fs.readFileSync(path.join(__dirname,'review_workbench.css'),'utf8')}
 </style></head><body>
 <header>
 <div class="primaryBar"><div id="primaryNavigation"></div><button id="progress" data-action="directory" class="secondary" title="按编号、位置、文件或关联问题查找（Alt+F）">审核项</button><button id="acceptRecommended" data-action="accept" data-option="A" data-write title="仅接收当前审核项的推荐方案 A">接收推荐项</button><button id="backRelated" data-action="backRelated" class="secondary" hidden>返回原审核项</button><div class="modeActions" role="group" aria-label="审核模式"><button data-action="paragraphMode" class="secondary">段落审核</button><button data-action="questionMode" class="secondary">问题审核</button></div><button data-action="appearance" class="secondary">界面设置</button></div>
-<nav class="ribbonTabs" aria-label="功能分组"><button data-action="ribbon" data-group="常用" aria-pressed="true">常用</button><button data-action="ribbon" data-group="审核" aria-pressed="false">审核</button><button data-action="ribbon" data-group="批注" aria-pressed="false">批注</button><button data-action="ribbon" data-group="PDF" aria-pressed="false">PDF</button><button data-action="ribbon" data-group="翻译" aria-pressed="false">翻译</button><button data-action="ribbon" data-group="资料" aria-pressed="false">资料</button><details id="projectTools" class="more"><summary id="projectTrigger">项目工具 ▾</summary><div id="projectMenu" class="menu" aria-label="项目工具">${projectTools}<p id="projectStatus" role="status"></p></div></details><button class="ribbonTail" data-action="toolbarSettings">编辑功能区</button><button data-action="collapseTools" aria-expanded="true">收起工具</button></nav>
+<nav class="toolbarControls" aria-label="工作台工具"><details id="projectTools" class="more"><summary id="projectTrigger">项目工具 ▾</summary><div id="projectMenu" class="menu" aria-label="项目工具"><input id="projectSearch" type="search" placeholder="搜索项目工具" aria-label="搜索项目工具">${projectTools}<p id="projectStatus" role="status"></p></div></details><button class="customizeToolbar" data-action="toolbarSettings">编辑功能区</button><button data-action="collapseTools" aria-expanded="true">收起工具</button></nav>
 <div class="ribbonRow" id="ribbonRow"><span id="toolbarCustom"></span><div id="toolbarExtras"></div><details class="more"><summary>全部操作</summary><div class="menu" id="mainMenu"><div id="overflowActions"><button data-action="previous" class="secondary" title="上一审核项（Alt+←）" aria-label="上一审核项">‹ 上一项</button><button data-action="next" class="secondary" title="下一审核项（Alt+→）" aria-label="下一审核项">下一项 ›</button><button data-action="handoff" title="交接所选审核项当前版本的新增批注；请检查后自行发送">批注 → Agent</button><button id="sourceLocation" data-action="source" class="secondary" title="打开当前审核项的真实源文件并定位到原文；不保存、不接收、不编译">定位源文件</button><button data-action="mathMode" class="secondary" id="mathMode" aria-pressed="false" title="切换审核页公式预览／完整 LaTeX 源码，不保存、不编译">LaTeX 源码</button><button data-action="reopen" title="打开正文和回复的审核版及原版，缺失时生成">打开所有 PDF</button><button data-action="locate" title="定位到当前审核项">定位</button><button data-action="pdf" title="更新正文和回复的审核版及原版">更新所有 PDF</button><button data-action="sourcePDF" class="secondary" title="独立编译正式源码，不应用未接收候选">正式 PDF</button><button data-action="translate">翻译／重试当前项</button><button data-action="provider">切换翻译来源</button><button data-action="toggleChinese">显示／收起中文</button><button data-action="paperBackground">当前论文背景</button><button data-action="personalPrompts">个人论文提示词</button><button id="configuration" data-action="configuration" class="secondary">检查配置</button><button data-action="start">AI 论文助手</button><button data-action="checkUpdates" title="立即检查 GitHub 正式版，发现新版后可下载并安装">检查插件更新</button><button data-action="finish">Git 备份已接收修改</button><button data-action="stashClose">暂存并关闭</button><button data-action="finalReview" title="审核最新已保存文件，不自动修改">最终审核</button><button data-action="editFinalRequirements" class="secondary">编辑审核要求</button><button id="rejectCurrent" data-action="reject" data-write class="secondary" title="仅拒绝当前审核项的全部候选">拒绝当前项全部候选</button><button data-action="adaptOldFeedback" title="选择当前审核项的具体批注，按现稿准备适配">适配旧批注</button><button data-action="manageNotes">批注管理</button></div><span id="pdfStatus" role="status">PDF 未核对</span><label><input type="checkbox" id="compare">PDF 对比本项全部方案</label></div></details></div>
 <div id="toolbarEditor" hidden><span>编辑中 · 拖动按钮排序，或在右侧用上下移。常用 <b id="toolbarCount"></b> 个</span><button data-action="toolbarCancel" class="secondary">取消</button><button data-action="toolbarSave">保存布局</button></div>
 </header><div id="pdfError" role="alert" hidden></div><div id="pageFeedback"></div><details class="statusTools" id="statusTools"><summary>同步、备份与恢复 <small id="syncStatus" role="status"></small></summary><button data-action="checkLastBatch" class="secondary">核对刚才这批</button><pre id="batchCheck" role="status"></pre><details id="backupDetails"><summary>后台 Git 备份</summary><p id="backupStatus" role="status"></p><button data-action="retryBackup" class="secondary">重试后台备份／查看阻断</button></details>
@@ -162,7 +162,7 @@ ${assets.script ? `<script nonce="${nonce}" src="${assets.script}"></script>` : 
 function createWorkbench(vscode, context, services) {
     let panel, active, loaded, dirty = false, noteDirty = false, handling = false, pending, hasPending = false;
     let phaseOnly = false, sidebarCommand;
-    const projectCommands = new Set(require('./quick_actions').GROUPS.flatMap(group => group.actions.map(([,command]) => command)));
+    const projectCommands = new Set(require('./quick_actions').ACTIONS.map(([,command]) => command));
     function sendSidebar() {
         if (!sidebarCommand || !ready) return;
         post({type:'sidebarFocus',command:sidebarCommand}); sidebarCommand=undefined;
@@ -1697,6 +1697,14 @@ function createWorkbench(vscode, context, services) {
     return {show, showEmpty, openQuestion, sync, observeSession, async approveSwitch() {const wasDirty=dirty||noteDirty,approved=await allowSwitch();if(approved&&wasDirty){dirty=noteDirty=false;uiState=readingState(uiState);}return approved;},
         projectClosed(scope, message) {if(active && active.repo===scope.repo && active.owner===scope.owner) {post({type:phaseOnly?'emptyResult':'unavailable',message});closedScope=true;showRequest++;}},
         focusSidebar(command) {if(projectCommands.has(command)) {sidebarCommand=command;panel?.reveal();sendSidebar();}},
+        requestCardAction(c,intent,option) {
+            if (!panel || phaseOnly || closedScope || !valid(c) || handling || !lastRecords.has(c.id))
+                throw new Error('审核项已切换或正在处理，请核对当前编号。');
+            pendingCardAction={token:crypto.randomBytes(16).toString('hex'),c:{...active},
+                session:services.session(active),option,intent};
+            sendContent(false);
+            return pendingCardAction.token;
+        },
         setRecords(records) {lastRecords = records; trimTranslations();}, focusQuestion, focusAdaptation, deferDecisionRefresh, watchTranslations, notePurposes,
         decisionsCompleted(items,session) {
             if (!items.length) return;

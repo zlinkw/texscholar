@@ -418,8 +418,14 @@ with HostSession(sys.argv[3]) as host:
                 vscode.window.showInformationMessage('文件已保存。请保留未发送的聊天输入，正常退出所有 VS Code 窗口后重新打开；此按钮未关闭窗口，也未代为完成重启或 MCP 版本核验。');
                 return;
             }
-            await vscode.commands.executeCommand('workbench.action.reloadWindow');
-        } catch (error) {vscode.window.showErrorMessage('MCP 窗口重载未完成：' + error.message);}
+            // Reload tears down the command's own extension host and its MCP connection.
+            void Promise.resolve(vscode.commands.executeCommand('workbench.action.reloadWindow'))
+                .catch(error=>vscode.window.showErrorMessage('MCP 窗口重载未完成：' + error.message));
+            return {status:'reload_requested'};
+        } catch (error) {
+            vscode.window.showErrorMessage('MCP 窗口重载未完成：' + error.message);
+            return {status:'failed'};
+        }
     }));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkMCPVersion', (explicit = true) => checkVersion(explicit)));
     const runtimeWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(context.globalStorageUri.fsPath, 'mcp-runtime.json'));
@@ -427,8 +433,16 @@ with HostSession(sys.argv[3]) as host:
         runtimeWatcher.onDidCreate(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))),
         runtimeWatcher.onDidChange(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))),
         runtimeWatcher.onDidDelete(() => checkVersion().catch(error => vscode.window.showErrorMessage(error.message))));
-    context.subscriptions.push(vscode.commands.registerCommand('localLatex.connectCodex', () => queued(true, true).then(() =>
-        vscode.window.showInformationMessage('TeXScholar MCP 连接配置已核对。旧连接首次迁移时请重新连接 texscholar，后续兼容更新在 VS Code 加载插件时生效。')).catch(error => vscode.window.showErrorMessage(error.message))));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.connectCodex', async () => {
+        try {
+            await queued(true, true);
+            vscode.window.showInformationMessage('TeXScholar MCP 连接配置已核对。旧连接首次迁移时请重新连接 texscholar，后续兼容更新在 VS Code 加载插件时生效。');
+            return {status:'configured'};
+        } catch (error) {
+            vscode.window.showErrorMessage(error.message);
+            return {status:'failed',message:error.message};
+        }
+    }));
     const personalPreferences = (action, input) =>
         require('./preferences_ui').personalPreferences(vscode, context.globalStorageUri.fsPath, action, input);
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.personalPrompts', async () => {

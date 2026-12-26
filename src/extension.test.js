@@ -141,7 +141,8 @@ test('save failure remains visible and does not run Git hooks or create a commit
 test('already-indented unsaved prose is saved without a content or formatting Git commit', async () => {
     const f = editorFixture('editor-no-op'), head = git(f.root,['rev-parse','HEAD']);
     const text = f.document.getText().replace('\\item ','  \\item ').replace('测试。','无需调整。');
-    f.authorEdit(text); await f.load()();
+    f.authorEdit(text);
+    assert.equal((await f.load()()).status,'unchanged');
     assert.equal(fs.readFileSync(f.file,'utf8'),text);
     assert.equal(f.document.isDirty,false);
     assert.equal(git(f.root,['rev-parse','HEAD']),head);

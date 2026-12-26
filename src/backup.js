@@ -743,8 +743,9 @@ function activate(context, vscode = require('vscode')) {
                 catch (error) {throw new Error((i ? '已导出 '+files.slice(0,i).join('、')+'。' : '')+error.message);}
             }
         });
-        if (await vscode.window.showInformationMessage('已导出 '+files.length+' 份最终 PDF 到 '+dir,'打开文件位置') === '打开文件位置')
-            await vscode.commands.executeCommand('revealFileInOS',vscode.Uri.file(files[0]));
+        void Promise.resolve(vscode.window.showInformationMessage('已导出 '+files.length+' 份最终 PDF 到 '+dir,'打开文件位置'))
+            .then(choice=>choice==='打开文件位置' && vscode.commands.executeCommand('revealFileInOS',vscode.Uri.file(files[0])))
+            .catch(error=>vscode.window.showErrorMessage('PDF 已导出，无法打开文件位置：'+error.message));
         return {status:'completed',pdfs:files};
     }
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.exportFinalPDF',async target => {

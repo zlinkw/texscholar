@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {activate, GROUPS} = require('./quick_actions');
+const {activate, ACTIONS} = require('./quick_actions');
 
 test('full activation registers sidebar targets while background discovery is pending', async () => {
     const calls=[], errors=[], modules=new Map(); let reject;
@@ -46,7 +46,7 @@ test('activity bar actions route only to registered features while keeping the e
     const result = activate(context, vscode);
     assert.equal(views.get('texscholar.quickActions'),result.provider);
     result.provider.resolveWebviewView({webview:{onDidReceiveMessage:f=>{receive=f;return {dispose(){}};},postMessage:m=>messages.push(m)},onDidDispose(){}});
-    const actions = GROUPS.flatMap(group=>group.actions.map(([label,command])=>({label,command:{command}})));
+    const actions = ACTIONS.map(([label,command])=>({label,command:{command}}));
     const actionIds=actions.map(item=>item.command.command);
     assert.equal(new Set(actionIds).size,actionIds.length,'each sidebar action appears once');
     for (const command of [
@@ -62,6 +62,7 @@ test('activity bar actions route only to registered features while keeping the e
     assert(pkg.contributes.views.texscholarReviews.some(view=>view.id==='texscholar.reviewList'));
     const declared = new Set(pkg.contributes.commands.map(row=>row.command));
     for (const item of actions) assert(declared.has(item.command.command),`missing command declaration: ${item.command.command}`);
+    for(const suffix of Object.values(require('./editor_actions.json'))) assert(actionIds.includes('localLatex.'+suffix),suffix);
     const menuCommands=new Set(Object.values(pkg.contributes.menus||{}).flat().map(item=>item.command));
     const keybindingCommands=new Set((pkg.contributes.keybindings||[]).map(item=>item.command));
     const contextualCommands=new Set([

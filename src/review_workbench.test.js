@@ -13,8 +13,8 @@ test('sidebar destinations reach the workbench and retain original project comma
     assert.equal(messages.findLast(m=>m.type==='sidebarFocus').command,'localLatex.exportCleanSource');
     const message={type:'projectCommand',instance:'page',...scope,session:'s',command:'localLatex.exportCleanSource'};
     await receive({...message,repo:'/other'});await receive({...message,session:'old'});await receive({...message,command:'workbench.action.closeWindow'});assert.equal(calls.length,0);
-    for(const [,command] of require('./quick_actions').GROUPS.flatMap(g=>g.actions))await receive({...message,command});
-    assert.deepEqual(calls,require('./quick_actions').GROUPS.flatMap(g=>g.actions.map(([,command])=>[command])));
+    for(const [,command] of require('./quick_actions').ACTIONS)await receive({...message,command});
+    assert.deepEqual(calls,require('./quick_actions').ACTIONS.map(([,command])=>[command]));
     assert(messages.some(m=>m.type==='projectResult' && m.error && m.message==='原命令失败'));
 });
 
@@ -1357,6 +1357,11 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     assert(page.includes('id="configuration"'));
     assert(page.includes('data-action="checkUpdates"'));
     const header = page.slice(page.indexOf('<header>'), page.indexOf('</header>'));
+    assert(header.includes('id="projectSearch"'));
+    assert(!header.includes('data-command="localLatex.reviewWorkbench"'));
+    for (const [,id] of require('./quick_actions').ACTIONS) {
+        if (id!=='localLatex.reviewWorkbench') assert(header.includes('data-command="'+id+'"'),id);
+    }
     assert(header.includes('id="sourceLocation" data-action="source"'));
     assert(require('./review_toolbar').defaults.visible.includes('source'), 'source navigation is visible in the default ribbon');
     assert.equal((header.match(/data-action="source"/g) || []).length, 1, 'one source button moves into the overflow menu on narrow windows');

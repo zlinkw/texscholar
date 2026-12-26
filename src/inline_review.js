@@ -1210,7 +1210,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (!next) return enableReview(true);
         await enableReview();
         const choices = orderedRecords().filter(r => !r.displayConflict);
-        if (!choices.length) return vscode.window.showInformationMessage('没有待审修改。');
+        if (!choices.length) return noItems('没有待审修改。');
         const from = arg ? contextFor(arg) : workbench.active;
         const index = choices.findIndex(r => r.c.id === from?.id);
         return openWorkbench(choices[(index + 1) % choices.length].c);
@@ -1617,9 +1617,10 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (action === 'accept') return acceptBatch(items.map(item => ({...item, option:'A'})), session, checkScope, false, releaseWrite);
         if (action === 'delete') {
-            const choice = await vscode.window.showWarningMessage(`删除所选 ${items.length} 项：${items.map(item => item.id).join('、')}？`,
-                {modal:true, detail:'将删除审核项及其候选和批注，保留当前正文和已接收成果。'}, '删除审核项');
-            if (choice !== '删除审核项') return;
+            const confirm = {label:'删除审核项',detail:'将删除这些审核项及其候选和批注，保留当前正文和已接收成果。'};
+            const choice = await vscode.window.showQuickPick([{label:'取消'},confirm],
+                {title:`删除所选 ${items.length} 项：${items.map(item => item.id).join('、')}？`,ignoreFocusOut:true});
+            if (choice !== confirm) return {status:'cancelled'};
             checkScope(); workbench.assertBatchSafe();
             for (const item of items) cleanBuffers(c, state.edits[item.id].file);
         }
@@ -2609,7 +2610,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (!c) {
             const scope=arg?.repo ? arg : latestReviewScope;
             if (scope) {trusted(scope);return workbench.showEmpty(scope);}
-            return vscode.window.showInformationMessage('没有待审候选。');
+            return noItems('没有待审候选。');
         }
         trusted(c);
         try {
@@ -2741,11 +2742,14 @@ function createInlineReview(vscode, context, execute = run) {
         const stem = path.basename(target.document, '.tex');
         return path.join(path.dirname(target.document), '.latex-build', 'review-diff', 'current', stem + (target.sourceOnly ? '-source.pdf' : '-review.pdf'));
     }
-    async function pdfAnchorCandidates(c) {
+    async function confirmedPDFTargets(c) {
         const roles = await require('./document_roles').call(vscode, c.repo, 'scan', undefined, execute, context.globalStorageUri?.fsPath);
         if (roles.status !== 'confirmed') return [];
         const roots = [...new Set(roles.files.filter(row => row.root && row.roles.some(role => role === 'manuscript' || role === 'response')).map(row => row.root))];
-        return roots.flatMap(root => [false, true].map(sourceOnly => targetPDF({document:path.join(c.repo, root), sourceOnly})));
+        return roots.flatMap(root => [false, true].map(sourceOnly => ({document:path.join(c.repo, root), sourceOnly})));
+    }
+    async function pdfAnchorCandidates(c) {
+        return (await confirmedPDFTargets(c)).map(targetPDF);
     }
     async function existingPDF(target) {
         const file = targetPDF(target), navigation = file.replace(/\.pdf$/i, '.json');
@@ -3106,21 +3110,31 @@ function createInlineReview(vscode, context, execute = run) {
         });
     }
     async function reopenPreview(target) {
-        const scope = target?.repo ? target : workbench.active || activeScope;
+        const currentScope = () => target?.repo ? target : workbench.active || activeScope;
+        const scope = currentScope();
         if (!scope?.repo) throw new Error('请先打开要查看 PDF 的论文项目。');
         const history = [...new Set([...openedPDFs, ...(context.workspaceState?.get('reviewPDFs', []) || [])])];
         const files = history.filter(file => {
             const relative = path.relative(scope.repo, file);
             return relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
         });
-        if (!history.length) throw new Error('尚未生成审核 PDF，请先使用生成／更新按钮。');
         const other = history.filter(file => !files.includes(file));
+        // The workbench can generate PDFs without opening an individual preview.
+        if (!files.length) {
+            trusted(scope);
+            const targets=(await confirmedPDFTargets(scope)).filter(target=>!target.sourceOnly);
+            const existing=await Promise.all(targets.map(existingPDF));
+            files.push(...existing.filter(Boolean).map(result=>result.pdf));
+        }
+        if (scope!==currentScope()) throw new Error('审核项已切换，请重新打开 PDF。');
+        if (!files.length && !other.length) throw new Error('没有可核验的审核 PDF，请先使用生成／更新按钮。');
         const file = files.length === 1 && !other.length ? files[0] : (await vscode.window.showQuickPick(
             [...files.map(file => ({label: path.basename(file), description: '当前论文', detail: file, file})),
              ...other.map(file => ({label: path.basename(file), description: '其他论文', detail: file, file}))],
             {placeHolder: files.length ? '选择要重新打开的 PDF（不编译）' : '当前论文没有 PDF；可明确选择其他论文的历史 PDF'}))?.file;
         if (!file) return;
         await fs.access(file);
+        if (scope!==currentScope()) throw new Error('审核项已切换，请重新打开 PDF。');
         await require('./pdf_navigation').openFloating(vscode, vscode.Uri.file(file));
     }
     async function addRequests(target, selected, session, adapt = false) {
@@ -3139,7 +3153,7 @@ function createInlineReview(vscode, context, execute = run) {
                 if (!grouped.has(row.id)) grouped.set(row.id, []);
                 grouped.get(row.id).push(row);
             }
-            if (!grouped.size) return vscode.window.showInformationMessage('没有可交接的新增批注。');
+            if (!grouped.size) return noItems('没有可交接的新增批注。');
             const picks = await vscode.window.showQuickPick([...grouped.values()].map(rows => ({label:`${rows[0].id} · ${rows[0].file}`, description:`${rows.length} 条新增批注`, rows})), {canPickMany:true, title:'选择要交接的审核项', placeHolder:'交接所选审核项当前版本的新增批注'});
             if (!picks || !picks.length) return;
             selected = picks.flatMap(pick => pick.rows);
@@ -3200,18 +3214,26 @@ function createInlineReview(vscode, context, execute = run) {
         vscode.window.showInformationMessage(message);
         return message;
     }
+    function noItems(message) {
+        void vscode.window.showInformationMessage(message);
+        return {status:'empty'};
+    }
     function command(name, handler, displayOnly = false) {
         context.subscriptions.push(vscode.commands.registerCommand(name, async (...args) => {
             if (['localLatex.inlineAccept', 'localLatex.inlineReject'].includes(name)) {
                 try {args = [decisionContext(args[0])];} catch (error) {return vscode.window.showErrorMessage(error.message);}
             }
             await startup;
-            if (busy && !displayOnly) return vscode.window.showWarningMessage('另一项审核或正文同步操作正在进行；本次操作未执行，请等待完成后核对状态。');
+            if (busy && !displayOnly) {
+                void vscode.window.showWarningMessage('另一项审核或正文同步操作正在进行；本次操作未执行，请等待完成后核对状态。');
+                return {status:'busy'};
+            }
             if (!displayOnly) busy = true;
             try { return await handler(...args); } catch (error) {
                 if (error.locateDraft) {
                     void vscode.window.showWarningMessage(error.message, '定位').then(choice => {if (choice === '定位') error.locateDraft();});
                 } else vscode.window.showErrorMessage(error.message);
+                return {status:'failed'};
             }
             finally { if (!displayOnly) {busy = false;signalIdle(); void flushRefresh();} }
         }));
@@ -3220,14 +3242,14 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.adaptOldFeedback', async () => {
         const navigation = workbench.navigationEpoch;
         const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
-        if (!folders.length) return vscode.window.showInformationMessage('请先打开论文文件夹，再选择要适配的批注。');
+        if (!folders.length) return noItems('请先打开论文文件夹，再选择要适配的批注。');
         const folder = folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({placeHolder:'选择论文项目'});
         if (!folder) return;
         const scope = await discover(false, folder);
         const state = await backend(scope, ['status']);
         const choices = Object.entries(state.edits).filter(([, edit]) => OPEN.has(edit.status) && edit.versions.length)
             .map(([id, edit]) => ({label:`${id} · ${edit.file}`, description:edit.location, id, version:edit.versions.at(-1)}));
-        if (!choices.length) return vscode.window.showInformationMessage('该论文没有待审核项，也没有可适配的批注。');
+        if (!choices.length) return noItems('该论文没有待审核项，也没有可适配的批注。');
         const picked = await vscode.window.showQuickPick(choices, {title:'适配旧批注', placeHolder:'选择要核对批注的审核项'});
         if (!picked) return;
         const fresh = await backend(scope, ['status']);
@@ -3255,7 +3277,7 @@ function createInlineReview(vscode, context, execute = run) {
         let selected = [];
         while (true) {
             const state = await backend(c, ['status']), rows = feedbackRows(state);
-            if (!rows.length) return vscode.window.showInformationMessage('该论文没有可管理的批注。');
+            if (!rows.length) return noItems('该论文没有可管理的批注。');
             const stale = selected.filter(item => !rows.some(row => JSON.stringify(row) === JSON.stringify(item)));
             const chosen = await vscode.window.showQuickPick([...stale, ...rows].map(row => ({label:`${row.id} · ${row.file} · ${row.note.option ? '方案 ' + row.note.option : '整项／原文'}${row.note.held ? ' · 暂留' : ''}${stale.includes(row) ? ' · 已变化，请取消选择后重选' : ''}`,
                 description:row.note.text, detail:`选区：${row.note.display_context?.quote ?? row.note.quote} · 版本 ${row.note.version}`,
@@ -3334,7 +3356,9 @@ function createInlineReview(vscode, context, execute = run) {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任本地论文工作区。');
         await enableReview(true);
     }, true);
-    command('localLatex.reviewListSelectionHelp', () => vscode.window.showInformationMessage('勾选复选框，或按住 Ctrl 单击；Shift 可连续选择。批量操作作用于已勾选项。'));
+    command('localLatex.reviewListSelectionHelp', () => {
+        vscode.window.showInformationMessage('勾选复选框，或按住 Ctrl 单击；Shift 可连续选择。批量操作作用于已勾选项。');
+    }, true);
     command('localLatex.reviewListCollapseAll', () => reviewList.collapseAll());
     command('localLatex.reviewQuestionDirectory', async target => {
         if (!workbench.active || !sameFile(workbench.active.repo,target.repo) || workbench.active.owner!==target.owner) {
@@ -3355,7 +3379,16 @@ function createInlineReview(vscode, context, execute = run) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkReviewBeforeReload', () => workbench.assertReloadSafe()));
     command('localLatex.inlineReviewAt', c => open(c), true);
     command('localLatex.inlineNext', arg => select(true, arg), true);
-    command('localLatex.inlineSelectCard', openWorkbench, true);
+    command('localLatex.inlineSelectCard', async arg => {
+        const c=contextFor(arg);
+        const choices=records.get(c.id)?.data.options;
+        if (choices?.length>1) {
+            const picked=await vscode.window.showQuickPick(choices.map(o=>({label:o.label,description:o.after})),
+                {title:'选择第 '+c.id+' 项的审核候选'});
+            if (!picked) return {status:'cancelled'};
+            await openWorkbench({...c,option:picked.label});
+        } else await openWorkbench(c);
+    }, true);
     command('localLatex.inlineAccept', enqueueAcceptance, true);
     command('localLatex.inlineReject', reject);
     command('localLatex.reviewListAccept', (item, items) => {
@@ -3376,7 +3409,14 @@ function createInlineReview(vscode, context, execute = run) {
             return {queued:true};
         }, action === 'prepare' || action === 'accept');
     command('localLatex.inlineAnnotate', annotate);
-    command('localLatex.inlineEditCandidate', arg => openWorkbench(contextFor(arg)), true);
+    function cardCommand(name, intent) {
+        command('localLatex.'+name, async arg => {
+            const c=contextFor(arg);
+            await openWorkbench(c);
+            workbench.requestCardAction(c,intent,selectedOption(c));
+        }, true);
+    }
+    cardCommand('inlineEditCandidate','edit');
     command('localLatex.prepareReviewBlock', () => exclusive(async () => {
         const editor = vscode.window.activeTextEditor;
         if (!editor || editor.document.uri.scheme !== 'file' || editor.document.languageId !== 'latex')
@@ -3456,7 +3496,7 @@ function createInlineReview(vscode, context, execute = run) {
         const choices = Object.entries(state.edits).filter(([id, edit]) => id !== c.id && OPEN.has(edit.status) && matches(edit).length)
             .map(([id, edit]) => ({label: `${id} · ${status[edit.status] || edit.status} · ${edit.file}`,
                 description: matches(edit).map(q => q.id).join('、'), detail: edit.location || '本批关联修改；接收不代表科学问题已解决。', id, edit}));
-        if (!choices.length) return vscode.window.showInformationMessage('本批没有其他精确关联的改动；已精简的历史请查看 Git，不据此判定问题已完成。');
+        if (!choices.length) return noItems('本批没有其他精确关联的改动；已精简的历史请查看 Git，不据此判定问题已完成。');
         const picked = await vscode.window.showQuickPick(choices, {placeHolder: '本批关联改动（按已核实的原始问题关联，不自动判断完成）', matchOnDescription: true, matchOnDetail: true});
         if (!picked) return;
         const target = {...c, id: picked.id, version: picked.edit.versions.at(-1)};
@@ -3474,10 +3514,11 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.inlineReopenPreview', reopenPreview, true);
     command('localLatex.openFloatingPDF', async arg => {
         const selected = arg?.scheme ? arg : vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri;
+        if (selected?.scheme!=='file' || !/\.pdf$/i.test(selected.fsPath)) throw new Error('请先选中要浮动显示的本地 PDF 标签页。');
         await require('./pdf_navigation').openFloating(vscode, selected, true);
     }, true);
     command('localLatex.inlineAddRequests', () => addRequests());
-    command('localLatex.inlineTranslate', arg => openWorkbench(contextFor(arg)), true);
+    cardCommand('inlineTranslate','translate');
     command('localLatex.inlineTranslationSource', async arg => {
         const c = contextFor(arg); trusted(c);
         const currentProvider = config().get('translation.provider', 'bing');
@@ -3492,7 +3533,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
     }, true);
     command('localLatex.inlineToggleSource', arg => openWorkbench(contextFor(arg)), true);
-    command('localLatex.inlineQuestions', arg => openWorkbench(contextFor(arg)), true);
+    cardCommand('inlineQuestions','questions');
     context.subscriptions.push(vscode.window.registerUriHandler({async handleUri(resource) {
         try {
             if (resource.path === '/review-pdf') return await require('./pdf_navigation').handleUri(vscode, resource);
@@ -3592,6 +3633,11 @@ function createInlineReview(vscode, context, execute = run) {
         } catch (error) {vscode.window.showErrorMessage(error.message);}
     }));
     require('./plugin_control').registerReview(context,async (root,operation,hasAuthority)=>{
+        if (operation.method==='checked') {
+            const items=selectedReviewItems();
+            if (!hasAuthority() || items.some(item=>!sameFile(item.repo,root))) throw new Error('请在目标项目中勾选审核项。');
+            return items;
+        }
         if (operation.method==='commit_note') {
             const pending=noteCommits.get(operation.ticket);
             if (!pending) throw new Error('批注提交凭据已失效；未保存。');
