@@ -1,10 +1,10 @@
 """Local writing resources. Each case owns a fresh, retained fixture directory."""
-import os
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from test_paths import fixture_root
 
 from source_review import Conflict
 from writing_store import WritingStore
@@ -29,7 +29,7 @@ def paragraph():
 
 class WritingResources(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix='writing-', dir=os.environ.get('SOURCE_REVIEW_FIXTURES')))
+        self.root = Path(tempfile.mkdtemp(prefix='writing-', dir=fixture_root()))
         self.home = self.root / 'user'
         self.builtin = self.root / 'writing.sqlite'
         self.store = WritingStore(self.home, self.builtin)

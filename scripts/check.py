@@ -2,11 +2,15 @@
 from pathlib import Path
 import argparse
 import os
+import site
 import subprocess
 import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / 'src'))
+from test_paths import prepare, run_directory
 GROUPS = {
     'editor': ['library_review.test.js', 'terminology.test.js', 'review_host_edit.test.js', 'review_host_registry.test.js', 'review_host_transaction.test.js', 'core.test.js', 'extension.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'quick_actions.test.js',
                'document_roles.test.js', 'inline_review.test.js', 'agent_handoff.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'writing.test.js', 'preferences_ui.test.js', 'preferences_transfer.test.js', 'pdf_navigation.test.js', 'menu_commands.test.js', 'final_review_requirements.test.js', 'review_list_view.test.js'],
@@ -14,28 +18,61 @@ GROUPS = {
     'backend': ['writing_store_test', 'draft_engine_test', 'writing_tasks_test', 'terminology_test', 'document_roles_test', 'native_review_test', 'source_review_test', 'mcp_test', 'review_facts_test', 'review_excerpts_test', 'final_review_test', 'review_color_marks_test'],
     'pdf': ['review_pdf_test.ReviewUnits', 'review_pdf_test.ReviewPDF', 'review_pdf_batch_test'],
     'translation': ['review_translate_test'],
+    'publish': ['publish_release_test', 'check_test'],
 }
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--group', choices=GROUPS, required=True)
-parser.add_argument('--node', default='node')
-args = parser.parse_args()
-env = {k: v for k, v in os.environ.items() if k.upper() not in
-       {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'}}
-if 'LOCAL_LATEX_TEST_ROOT' not in env or 'latex-writing-checks' not in env['LOCAL_LATEX_TEST_ROOT']:
-    raise SystemExit('Set LOCAL_LATEX_TEST_ROOT to an isolated latex-writing-checks directory, never a paper project.')
-out = Path(env['LOCAL_LATEX_TEST_ROOT']) / (args.group + '-' + uuid.uuid4().hex)
-out.mkdir(parents=True)
-env.setdefault('SOURCE_REVIEW_FIXTURES', str(out / 'fixtures'))
-env['PYTHONPATH'] = os.pathsep.join(([str(ROOT / 'scripts' / 'test-support')] if args.group != 'editor' else []) + [str(ROOT / 'src')])
-env['PYTHONUTF8'] = '1'
-env['LOCAL_LATEX_PYTHON'] = sys.executable
-command = ([args.node, '--test', '--test-concurrency=1', *GROUPS[args.group]] if args.group in ('editor', 'backup')
-           else [sys.executable, '-X', 'utf8', '-m', 'unittest', *GROUPS[args.group], '-v'])
-result = subprocess.run(command, cwd=ROOT / 'src', env=env, capture_output=True)
-(out / 'stdout.log').write_bytes(result.stdout)
-(out / 'stderr.log').write_bytes(result.stderr)
-print(result.stdout.decode('utf-8', errors='replace'))
-print(result.stderr.decode('utf-8', errors='replace'))
-print('LOGS', out)
-print('EXIT', result.returncode)
-sys.exit(result.returncode)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--group', choices=GROUPS)
+    action.add_argument('--prepare', action='store_true', help='Create a run and print its path')
+    action.add_argument('--exec', dest='command', nargs=argparse.REMAINDER, help='Run a diagnostic from the run directory')
+    parser.add_argument('--run-id')
+    parser.add_argument('--node', default='node')
+    parser.add_argument('tests', nargs='*', help='Optional group-specific test names and flags after --')
+    args = parser.parse_args()
+    if args.command == [] or (args.tests and not args.group):
+        parser.error('Expected a diagnostic command or a test group')
+    try:
+        run = run_directory(args.run_id)
+        paths = prepare(run)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.prepare:
+        print(run)
+        return 0
+    env = {k: v for k, v in os.environ.items() if k.upper() not in
+           {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'}}
+    modules = [ROOT / 'src']
+    if args.group in ('backup', 'backend', 'pdf', 'translation'):
+        modules.insert(0, ROOT / 'scripts' / 'test-support')
+    # A simulated APPDATA hides user-installed test dependencies such as pypdf.
+    if args.group in ('pdf', None) and site.getusersitepackages() in sys.path:
+        modules.append(site.getusersitepackages())
+    env.update(paths, PYTHONPATH=os.pathsep.join(map(str, modules)), PYTHONUTF8='1',
+               PYTHONDONTWRITEBYTECODE='1', LOCAL_LATEX_PYTHON=sys.executable,
+               GIT_CEILING_DIRECTORIES=str(run), GIT_CONFIG_GLOBAL=os.devnull)
+    if os.name == 'nt':
+        env['HOMEDRIVE'], env['HOMEPATH'] = os.path.splitdrive(env['USERPROFILE'])
+    command, cwd = args.command, run
+    if args.group:
+        cwd = ROOT / ('scripts' if args.group == 'publish' else 'src')
+        tests = args.tests or GROUPS[args.group]
+        command = ([args.node, '--test', '--test-concurrency=1', *tests] if args.group in ('editor', 'backup')
+                   else [sys.executable, '-B', '-X', 'utf8', '-m', 'unittest', '-v', *tests])
+    out = run / 'logs' / f'{args.group or "diagnostic"}-{uuid.uuid4().hex[:8]}'
+    out.mkdir()
+    print('RUN', run, flush=True)
+    print('LOGS', out, flush=True)
+    with (out / 'stdout.log').open('xb') as stdout, (out / 'stderr.log').open('xb') as stderr:
+        result = subprocess.run(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr)
+    (out / 'exit').write_text(str(result.returncode), encoding='utf-8')
+    for name in ('stdout.log', 'stderr.log'):
+        print((out / name).read_text(encoding='utf-8', errors='replace'))
+    print('EXIT', result.returncode)
+    return result.returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

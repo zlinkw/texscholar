@@ -1,11 +1,12 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 test('unused citation opens the explicitly selected matching bib entry',async()=>{
-    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'citation-locate-')),main=path.join(root,'main.tex'),aux=path.join(root,'main.aux');
+    const root=fs.mkdtempSync(path.join(testRoot,'citation-locate-')),main=path.join(root,'main.tex'),aux=path.join(root,'main.aux');
     const first=path.join(root,'one.bib'),second=path.join(root,'two.bib');
     fs.writeFileSync(main,'\\documentclass{article}\n\\bibliography{one,two}\n','utf8');
     fs.writeFileSync(first,'@article{unused, title={First}}\n','utf8');
@@ -27,7 +28,7 @@ test('unused citation opens the explicitly selected matching bib entry',async()=
     assert.deepEqual(errors,[]);assert.equal(editor.selection.start.offset,text.indexOf('@book'));assert.equal(calls.length,1);
 });
 test('native unused-citation check resolves output placeholders, preserves files and refuses stale/child documents', async () => {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'latex-citations-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'latex-citations-'));
     const file = path.join(root, 'draft.tex'), out = path.join(root, '.latex-build', 'draft');
     fs.mkdirSync(out, {recursive: true});
     fs.writeFileSync(file, '\\documentclass{article}\n\\begin{document}Text.\\end{document}\n', 'utf8');
@@ -125,7 +126,7 @@ test('visual shortcuts pass the active custom-tab URI and never format another d
 });
 
 test('citation checks reject changed or unsaved recorded dependencies and allow a current snapshot', async () => {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'citation-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'citation-'));
     const main = path.join(root,'main.tex'), child = path.join(root,'section.tex'), aux = path.join(root,'main.aux');
     fs.writeFileSync(main, '\\documentclass{article}\n\\input{section}\n'); fs.writeFileSync(child,'\\cite{x}\n');
     fs.writeFileSync(aux,'\\citation{x}\n'); fs.writeFileSync(path.join(root,'main.fls'), `PWD ${root}\nINPUT main.tex\nINPUT section.tex\n`);

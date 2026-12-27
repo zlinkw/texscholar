@@ -3,6 +3,7 @@ import source_review as m
 import json
 import os
 from pathlib import Path
+from test_paths import fixture_root
 import subprocess
 import sys
 import unittest
@@ -10,7 +11,7 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 GIT = os.environ.get("SOURCE_REVIEW_GIT", "git")
-ROOT = Path(os.environ.get("SOURCE_REVIEW_FIXTURES", str(Path.cwd() / "source-review-validation"))) / uuid.uuid4().hex
+ROOT = fixture_root() / uuid.uuid4().hex
 ROOT.mkdir(parents=True)
 
 

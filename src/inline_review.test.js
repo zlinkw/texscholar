@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 // Host boundary for the bottom ID list and the single review page.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -161,7 +162,7 @@ test('one PDF queue coalesces pending document updates and preserves running wor
 });
 
 function hostFixture({tex = true, state = true, sidecar = state, autoPDF = true, questionStore = false, initialMode, trimHistory, beforeFeedback, afterPDFReceipt} = {}) {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'review-list-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'review-list-'));
     const file = path.join(root, tex ? 'paper.tex' : 'main.js'), owner = path.join(root, 'reply.tex');
     let value = tex ? '\\documentclass{article}\n😀 First sentence. Second sentence.' : 'const x = 1;';
     fs.writeFileSync(file, value, 'utf8');
@@ -297,7 +298,7 @@ function hostFixture({tex = true, state = true, sidecar = state, autoPDF = true,
         throw new Error('Unexpected backend operation: ' + args.join(' '));
     };
     const storage = () => {const values = new Map(); return {get:(key,fallback)=>values.has(key) ? values.get(key) : fallback, update:async(key,value)=>{values.set(key,value);}};};
-    const context = {subscriptions: [], globalStorageUri:{fsPath:path.join(process.env.LOCAL_LATEX_TEST_ROOT,'final-review-global')}, ...(questionStore ? {workspaceState:storage(), globalState:storage()} : {})};
+    const context = {subscriptions: [], globalStorageUri:{fsPath:path.join(testRoot,'final-review-global')}, ...(questionStore ? {workspaceState:storage(), globalState:storage()} : {})};
     if (initialMode) context.globalState.update('reviewMode',initialMode);
     if (sidecar) syncHook=async()=>({changed:false,items:[],conflicts:[]});
     const ui = createInlineReview(vscode, context, backend);
@@ -836,7 +837,7 @@ test('reopening the active review row does not start an unrelated PDF update', a
 
 test('forgetting a project PDF index removes only that project workspace metadata', async () => {
     const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
-    const keepRoot=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'another-paper');
+    const keepRoot=path.join(testRoot,'another-paper');
     const ownKey=JSON.stringify([f.root,'.codex-review/state.json','batch','1']);
     const otherKey=JSON.stringify([keepRoot,'.codex-review/state.json','batch','2']);
     await f.context.workspaceState.update('reviewPDFMeta',{[ownKey]:'paper-review.json',[otherKey]:'other-review.json'});
@@ -849,7 +850,7 @@ test('forgetting a project PDF index removes only that project workspace metadat
 
 test('palette PDF index cleanup selects a local folder, respects cancellation and defaults only for one project',async()=>{
     const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
-    const other={uri:{scheme:'file',fsPath:path.join(process.env.LOCAL_LATEX_TEST_ROOT,'second-paper')}};
+    const other={uri:{scheme:'file',fsPath:path.join(testRoot,'second-paper')}};
     const own=path.join(f.root,'my.pdf'),foreign=path.join(other.uri.fsPath,'their.pdf');
     const state=f.context.workspaceState;
     await state.update('reviewPDFs',[own,foreign]);
@@ -947,7 +948,7 @@ test('legacy state boundary preserves the immediately preceding review range', (
 });
 
 test('workbench follows selected project without mixing matching item ids', async () => {
-    const f=hostFixture({questionStore:true,initialMode:'question'});f.edit.questions=[{id:'Q1',file:'review.txt',quote:'A question'}];await f.ui.ready;const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
+    const f=hostFixture({questionStore:true,initialMode:'question'});f.edit.questions=[{id:'Q1',file:'review.txt',quote:'A question'}];await f.ui.ready;const other=fs.mkdtempSync(path.join(testRoot,'other-project-'));
     fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
     fs.mkdirSync(path.join(other,'.codex-review'),{recursive:true}); fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}');
     const uri=fsPath=>({scheme:'file',fsPath}),folderA={uri:uri(f.root)},folderB={uri:uri(other)};
@@ -969,7 +970,7 @@ test('workbench follows selected project without mixing matching item ids', asyn
     assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
     f.vscode.window.activeTextEditor=f.editor;await f.ui.open();assert.equal(f.ui.workbench.active.repo,f.root);
     f.vscode.window.activeTextEditor=editorB;await f.ui.open({repo:f.root,owner:'.codex-review/state.json',id:'1',version:'v1'});assert.equal(f.ui.workbench.active.repo,f.root);
-    const empty=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'no-review-'));
+    const empty=fs.mkdtempSync(path.join(testRoot,'no-review-'));
     fs.writeFileSync(path.join(empty,'paper.tex'),'Plain manuscript.\n','utf8');fs.writeFileSync(path.join(empty,'reply.tex'),'Plain reply.\n','utf8');
     const emptyFolder={uri:uri(empty)};f.vscode.workspace.workspaceFolders.push(emptyFolder);
     f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.startsWith(empty)?emptyFolder:u.fsPath.startsWith(other)?folderB:folderA;
@@ -987,7 +988,7 @@ test('workbench follows selected project without mixing matching item ids', asyn
 
 test('reopening PDF after a project switch cannot open the other project PDF', async () => {
     const f=hostFixture({questionStore:true,autoPDF:false}); await f.ui.ready;
-    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
+    const other=fs.mkdtempSync(path.join(testRoot,'other-project-'));
     fs.copyFileSync(f.file,path.join(other,'paper.tex')); fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
     fs.mkdirSync(path.join(other,'.codex-review'),{recursive:true}); fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}');
     const uri=fsPath=>({scheme:'file',fsPath}), a={uri:uri(f.root)}, b={uri:uri(other)};
@@ -1034,7 +1035,7 @@ test('all-PDF build cannot reopen or register an item rejected during compilatio
 
 test('all-PDF opening stops if the author switches projects while roles are loading', async () => {
     const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
-    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-switch-'));
+    const other=fs.mkdtempSync(path.join(testRoot,'pdf-switch-'));
     fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
     fs.mkdirSync(path.join(other,'.codex-review'),{recursive:true}); fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}');
     const uri=fsPath=>({scheme:'file',fsPath}),a={uri:uri(f.root)},b={uri:uri(other)};
@@ -1059,7 +1060,7 @@ test('page handoff uses its own project when another editor is active', async ()
     const f=hostFixture({questionStore:true});await f.ui.ready;
     const note={id:'n',version:'v1',side:'original',start:0,end:5,quote:'First',text:'Revise',status:'open'};f.edit.requests=[note];
     await f.ui.open();await f.receive({type:'ready',instance:'page'});
-    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'handoff-other-'));fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
+    const other=fs.mkdtempSync(path.join(testRoot,'handoff-other-'));fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
     fs.mkdirSync(path.join(other,'.codex-review'),{recursive:true}); fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}');
     const uri=fsPath=>({scheme:'file',fsPath}),a={uri:uri(f.root)},b={uri:uri(other)};f.vscode.workspace.workspaceFolders=[a,b];
     f.vscode.workspace.getWorkspaceFolder=u=>u.fsPath.startsWith(other)?b:a;f.vscode.window.activeTextEditor={...f.editor,document:{...f.document,uri:uri(path.join(other,'paper.tex'))}};
@@ -1297,7 +1298,7 @@ test('adaptation command cancellation leaves the existing page unchanged', async
 
 test('adaptation command uses the chosen project instead of the active editor', async () => {
     const f=hostFixture(); await f.ui.ready;
-    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-paper-'));
+    const other=fs.mkdtempSync(path.join(testRoot,'other-paper-'));
     fs.copyFileSync(f.file,path.join(other,'paper.tex')); fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
     fs.mkdirSync(path.join(other,'.codex-review'),{recursive:true}); fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}');
     const folder={uri:{scheme:'file',fsPath:other}};
@@ -2362,7 +2363,7 @@ test('an unknown result in one project does not block a different project',async
     const f=hostFixture({autoPDF:false});await f.ui.ready;const first=f.rows()[0].children[0].reviewTarget;
     let calls=0,notify;const unknown=new Promise(r=>notify=r);f.vscode.window.showWarningMessage=async m=>{f.notices.push(m);if(m.includes('结果未知'))notify();};f.batchHook=async(_,input)=>{if(++calls===1)throw new Error('reply lost');return {accepted:input.items.map(item=>item.id)};};
     await f.handlers.get('localLatex.inlineAccept')({...first,option:'A'});t.mock.timers.tick(0);await unknown;
-    const other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'other-project-'));
+    const other=fs.mkdtempSync(path.join(testRoot,'other-project-'));
     fs.copyFileSync(f.file,path.join(other,'paper.tex'));fs.copyFileSync(path.join(f.root,'reply.tex'),path.join(other,'reply.tex'));
     fs.mkdirSync(path.join(other,'.codex-review'),{recursive:true}); fs.writeFileSync(path.join(other,'.codex-review','state.json'),'{}');
     const uri=fsPath=>({scheme:'file',fsPath}),folderA={uri:uri(f.root)},folderB={uri:uri(other)};

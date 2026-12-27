@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const core = require('./core');
@@ -7,14 +8,14 @@ test('real formatter preserves physical source lines and literal text', async ()
         + '\\begin{itemize}\\item Same-line environment.\\end{itemize}\n'
         + '\\begin{enumerate}\n\\item A separate sentence.\n\\end{enumerate}\n'
         + '\\begin{verbatim}\n    literal indentation\n\\end{verbatim}\n\\end{document}\n\n\n';
-    const formatted = await core.formatText(original, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', process.env.LOCAL_LATEX_TEST_ROOT);
+    const formatted = await core.formatText(original, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', testRoot);
     assert.notEqual(formatted, original);
     assert.equal(formatted.replace(/^[ \t]*/gm, ''), original.replace(/^[ \t]*/gm, ''));
     assert(formatted.includes('\\begin{itemize}\\item Same-line environment.\\end{itemize}\n'));
     assert(formatted.includes('  \\item A separate sentence.\n'));
     assert(formatted.includes('    literal indentation\n'));
     assert(formatted.endsWith('\n\n\n'));
-    assert.equal(await core.formatText(formatted, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', process.env.LOCAL_LATEX_TEST_ROOT), formatted);
+    assert.equal(await core.formatText(formatted, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', testRoot), formatted);
 });
 
 test('commented and literal sensitive commands do not block safe indentation', () => {
@@ -29,7 +30,7 @@ test('commented verbatim examples do not hide later indentation', async () => {
     const original = '% \\begin{verbatim}\nText % \\begin{verbatim}\n\\verb|\\begin{verbatim}|\n\\begin{itemize}\n\\item Actual.\n\\end{itemize}\n';
     const proposed = original.replace('\\item Actual.', '  \\item Actual.');
     assert.equal(core.conservativeIndent(original, proposed), proposed);
-    const formatted = await core.formatText(original, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', process.env.LOCAL_LATEX_TEST_ROOT);
+    const formatted = await core.formatText(original, process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt', testRoot);
     assert.equal(formatted, proposed);
 });
 test('formatter-added final newline does not add a newline to the source', () => {

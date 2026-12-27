@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {parseSync, reviewPath} = require('./pdf_navigation');
@@ -71,7 +72,7 @@ test('review navigation targets the physical badge, including a deletion with no
 });
 test('a live PDF tab can receive a jump before resolveCustomEditor and only the latest request is delivered',async()=>{
     const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
-    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'resolve-'));
+    const root=await fs.mkdtemp(path.join(testRoot,'resolve-'));
     await fs.mkdir(path.join(root,'viewer'));
     await fs.writeFile(path.join(root,'viewer','viewer.html'),'<head></head><div id="viewerContainer"></div><div id="toolbarViewerRight"></div>');
     const file=path.join(root,'paper.pdf'), uri={fsPath:file}, bytes='private test PDF';
@@ -106,7 +107,7 @@ test('a live PDF tab can receive a jump before resolveCustomEditor and only the 
 test('floating PDF opening shares the source workbench and refuses to move an unrelated editor', async () => {
     const fs = require('node:fs/promises'), path = require('node:path');
     const {openFloating} = require('./pdf_navigation');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'floating-pdf-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'floating-pdf-'));
     const file = path.join(root, 'review.pdf'); await fs.writeFile(file, 'isolated PDF fixture', 'utf8');
     const uri = {scheme: 'file', fsPath: file}, group = {tabs: [], viewColumn: 2}, calls = [];
     let supported = true, activate = true;
@@ -131,7 +132,7 @@ test('floating PDF opening shares the source workbench and refuses to move an un
 test('two PDF tabs route review snapshots and normal replies to the original source window', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
     const {activate, handleSourceUri, sourcePosition} = require('./pdf_navigation');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'two-pdf-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'two-pdf-'));
     const manuscript = path.join(root, 'main.tex'), reply = path.join(root, 'reply.tex');
     const text = '% CODEX-REVIEW-STATE-BEGIN\n% disposable state\n% CODEX-REVIEW-STATE-END\nFirst sentence.\nTarget sentence.\n';
     await fs.writeFile(manuscript, text, 'utf8'); await fs.writeFile(reply, 'Reply opening.\nReply target.\n', 'utf8');
@@ -299,7 +300,7 @@ test('simultaneous group and target openings serialize their live tab lookup', a
 test('simultaneous first group and locate create only one floating group', async () => {
     const fs=require('node:fs/promises'),path=require('node:path');
     const {openPDFGroup}=require('./pdf_navigation');
-    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-open-race-'));
+    const root=await fs.mkdtemp(path.join(testRoot,'pdf-open-race-'));
     const target=path.join(root,'main-review.pdf'),sibling=path.join(root,'reply-review.pdf');
     await Promise.all([fs.writeFile(target,'fixture'),fs.writeFile(sibling,'fixture')]);
     const group={viewColumn:6,tabs:[]}, floating={viewColumn:7,tabs:[]}, tabs={all:[group],activeTabGroup:group,onDidChangeTabs:()=>({dispose(){}}),onDidChangeTabGroups:()=>({dispose(){}})},calls=[];
@@ -318,7 +319,7 @@ test('simultaneous first group and locate create only one floating group', async
 test('cold group waits for the moved tab before opening its siblings', async () => {
     const fs=require('node:fs/promises'),path=require('node:path');
     const {openPDFGroup}=require('./pdf_navigation');
-    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-cold-move-'));
+    const root=await fs.mkdtemp(path.join(testRoot,'pdf-cold-move-'));
     const files=['a.pdf','b.pdf','c.pdf','d.pdf'].map(name=>path.join(root,name));
     await Promise.all(files.map(file=>fs.writeFile(file,'fixture')));
     const main={viewColumn:1,tabs:[]},floating={viewColumn:undefined,tabs:[]},calls=[],listeners=[];
@@ -345,7 +346,7 @@ test('cold group waits for the moved tab before opening its siblings', async () 
 test('a cancelled pending window move opens no sibling PDFs', async () => {
     const fs=require('node:fs/promises'),path=require('node:path');
     const {openPDFGroup}=require('./pdf_navigation');
-    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-cold-cancel-'));
+    const root=await fs.mkdtemp(path.join(testRoot,'pdf-cold-cancel-'));
     const files=['a.pdf','b.pdf'].map(name=>path.join(root,name));await Promise.all(files.map(file=>fs.writeFile(file,'fixture')));
     const group={viewColumn:1,tabs:[]},calls=[],listeners=[];
     const event=fn=>{listeners.push(fn);return {dispose(){listeners.splice(listeners.indexOf(fn),1);}};};
@@ -359,7 +360,7 @@ test('a cancelled pending window move opens no sibling PDFs', async () => {
 test('navigation refuses stale PDF bytes and ignores old viewer registrations', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
     const {locate} = require('./pdf_navigation');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'navigation-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'navigation-'));
     const folder = path.join(root, '.latex-build', 'review-diff', 'current');
     await fs.mkdir(folder, {recursive: true});
     const pdf = path.join(folder, 'main-review.pdf'), metaFile = path.join(folder, 'main-review.json');

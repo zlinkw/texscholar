@@ -1,7 +1,8 @@
 'use strict';
+const testRoot = require('./test_root');
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
 test('schema 1 preferences migrate selected entries and explicitly replace one target',async()=>{
-    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'preferences-')),project=path.join(root,'paper'),storage=path.join(root,'storage'),registrations=path.join(storage,'mcp-workspaces');
+    const root=fs.mkdtempSync(path.join(testRoot,'preferences-')),project=path.join(root,'paper'),storage=path.join(root,'storage'),registrations=path.join(storage,'mcp-workspaces');
     fs.mkdirSync(project);fs.mkdirSync(registrations,{recursive:true});
     fs.writeFileSync(path.join(project,'paper.tex'),'\\documentclass{article}\n\\begin{document}\nFictional.\n\\end{document}\n','utf8');
     fs.writeFileSync(path.join(registrations,'fixture.json'),JSON.stringify({roots:[project]}),'utf8');

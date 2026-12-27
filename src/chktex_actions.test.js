@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -315,7 +316,7 @@ test('real ChkTeX adapter excludes only complete comment-only machine ledgers an
     const roleNormal = records(roleNative.stdout).filter(line => Number(/^[^]*?:(\d+):/.exec(line)[1]) > 3);
     assert.deepEqual(records(checked(['-I0', format], roleSource).stdout), roleNormal, 'top file-role comments are excluded without suppressing ordinary body warnings');
     assert(roleNormal.some(line => /:46:/.test(line)));
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'chktex-交接 ledger-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'chktex-交接 ledger-'));
     const child = '% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-DATA {"note":"handoff"}\n% CODEX-REVIEW-STATE-END\n$x$\n';
     const main = header + '\\input{child}\n$x$' + tail;
     fs.writeFileSync(path.join(root, 'main.tex'), main, 'utf8'); fs.writeFileSync(path.join(root, 'child.tex'), child, 'utf8');

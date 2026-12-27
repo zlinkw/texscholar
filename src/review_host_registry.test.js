@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,7 @@ const {promisify} = require('node:util');
 const {openRegistry} = require('./review_host_registry');
 
 function fixture() {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'host-registry-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'host-registry-'));
     fs.mkdirSync(path.join(root, '.codex-review'));
     const suffix = crypto.randomUUID();
     const pipe = process.platform === 'win32' ? '\\\\.\\pipe\\ts-registry-test-' + suffix : path.join(root, 'socket');
@@ -126,7 +127,7 @@ test('the registered MCP setup route reaches the single live setup handler for e
                 : require('./plugin_control').executeCommand(vscode,context,message.root,message.operation,()=>host.state(message.root)?.eligible===true);
         });
         const script="import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession\nwith HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as h:\n for method,fields in [('apply',{'full':False,'force':False}),('restore',{}),('refresh_latexmk',{}),('environment',{}),('install_extensions',{'ids':['james-yu.latex-workshop']})]:\n  result=h.plugin_operation({'action':'manage_setup','method':method,**fields});assert result['status'] in ('completed','command_returned','no_owned_recipe'),(method,result)\n assert h.plugin_operation({'action':'manage_setup','method':'apply','full':False,'force':False})['status']=='completed'";
-        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe],{env:{...process.env,LOCAL_LATEX_TEST_ROOT:process.env.LOCAL_LATEX_TEST_ROOT}});
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe],{env:{...process.env,LOCAL_LATEX_TEST_ROOT:testRoot}});
  assert.deepEqual(received.map(item=>item.method),['apply','restore','refresh_latexmk','environment','install_extensions','apply']);
         assert.equal(received.length,6);
     } catch (error) {
@@ -184,7 +185,7 @@ test('Python paper background reads and writes traverse the registered host with
         " w=h.plugin_operation({'action':'paper_background','method':'write','state':'reply.tex','revision':0,'entries':[{'kind':'background','text':'current','evidence':'author','source':''}]});assert w['revision']==1",
         " assert h.plugin_operation({'action':'paper_background','method':'read','state':'reply.tex'})['entries'][0]['text']=='current'"
     ].join('\n');
-    try {await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,project,f.pipe],{env:{...process.env,LOCAL_LATEX_TEST_ROOT:process.env.LOCAL_LATEX_TEST_ROOT}});}
+    try {await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,project,f.pipe],{env:{...process.env,LOCAL_LATEX_TEST_ROOT:testRoot}});}
     finally {await host.close();}
 });
 
@@ -585,7 +586,7 @@ test('a disconnected host cannot retain a cached eligible state', async () => {
 });
 
 test('a project rejoining a live broker is recorded as active again', async () => {
-    const f = fixture(), secondRoot = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'host-other-'));
+    const f = fixture(), secondRoot = fs.mkdtempSync(path.join(testRoot, 'host-other-'));
     const first = await openRegistry(f.pipe, f.journal); await first.join([f.root]);
     const second = await openRegistry(f.pipe, f.journal); await second.join([secondRoot]); await second.close();
     const key = process.platform === 'win32' ? fs.realpathSync(secondRoot).toLowerCase() : fs.realpathSync(secondRoot);
@@ -596,7 +597,7 @@ test('a project rejoining a live broker is recorded as active again', async () =
 });
 
 test('another project connection and reservation do not invalidate an active transaction', async () => {
-    const f=fixture(), other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'registry-independent-'));
+    const f=fixture(), other=fs.mkdtempSync(path.join(testRoot,'registry-independent-'));
     const first=await openRegistry(f.pipe,f.journal);await first.join([f.root]);
     let release, started;const running=new Promise(resolve=>started=resolve);
     first.onTransaction(async()=>{started();await new Promise(resolve=>release=resolve);return {files:['paper.tex']};});
@@ -609,7 +610,7 @@ test('another project connection and reservation do not invalidate an active tra
 });
 
 test('a surviving project reconnects after the broker owner closes without replaying writes', async () => {
-    const f=fixture(), other=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'registry-survivor-'));
+    const f=fixture(), other=fs.mkdtempSync(path.join(testRoot,'registry-survivor-'));
     const first=await openRegistry(f.pipe,f.journal);await first.join([f.root]);
     const second=await openRegistry(f.pipe,f.journal);await second.join([other]);
     const old=await second.acquire(other);let disconnected=false;
@@ -623,7 +624,7 @@ test('a surviving project reconnects after the broker owner closes without repla
 });
 
 test('workspace changes withdraw removed roots and invalidate their old reservations', async () => {
-    const f = fixture(), other = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'host-change-'));
+    const f = fixture(), other = fs.mkdtempSync(path.join(testRoot, 'host-change-'));
     const host = await openRegistry(f.pipe,f.journal); await host.join([f.root]);
     const before = await host.acquire(f.root);
     await host.join([other]);

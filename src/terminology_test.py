@@ -1,9 +1,9 @@
 """Author-approved terminology rules and conservative candidate boundaries."""
 import unittest
 import json
-import os
 import tempfile
 from pathlib import Path
+from test_paths import fixture_root
 from terminology import candidate_matches, check_author_rules_unchanged, read, validate
 from source_review import Conflict
 
@@ -71,7 +71,7 @@ class Terminology(unittest.TestCase):
                 check_author_rules_unchanged([self.term], altered)
 
     def test_legacy_terms_and_project_isolation(self):
-        base=Path(os.environ['SOURCE_REVIEW_FIXTURES'])
+        base=fixture_root()
         first=Path(tempfile.mkdtemp(dir=base));second=Path(tempfile.mkdtemp(dir=base))
         (first/'.codex-review').mkdir()
         old={'preferred':'model','variants':['network'], 'scope':'free text'}

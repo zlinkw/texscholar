@@ -1,7 +1,7 @@
 """Focused coordination checks for independently published PDF targets."""
 import contextlib
-import os
 from pathlib import Path
+from test_paths import fixture_root
 import tempfile
 import threading
 import unittest
@@ -12,7 +12,7 @@ import review_pdf
 
 class BatchPDF(unittest.TestCase):
     def test_only_focused_review_prepares_siblings_and_keeps_the_snapshot_and_other_choices(self):
-        root = Path(tempfile.mkdtemp(prefix='pdf-pair-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        root = Path(tempfile.mkdtemp(prefix='pdf-pair-', dir=fixture_root()))
         document = root / 'paper.tex'
         document.write_text('example', encoding='utf-8')
         jobs = [{'document':str(document), 'id':'34', 'version':'v1', 'source_only':source} for source in (False,True)]
@@ -49,7 +49,7 @@ class BatchPDF(unittest.TestCase):
         self.assertEqual(variants[1]['error'],'isolated error')
 
     def test_one_batch_shares_one_frozen_asset_snapshot(self):
-        root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-', dir=fixture_root()))
         for name in ('paper.tex','reply.tex'):
             (root/name).write_text('fictional '+name, encoding='utf-8')
         jobs = [{'document':str(root/name), 'source_only':source} for name in ('paper.tex','reply.tex') for source in (False,True)]
@@ -72,7 +72,7 @@ class BatchPDF(unittest.TestCase):
         with self.assertRaises(TypeError): snapshots[0][Path('paper.tex')] = b'changed'
 
     def test_snapshot_error_is_reported_for_each_target(self):
-        root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-error-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        root = Path(tempfile.mkdtemp(prefix='pdf-snapshot-error-', dir=fixture_root()))
         (root/'paper.tex').write_text('fictional',encoding='utf-8')
         jobs=[{'document':str(root/'paper.tex'),'source_only':source} for source in (False,True)]
         calls=[]
@@ -87,7 +87,7 @@ class BatchPDF(unittest.TestCase):
         self.assertTrue(all('fixture asset path rejected' in row.get('error','') for row in rows))
 
     def test_one_locked_document_does_not_block_the_other(self):
-        root = Path(tempfile.mkdtemp(prefix='pdf-batch-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        root = Path(tempfile.mkdtemp(prefix='pdf-batch-', dir=fixture_root()))
         for folder in ('one', 'two'):
             (root / folder).mkdir()
             (root / folder / 'main.tex').write_text('fixture', encoding='utf-8')

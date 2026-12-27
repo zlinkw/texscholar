@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,8 +9,7 @@ const vm = require('node:vm');
 const core = require('./core');
 const GIT = process.env.LOCAL_LATEX_GIT || 'git';
 const FMT = process.env.LOCAL_LATEX_FORMATTER || 'tex-fmt';
-const parent = path.resolve(process.env.LOCAL_LATEX_TEST_ROOT);
-assert(parent.includes('latex-writing-checks'));
+const parent = testRoot;
 const env = {...process.env};
 for (const k of Object.keys(env)) if (/^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES)$/i.test(k)) delete env[k];
 function git(root, args) {

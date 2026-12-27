@@ -361,27 +361,44 @@ MCP read_context 返回同一 file_roles；AI 写候选前在共享锁内重新�
 
 Node.js 22 或更新版本、Python 3.12 或更新的 Python 3、Git、tex-fmt、TeX Live/TinyTeX/MacTeX。Python PDF 测试另需 `pypdf`，不是插件后端的运行依赖。ChkTeX 测试需要实际安装的 LaTeX Workshop 的 `out/src/lint/latex-code-actions.js`，通过环境变量指定，不依赖个人扩展目录或固定版本。
 
-通过 UTF-8 设置以下环境变量，再执行检查脚本：
+## 本地测试与临时目录
 
-- `LOCAL_LATEX_TEST_ROOT`：专用保留目录，路径含 `latex-writing-checks`；不指向真实论文。
+所有开发运行按仓库位置定位到 `temp/latex-writing-checks/<运行编号>/`，本机为 `D:\GitRepo\texscholar\temp\latex-writing-checks\<运行编号>\`。编号默认自动生成，也可以通过 `--run-id` 指定单个目录名。临时诊断、Codex 直跑单测、仓库外辅助脚本、回归、界面测试和打包均适用。禁止把盘符根、当前目录、系统临时目录或旧日志位置作为输出根。创建前检查路径，外部路径、相对输出、路径穿越和链接重定向均报错。
+
+在仓库根运行命令。工具按需提供以下环境变量，路径用 UTF-8 传递。
+
 - `LOCAL_LATEX_GIT` / `SOURCE_REVIEW_GIT`：当前平台的 Git。
 - `LOCAL_LATEX_FORMATTER`：tex-fmt。
-- `LOCAL_LATEX_PYTHON`：Python 3.12+。
 - `LOCAL_LATEX_TEXBIN`：实际 TeX 工具所在目录。
 - `LOCAL_LATEX_CHECKCITES` / `LOCAL_LATEX_CHKTEX`：对应工具。
 - `LOCAL_LATEX_WORKSHOP`：上述 Workshop 实际模块。
-- `SOURCE_REVIEW_FIXTURES`：隔离后端样例目录。
+
+无需提前设置测试目录。旧调用者可把 `LOCAL_LATEX_TEST_ROOT` 设为该次运行的完整绝对路径。入口向子进程传递 `TEXSCHOLAR_TEST_RUN` 为运行目录，`LOCAL_LATEX_TEST_ROOT` 为其 `fixtures`，`SOURCE_REVIEW_FIXTURES` 为 `fixtures/py`，`TEMP`、`TMP`、`TMPDIR` 指向 `tmp`，`LOCAL_LATEX_PYTHON` 使用当前解释器。冲突的样本路径会被拒绝。模拟的 HOME、USERPROFILE、APPDATA、LOCALAPPDATA、CODEX_HOME 和 XDG 目录都在 `home` 下。仅改变测试子进程环境，不改系统环境或真实配置。
 
 ```text
-python scripts/check.py --group editor
-python scripts/check.py --group backend
-python scripts/check.py --group backup
-python scripts/check.py --group pdf
-python scripts/check.py --group translation
-python scripts/build.py --output dist
+python -B -X utf8 scripts/check.py --group editor
+python -B -X utf8 scripts/check.py --group backend
+python -B -X utf8 scripts/check.py --group backup
+python -B -X utf8 scripts/check.py --group pdf
+python -B -X utf8 scripts/check.py --group translation
+python -B -X utf8 scripts/check.py --group publish
+python -B -X utf8 scripts/check.py --group editor -- --test-name-pattern=feedback inline_review.test.js
+python -B -X utf8 scripts/check.py --group backend -- source_review_test.Flow -k feedback
+python -B -X utf8 scripts/build.py
 ```
 
-每个组先保留完整 stdout/stderr，脚本返回真实子进程状态。独立组最多两个并行，分别使用独立样例目录；不对共享缓存、真实仓库或界面做并行写入。测试产物不自动清理，不纳入 Git。没有性能基准或等待时限承诺。
+单测在对应组的工作目录中运行，沿用该组的宿主配置。每次调用的 stdout、stderr 和退出码保存在 `logs/<组名或 diagnostic>-<编号>/`。独立组最多两个并行，使用不同运行编号。测试产物不自动清理，不纳入 Git。
+
+临时诊断可用以下 PowerShell 方式。需要编写脚本时，先将其以 UTF-8 存入 `$run/scripts`，再把示例中的 `-c ...` 换成 `scripts/脚本名.py`。`--exec` 在运行目录启动，传入的命令须使用已分配的路径，不另行指定外部输出。
+
+```powershell
+$run = python -B -X utf8 scripts/check.py --prepare
+if ($LASTEXITCODE -ne 0) { throw '创建测试目录失败' }
+$id = Split-Path -Leaf $run
+python -B -X utf8 scripts/check.py --run-id $id --exec python -B -X utf8 -c "import os, tempfile; print(os.environ['SOURCE_REVIEW_FIXTURES'], tempfile.gettempdir())"
+```
+
+界面测试通过 OpenSkydive 的隔离宿主进行。让宿主进程继承同次运行的环境，`OPENSKYDIVE_TEST_HOME` 指向 `vscode`，其中分别存放 profile、测试扩展、合成项目与截图。不要直接启动日常 VS Code。打包默认写入新运行的 `build`，也可用 `--run-id` 或 `--output` 指定对应运行的绝对 `build` 路径或其子目录。构建中间文件同样留在该次运行内。历史记录中的旧路径仅用于追溯。
 
 translation 组以模拟响应检查各来源协议、完整分块、数学／引用保护、失败与不换源行为，不访问网络。实际服务可用性另用合成文字检查，不发送论文；接口返回 401／限流须如实报告，不能把协议单测当服务连通证明。翻译使用 Python 标准库，不依赖第三方翻译插件的私有接口。
 
@@ -411,7 +428,7 @@ Windows 上已经执行的测试结果必须与 macOS 状态分开。macOS 的�
 
 仅允许本地测试、打包与直接上传 GitHub Releases。不使用 GitHub Actions、GitHub 托管 runner 或其他云端任务打包、测试、上传，不消耗 Actions 运行额度。旧发布工作流已在仓库设置中禁用；源码也没有自动触发条件，保留的手动入口所有 job 固定跳过，不能重新启用它替代本地发布。
 
-本地完成本轮必要验证后，仅运行一次 `python scripts/build.py --output dist/v<版本>`，安装和上传都复用这两个本地产物，不为上传重打包。确认 `master` 已推送后，为该版本创建附注标签 `v<package.json 版本>`。标签注释必须含本轮已验证 VSIX 和源码包的两行 SHA256：`VSIX-SHA256: <64位摘要>`、`SOURCE-SHA256: <64位摘要>`。推送标签后，在本机执行 `python scripts/publish_release.py --tag v<版本> --repo zlinkw/texscholar --artifacts dist/v<版本>`，不触发云端任务。标签不得移动或覆盖；从 0.9.31 起直接发布正式版，prerelease=false 并设为 Latest，更新渠道仅使用正式 Release。
+本地完成本轮必要验证后，仅运行一次 `python -B -X utf8 scripts/build.py --run-id <运行编号>`，安装和上传都复用这两个本地产物，不为上传重打包。确认 `master` 已推送后，为该版本创建附注标签 `v<package.json 版本>`。标签注释必须含本轮已验证 VSIX 和源码包的两行 SHA256：`VSIX-SHA256: <64位摘要>`、`SOURCE-SHA256: <64位摘要>`。推送标签后，在本机执行 `python -B -X utf8 scripts/publish_release.py --tag v<版本> --repo zlinkw/texscholar --artifacts temp/latex-writing-checks/<运行编号>/build`，不触发云端任务。标签不得移动或覆盖；从 0.9.31 起直接发布正式版，prerelease=false 并设为 Latest，更新渠道仅使用正式 Release。
 
 发布器只读取已存在的本地包，先核对标签摘要，再查询实际发布页。已上传且摘要相同的资产跳过，只补齐缺失资产；摘要不同就停止，不覆盖、不删除。针对实际出现的 EOF 和 502/503/504，只读 GET 最多尝试三次并保留错误；创建或上传请求不盲目重试，创建报错先回查。失败后修复网络并重新执行同一个本地上传命令，不重打包、不重跑 Actions。日志保留实际错误，成功必须经过 GitHub 返回的资产摘要核对。
 

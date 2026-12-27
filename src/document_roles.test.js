@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), path = require('node:path');
 const {activate, confirmedRoot, structuralText} = require('./document_roles');
@@ -8,7 +9,7 @@ process.env.PYTHONPATH = [path.join(__dirname, '..', 'scripts', 'test-support'),
 const dispose = () => ({dispose() {}});
 
 async function fixture(tex = true, withProfile = true) {
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'role-ui-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'role-ui-'));
     const file = path.join(root, tex ? 'arbitrary.tex' : 'draft.typ');
     const text = tex ? '% !TeX program = pdflatex\n\\documentclass{article}\n\\begin{document}\nOriginal sentence.\n\\end{document}\n' : '= Typst stays unchanged\n';
     await fs.writeFile(file, text, 'utf8');

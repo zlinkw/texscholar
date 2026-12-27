@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,7 @@ const {applyTransaction, checkRoles, finishTransaction} = require('./review_host
 const sha = raw => crypto.createHash('sha256').update(raw).digest('hex');
 
 function fixture(names, invalid = -1) {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'host-transaction-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'host-transaction-'));
     const objects = path.join(root,'.codex-review','objects'); fs.mkdirSync(objects,{recursive:true});
     const entries = {};
     names.forEach((name,index) => {entries[index+'-old'] = Buffer.from('Old.\n').toString('base64');entries[index+'-new'] = (index === invalid ? Buffer.from([0xff]) : Buffer.from('New.\n')).toString('base64');

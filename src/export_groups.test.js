@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
 const {activate,groupedExportChoices,finalPDFChoices}=require('./backup');
 test('final PDF selection only preselects confirmed paper and response roots once',()=>{
@@ -11,7 +12,7 @@ test('final PDF selection only preselects confirmed paper and response roots onc
     assert(!finalPDFChoices({...roles,status:'changed'}).some(row=>row.picked));
 });
 test('export final PDFs compiles selected saved documents without a review session or ZIP',async t=>{
-    const base=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pdf-')),root=path.join(base,'p');
+    const base=fs.mkdtempSync(path.join(testRoot,'pdf-')),root=path.join(base,'p');
     const entries=['paper/main.tex','reply/main.tex','extra.tex'];
     for(const [i,name] of entries.entries()){
         fs.mkdirSync(path.dirname(path.join(root,name)),{recursive:true});
@@ -65,7 +66,7 @@ test('export final PDFs compiles selected saved documents without a review sessi
     for(const name of ['extra.pdf','broken.pdf'])assert(!fs.existsSync(path.join(base,name)));
 });
 test('confirmed document groups export the selected source and explicitly chosen shared resource',()=>{
-    const base=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'export-groups-')),root=path.join(base,'paper'),dest=path.join(base,'submission');
+    const base=fs.mkdtempSync(path.join(testRoot,'export-groups-')),root=path.join(base,'paper'),dest=path.join(base,'submission');
     fs.mkdirSync(root);fs.mkdirSync(path.join(root,'fig'));
     const files={'main.tex':'\\documentclass{article}\nMain.\n','chapter.tex':'\\section{Methods}\nText.\n','reply.tex':'\\documentclass{article}\nReply.\n','fig/shared.png':'fictional resource'};
     for(const [name,contents] of Object.entries(files))fs.writeFileSync(path.join(root,name),contents,'utf8');

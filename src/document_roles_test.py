@@ -1,6 +1,7 @@
 """Isolated file-role discovery, durable confirmation and writer-boundary checks."""
 from contextlib import closing
 from pathlib import Path
+from test_paths import fixture_root
 import os
 import tempfile
 import unittest
@@ -50,7 +51,7 @@ class FileRoles(unittest.TestCase):
         self.assertNotIsInstance(failure.exception,ProjectResetNotStarted)
 
     def test_project_reset_clears_owned_state_and_backup_metadata_but_keeps_sources_and_global_preferences(self):
-        storage=Path(tempfile.mkdtemp(prefix='reset-storage-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
+        storage=Path(tempfile.mkdtemp(prefix='reset-storage-',dir=fixture_root()))
         review=self.root/'.codex-review';(review/'objects').mkdir(parents=True)
         (review/'state.json').write_text('{"schema":3,"next":[1,1],"edits":{},"objects":{},"owner":".codex-review/state.json"}',encoding='utf-8')
         for name in ('candidate.json',): (review/'objects'/name).write_text('{}',encoding='utf-8')
@@ -78,7 +79,7 @@ class FileRoles(unittest.TestCase):
         self.assertEqual(read_personal(storage)['entries'][0]['text'],'global')
 
     def test_project_reset_checks_revisions_before_removing_plugin_files(self):
-        storage=Path(tempfile.mkdtemp(prefix='reset-stale-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
+        storage=Path(tempfile.mkdtemp(prefix='reset-stale-',dir=fixture_root()))
         review=self.root/'.codex-review';review.mkdir()
         state=review/'state.json';state.write_text('{}',encoding='utf-8')
         write_roles(storage,self.root,'.codex-review/state.json',0,{'owner':'paper.tex','files':[],'structure':[]})
@@ -88,8 +89,8 @@ class FileRoles(unittest.TestCase):
         self.assertEqual(state.read_text(encoding='utf-8'),'{}')
 
     def test_project_reset_without_review_directory_does_not_create_plugin_files(self):
-        storage=Path(tempfile.mkdtemp(prefix='reset-empty-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
-        project=Path(tempfile.mkdtemp(prefix='reset-empty-project-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
+        storage=Path(tempfile.mkdtemp(prefix='reset-empty-',dir=fixture_root()))
+        project=Path(tempfile.mkdtemp(prefix='reset-empty-project-',dir=fixture_root()))
         review=project/'.codex-review'
         result=clear_project(project,storage,'.codex-review/state.json',0,-1)
         self.assertEqual(result,{'unlinked':False,'shared':False})
@@ -97,7 +98,7 @@ class FileRoles(unittest.TestCase):
 
     @unittest.skipIf(os.name == 'nt', 'Windows does not expose POSIX FIFO fixtures')
     def test_project_reset_rejects_special_files_before_removing_anything(self):
-        storage=Path(tempfile.mkdtemp(prefix='reset-special-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
+        storage=Path(tempfile.mkdtemp(prefix='reset-special-',dir=fixture_root()))
         review=self.root/'.codex-review';(review/'objects').mkdir(parents=True)
         state=review/'state.json';state.write_text('{}',encoding='utf-8')
         os.mkfifo(review/'objects'/'stream')
@@ -106,8 +107,8 @@ class FileRoles(unittest.TestCase):
         self.assertTrue(state.exists())
 
     def test_project_reset_unlinks_only_selected_project_and_preserves_global_personal_data(self):
-        storage = Path(tempfile.mkdtemp(prefix='background-reset-', dir=os.environ['SOURCE_REVIEW_FIXTURES']))
-        first, second = self.root, Path(tempfile.mkdtemp(prefix='other-project-', dir=os.environ['SOURCE_REVIEW_FIXTURES']))
+        storage = Path(tempfile.mkdtemp(prefix='background-reset-', dir=fixture_root()))
+        first, second = self.root, Path(tempfile.mkdtemp(prefix='other-project-', dir=fixture_root()))
         (second / 'paper.tex').write_text('\\documentclass{article}\n', encoding='utf-8')
         for root, owner in ((first, '任意名称.tex'), (second, 'paper.tex')):
             record={'owner':owner,'files':[{'file':owner,'roles':['manuscript'],'root':owner}],'structure':[]}
@@ -125,8 +126,8 @@ class FileRoles(unittest.TestCase):
         self.assertEqual(read_personal(storage)['entries'],personal['entries'])
 
     def test_project_reset_keeps_shared_background_and_roles_linked_elsewhere(self):
-        storage=Path(tempfile.mkdtemp(prefix='shared-background-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
-        second=Path(tempfile.mkdtemp(prefix='shared-project-',dir=os.environ['SOURCE_REVIEW_FIXTURES']))
+        storage=Path(tempfile.mkdtemp(prefix='shared-background-',dir=fixture_root()))
+        second=Path(tempfile.mkdtemp(prefix='shared-project-',dir=fixture_root()))
         (second/'paper.tex').write_text('\\documentclass{article}\n',encoding='utf-8')
         write_roles(storage,self.root,'.codex-review/state.json',0,{'owner':'任意名称.tex','files':[],'structure':[]})
         first_bg=write(storage,self.root,'.codex-review/state.json',0,[{'kind':'background','text':'Shared facts','evidence':'author','source':'author'}])
@@ -248,7 +249,7 @@ class FileRoles(unittest.TestCase):
         self.assertEqual((self.root / '任意名称.tex').read_bytes(), before)
 
     def setUp(self):
-        parent = Path(os.environ['SOURCE_REVIEW_FIXTURES']); parent.mkdir(parents=True, exist_ok=True)
+        parent = fixture_root()
         self.root = Path(tempfile.mkdtemp(prefix='roles-', dir=parent))
         self.profile = self.root / 'profile'
         (self.root / '章节').mkdir()

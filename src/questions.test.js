@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,7 +22,7 @@ test('structured question containers preserve precise associations without sourc
     assert.throws(() => blockLinks(text, 'reply.tex', {schema:3, blocks:{[id]:{...state.blocks[id],questions:'invalid'}}}), /无效/);
 });
 test('hover reads the registered question container from sidecar state', async () => {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'question-container-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'question-container-'));
     fs.mkdirSync(path.join(root, '.codex-review'));
     const id = '8b481c85-f8fa-46bb-88eb-c303a5e25a07';
     const q = {id:'R1-Q2', file:'review.tex', quote:'Actual reviewer wording.'};
@@ -40,7 +41,7 @@ test('hover reads the registered question container from sidecar state', async (
     assert(hover.value.value.includes('localLatex.jumpQuestion'));
 });
 test('evidence opens its exact Unicode selection and rejects changed source', async () => {
-    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'evidence-jump-')), file=path.join(root,'result.csv');
+    const root=fs.mkdtempSync(path.join(testRoot,'evidence-jump-')), file=path.join(root,'result.csv');
     const text='😀,42\n', raw=Buffer.from(text);fs.writeFileSync(file,raw);
     const item={file:'result.csv',start:2,end:4,quote:'42',source_revision:require('node:crypto').createHash('sha256').update(raw).digest('hex')};
     const doc={getText:()=>fs.readFileSync(file,'utf8'),positionAt:n=>n,isDirty:false}, editor={revealRange(){}};
@@ -49,7 +50,7 @@ test('evidence opens its exact Unicode selection and rejects changed source', as
     fs.writeFileSync(file,'😀,43\n');await assert.rejects(jumpEvidence(vscode,root,item),/来源已变化/);
 });
 test('AI-authored explicit question markers are recognized without guessing question numbering', async () => {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'questions-'));
+    const root = fs.mkdtempSync(path.join(testRoot, 'questions-'));
     const q = {id: 'Reviewer 2, Comment 3', file: '原始意见.txt', quote: 'Please clarify the selection rule.'};
     const text = '% CODEX-QUESTION ' + JSON.stringify(q) + '\n\\textbf{Comment 3}\nResponse text.';
     assert.deepEqual(links(text)[0].question, q);
@@ -82,7 +83,7 @@ test('AI-authored explicit question markers are recognized without guessing ques
 });
 
 test('standalone question jump chooses a project question and performs exact source navigation', async () => {
-    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'question-picker-'));
+    const root=fs.mkdtempSync(path.join(testRoot,'question-picker-'));
     const review=path.join(root,'.codex-review');fs.mkdirSync(review);
     const question={id:'R2-Q1',file:'review.txt',quote:'Exact reviewer request.'};
     fs.writeFileSync(path.join(review,'state.json'),JSON.stringify({edits:{a:{questions:[question]}},blocks:{b:{questions:[question]}}}));
@@ -98,7 +99,7 @@ test('standalone question jump chooses a project question and performs exact sou
 });
 
 test('standalone question jump handles absent status, cancellation and changed status explicitly', async()=>{
-    const make=()=>{const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'question-picker-state-'));fs.mkdirSync(path.join(root,'.codex-review'));return root;};
+    const make=()=>{const root=fs.mkdtempSync(path.join(testRoot,'question-picker-state-'));fs.mkdirSync(path.join(root,'.codex-review'));return root;};
     const missing=make(),missingApi={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:missing}}]},window:{}};
     await assert.rejects(chooseQuestionAndJump(missingApi),/ENOENT/);
     const root=make(),stateFile=path.join(root,'.codex-review','state.json'),question={id:'Q1',file:'review.txt',quote:'Exact quote.'},raw=JSON.stringify({edits:{a:{questions:[question]}}});
@@ -110,7 +111,7 @@ test('standalone question jump handles absent status, cancellation and changed s
 });
 
 test('legacy hover stops before an unrelated later reviewer', async () => {
-    const root=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'legacy-hover-'));
+    const root=fs.mkdtempSync(path.join(testRoot,'legacy-hover-'));
     const q={id:'Q1',file:'reviews.txt',quote:'alpha'}, text='% CODEX-QUESTION '+JSON.stringify(q)+'\nComment 1\nAnswer.\nReviewer 2: unrelated question\n';
     let provider,at=text.indexOf('Comment 1');
     const doc={uri:{fsPath:path.join(root,'reply.tex')},version:1,getText:()=>text,lineAt:()=>({text:at===text.indexOf('Comment 1')?'Comment 1':'Reviewer 2: unrelated question'}),offsetAt:()=>at};

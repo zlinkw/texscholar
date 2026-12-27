@@ -5,10 +5,14 @@ import hashlib
 import io
 import json
 import re
+import sys
 import zipfile
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / 'src'))
+from test_paths import check_path, run_directory
 RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', 'menu_commands.js', 'quick_actions.js',
            'library_review.js', 'writing_panel.js', 'writing_panel_client.js', 'editor_actions.json',
            'writing_tasks.py', 'writing_store.py', 'draft_engine.py',
@@ -43,15 +47,21 @@ def archive_bytes(files):
 
 
 def write_product(path, raw):
+    if path.is_symlink() or path.is_junction():
+        raise ValueError(f'Redirected artifact: {path}')
     if path.exists() and path.read_bytes() != raw:
         raise SystemExit('An artifact with different content exists; use a new version or output directory.')
     if not path.exists():
-        path.write_bytes(raw)
+        with path.open('xb') as stream:
+            stream.write(raw)
     print(path)
     print('SHA256', hashlib.sha256(raw).hexdigest())
 
 
 def build(output):
+    run = check_path(output)
+    if not output.is_relative_to(run / 'build'):
+        raise ValueError(f'Build output must be under {run / "build"}')
     metadata = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
     identity = escape(metadata['name'])
     manifest = f'''<?xml version="1.0" encoding="utf-8"?>
@@ -92,11 +102,11 @@ def build(output):
     files.update({'extension/' + name: raw for name, raw in images.items()})
     output.mkdir(parents=True, exist_ok=True)
     write_product(output / ('texscholar-' + metadata['version'] + '.vsix'), archive_bytes(files))
-    sources = {name: (ROOT / name).read_bytes() for name in ('package.json', 'README.md', 'LICENSE', 'DEVELOPMENT.md', '.gitignore', '.gitattributes')}
+    sources = {name: (ROOT / name).read_bytes() for name in ('package.json', 'README.md', 'LICENSE', 'DEVELOPMENT.md', 'AGENTS.md', '.gitignore', '.gitattributes')}
     sources.update(images)
     sources.update(vendor)
     sources.update({'src/' + name: (ROOT / 'src' / name).read_bytes() for name in RUNTIME})
-    for name in ('terminology.test.js', 'terminology_test.py', 'review_host_test_support.py', 'review_host_edit.test.js', 'review_host_registry.test.js',
+    for name in ('test_root.js', 'test_paths.py', 'terminology.test.js', 'terminology_test.py', 'review_host_test_support.py', 'review_host_edit.test.js', 'review_host_registry.test.js',
                  'library_review.test.js', 'writing_tasks_test.py', 'writing_store_test.py', 'draft_engine_test.py',
                  'review_host_transaction.test.js', 'native_review_test.py', 'source_review_test.py', 'review_color_marks_test.py', 'mcp_test.py', 'review_pdf_test.py', 'review_pdf_batch_test.py', 'review_translate_test.py',
                  'document_roles_test.py', 'review_facts_test.py', 'review_excerpts_test.py', 'document_roles.test.js', 'inline_review.test.js', 'agent_handoff.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'extension.test.js',
@@ -104,6 +114,7 @@ def build(output):
         sources['src/' + name] = (ROOT / 'src' / name).read_bytes()
     sources['scripts/build.py'] = Path(__file__).read_bytes()
     sources['scripts/check.py'] = (ROOT / 'scripts/check.py').read_bytes()
+    sources['scripts/check_test.py'] = (ROOT / 'scripts/check_test.py').read_bytes()
     sources['scripts/test-support/sitecustomize.py'] = (ROOT / 'scripts/test-support/sitecustomize.py').read_bytes()
     sources['scripts/publish_release.py'] = (ROOT / 'scripts/publish_release.py').read_bytes()
     sources['scripts/publish_release_test.py'] = (ROOT / 'scripts/publish_release_test.py').read_bytes()
@@ -116,5 +127,11 @@ def build(output):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / 'dist')
-    build(parser.parse_args().output)
+    dest = parser.add_mutually_exclusive_group()
+    dest.add_argument('--output', type=Path)
+    dest.add_argument('--run-id')
+    args = parser.parse_args()
+    try:
+        build(args.output or run_directory(args.run_id) / 'build')
+    except ValueError as error:
+        parser.error(str(error))

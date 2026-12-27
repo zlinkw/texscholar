@@ -1,4 +1,5 @@
 dist/
+/temp/latex-writing-checks/
 artifacts/
 .test-artifacts/
 __pycache__/

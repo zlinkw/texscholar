@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 // Real commits/fetch/push use isolated local repositories; only GitHub transport metadata is substituted.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -89,7 +90,7 @@ test('review backup and export select the intended workspace without a source ed
     } finally {subscriptions.forEach(value=>value.dispose());}
 });
 test('MCP archives use explicit project and preserve dirty edits and author cancellation', async () => {
-    const parent=fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'mcp-archive-'));
+    const parent=fs.mkdtempSync(path.join(testRoot,'mcp-archive-'));
     const root=path.join(parent,'paper');fs.mkdirSync(root);fs.mkdirSync(path.join(root,'.codex-review'));
     fs.writeFileSync(path.join(root,'main.tex'),'Original sentence.\n','utf8');
     fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');
@@ -126,7 +127,7 @@ test('MCP archives use explicit project and preserve dirty edits and author canc
     } finally {subscriptions.forEach(value=>value.dispose());}
 });
 async function fixture(label) {
-    const parent = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,label+'-'));
+    const parent = fs.mkdtempSync(path.join(testRoot,label+'-'));
     const root = path.join(parent,'paper'), remote = path.join(parent,'origin.git');
     fs.mkdirSync(root);
     const git = (args,input) => run(GIT,args,root,input);
@@ -294,7 +295,7 @@ test('saved backup respects a rejecting Git hook and preserves staged files', as
 });
 
 test('saved backup schedules startup save and five-minute checks without UI prompts and disposes timers', async () => {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'backup-events-'));
+    const root = fs.mkdtempSync(path.join(testRoot,'backup-events-'));
     fs.mkdirSync(path.join(root,'.git')); fs.writeFileSync(path.join(root,'main.tex'),'saved','utf8');
     const uri = fsPath => ({scheme:'file',fsPath}), folder = {uri:uri(root)}, calls = [], logs = [], intervals = [];
     let saved, folders;
@@ -328,7 +329,7 @@ test('saved backup schedules startup save and five-minute checks without UI prom
 });
 
 test('saved backup starts after a first TeX file is saved in an existing workspace', async () => {
-    const root = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'backup-first-tex-'));
+    const root = fs.mkdtempSync(path.join(testRoot,'backup-first-tex-'));
     fs.mkdirSync(path.join(root,'.git'));
     const uri = fsPath => ({scheme:'file',fsPath}), folder = {uri:uri(root)}, calls = [];
     let saved, hasTex = false;
@@ -348,7 +349,7 @@ test('saved backup starts after a first TeX file is saved in an existing workspa
 });
 
 test('saved backup keeps separate timers and save events for different projects', async () => {
-    const parent = fs.mkdtempSync(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'backup-multi-'));
+    const parent = fs.mkdtempSync(path.join(testRoot,'backup-multi-'));
     const roots = ['first','second'].map(name=>path.join(parent,name));
     for (const root of roots) {fs.mkdirSync(path.join(root,'.git'),{recursive:true}); fs.writeFileSync(path.join(root,'main.tex'),'saved','utf8');}
     const uri = fsPath=>({scheme:'file',fsPath}), folders = roots.map(root=>({uri:uri(root)})), calls = [], timers = [];

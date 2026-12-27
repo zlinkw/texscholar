@@ -1,5 +1,6 @@
 """Git-independent review tests; fixtures are retained for inspection."""
 from pathlib import Path
+from test_paths import fixture_root
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ import sys
 
 from source_review import Review, body, digest, Conflict
 
-ROOT = Path(os.environ['SOURCE_REVIEW_FIXTURES']); ROOT.mkdir(parents=True, exist_ok=True)
+ROOT = fixture_root()
 
 
 class WriterLockErrors(unittest.TestCase):

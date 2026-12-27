@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {apply, restore, overlay, activate, configureChktex, RECOMMENDED} = require('./setup');
@@ -87,7 +88,7 @@ test('selecting latexmk refreshes owned recipe and environment while preserving 
             if (!edited) {
                 assert.equal(recipe.args[recipe.args.indexOf('--latexmk')+1],chosen);
                 assert.match(require('node:child_process').execFileSync(chosen,['-v'],{
-                    cwd:process.env.LOCAL_LATEX_TEST_ROOT,env:tools.environment(),windowsHide:true,encoding:'utf8'
+                    cwd:testRoot,env:tools.environment(),windowsHide:true,encoding:'utf8'
                 }),/Latexmk/i);
             }
         } finally {Object.assign(tools,old);}

@@ -15,6 +15,7 @@ import publish_release as release
 from build import archive_bytes, RUNTIME
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 import update_check
+from test_paths import fixture_root
 
 
 class Publish(unittest.TestCase):
@@ -93,7 +94,7 @@ class Publish(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(canonical)) as archive:
             self.assertEqual(archive.read('source.tex').decode('utf-8'), '中文\nBody.\n')
             self.assertEqual(archive.getinfo('source.tex').compress_type, zipfile.ZIP_STORED)
-        parent = Path(os.environ['LOCAL_LATEX_TEST_ROOT'])
+        parent = fixture_root()
         root = Path(tempfile.mkdtemp(prefix='release-', dir=parent))
         (root / 'package.json').write_text(json.dumps({'version': '1.0.0'}), encoding='utf-8')
         note = ''
@@ -145,7 +146,7 @@ class Publish(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_update_download_checks_digest_and_vsix_identity_before_replacing_pending(self):
-        root = Path(tempfile.mkdtemp(prefix='download-', dir=os.environ['LOCAL_LATEX_TEST_ROOT']))
+        root = Path(tempfile.mkdtemp(prefix='download-', dir=fixture_root()))
         target = root / 'pending.vsix'
         class Response(io.BytesIO):
             def geturl(self):

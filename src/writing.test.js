@@ -1,4 +1,5 @@
 'use strict';
+const testRoot = require('./test_root');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {activate} = require('./writing');
@@ -8,7 +9,7 @@ test('actual MCP process reports its version; absent, outdated and exited report
     const fs = require('node:fs/promises'), path = require('node:path'), cp = require('node:child_process');
     const {once} = require('node:events'), {createInterface} = require('node:readline');
     const version = require('./mcp_version');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'mcp-runtime-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'mcp-runtime-'));
     const registrations = path.join(root, 'registrations'); await fs.mkdir(registrations);
     const initial=await version.inspect(root,undefined,{available:true,clients:[{pid:process.pid,client:'vscode'}]});
     assert.equal(initial.state, 'unknown');assert.match(initial.reason,/首次请求核验/);assert.doesNotMatch(initial.reason,/重启/);
@@ -44,7 +45,7 @@ test('actual MCP process reports its version; absent, outdated and exited report
 test('idle on-demand connections await the next call while incompatible or legacy connections still warn', async () => {
     const fs = require('node:fs/promises'), path = require('node:path');
     const version = require('./mcp_version');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'demand-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'demand-'));
     const expected = require('../package.json').version;
     const current = {pid: 1, version: expected, server: path.join(__dirname, 'mcp_server.py'), mode: 'on-demand'};
     const previous = {...current, pid: 2, version: '0.0.1', server: path.join(root, 'old', 'mcp_server.py')};
@@ -72,7 +73,7 @@ test('two live MCP processes keep separate version reports and an old peer canno
     const fs = require('node:fs/promises'), path = require('node:path'), cp = require('node:child_process');
     const {once} = require('node:events'), {createInterface} = require('node:readline');
     const version = require('./mcp_version');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'mcp-peers-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'mcp-peers-'));
     const registrations = path.join(root, 'mcp-workspaces'); await fs.mkdir(registrations);
     const peers = Array.from({length: 2}, () => {
         const child = cp.spawn(process.env.LOCAL_LATEX_PYTHON, ['-X', 'utf8', path.join(__dirname, 'mcp_server.py'), '--registrations', registrations], {windowsHide: true});
@@ -127,7 +128,7 @@ test('hourly release checks are throttled across activation, honor disablement a
 test('update buttons verify the downloaded bytes, invoke VS Code install and offer MCP reload; failures never install', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
     for (const mode of ['success', 'prepare-restart', 'changed', 'download-failed', 'install-failed']) {
-        const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'updater-'));
+        const root = await fs.mkdtemp(path.join(testRoot, 'updater-'));
         const calls = [], errors = [], state = new Map();
         let complete; const finished = new Promise(resolve => {complete = resolve;});
         const context = {subscriptions: [], globalStorageUri: {fsPath: root}, globalState: {get: (key, fallback) => state.get(key) ?? fallback, update: async (key, value) => state.set(key, value)}};
@@ -149,7 +150,7 @@ test('update buttons verify the downloaded bytes, invoke VS Code install and off
 });
 test('installed update is reported pending activation and can be explicitly reinstalled', async () => {
     const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
-    const root=await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT,'pending-update-'));
+    const root=await fs.mkdtemp(path.join(testRoot,'pending-update-'));
     const state=new Map(), notices=[], calls=[]; let reinstall=false, completed;
     const done=()=>new Promise(resolve=>{completed=resolve;}); let wait=done();
     const context={subscriptions:[],globalStorageUri:{fsPath:root},globalState:{get:(key,fallback)=>state.get(key)??fallback,update:async(key,value)=>state.set(key,value)}};
@@ -231,7 +232,7 @@ test('task materials retain multiple source selections and code point evidence o
 });
 
 test('MCP task materials use the current editor version and remain in-memory',()=>{
-    const writing=require('./writing'),path=require('node:path'),root=path.join(process.env.LOCAL_LATEX_TEST_ROOT,'mcp-material-project');
+    const writing=require('./writing'),path=require('node:path'),root=path.join(testRoot,'mcp-material-project');
     require('node:fs').mkdirSync(root,{recursive:true});const file=path.join(root,'main.tex');require('node:fs').writeFileSync(file,'fixture');
     const text='Before. Selected text. After.',version=7,hash=require('node:crypto').createHash('sha256').update(text).digest('hex'),start=Array.from(text.slice(0,text.indexOf('Selected'))).length,end=Array.from(text.slice(0,text.indexOf('Selected')+'Selected text'.length)).length;
     const doc={uri:{scheme:'file',fsPath:file},languageId:'latex',version,isDirty:false,isClosed:false,getText:()=>text,positionAt(offset){return {offset};},offsetAt(position){return position.offset;}};
@@ -490,7 +491,7 @@ test('configuration status is event-driven, readonly and cannot be acknowledged 
 
 test('one AI assistant prepares one packet, connects safely, respects cancellation and keeps setup optional', async () => {
     const fs = require('node:fs/promises'), path = require('node:path');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'assistant-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'assistant-'));
     const home = path.join(root, 'codex-home'), paper = path.join(root, 'paper'), storage = path.join(root, 'storage');
     await fs.mkdir(home); await fs.mkdir(paper);
     const source = '\\documentclass{article}\nOriginal paper stays unchanged.\n';
@@ -737,7 +738,7 @@ test('one AI assistant prepares one packet, connects safely, respects cancellati
 test('missing compiler tools do not make a configured writing connection unavailable', async () => {
     const tools = require('./tools'), backup = require('./backup');
     const fs = require('node:fs/promises'), path = require('node:path');
-    const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'capabilities-'));
+    const root = await fs.mkdtemp(path.join(testRoot, 'capabilities-'));
     await fs.mkdir(path.join(root, 'mcp-workspaces'));
     await fs.writeFile(path.join(root, 'mcp-workspaces', 'test.json'), JSON.stringify({roots: [root]}), 'utf8');
     await fs.writeFile(path.join(root, 'texscholar-mcp.py'), '# test launcher', 'utf8');
