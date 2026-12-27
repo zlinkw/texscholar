@@ -254,7 +254,7 @@ submit_options 顺序复用原单项入口的锁、版本／原文／角色／�
 
 发行仍为单个 VSIX。`review_workbench.js` 管理唯一标签页，`review_workbench_client.js` 管理局部 DOM、选区与未保存草稿。`source_review.py` 是唯一持久化核心，底部编号列表、固定审核页和 `mcp_server.py` 共用其 writer_lock、版本校验及 persist；MCP 直接调用核心，不再启动每次读写的 Python CLI 子进程。AI 单方案 CLI propose/rework 已移除，作者的 edit-option 与接收入口独立保留。待审并列选项同属一个快照和编号，接收将 chosen option 纳入原有成果投影。
 
-`mcp_setup.js` 将稳定启动器与可信工作区登记放入扩展 globalStorage，不向论文项目增加管理文件。`mcp_config.py` 仅维护带专属标记的 texscholar MCP 表，保留其他配置、个人启停和额外超时项，拒绝接管未标记的同名服务；不读写 SKILL。MCP 为本地 STDIO，不需要云服务、密钥或新端口。连接可发现不等于模型语义必定遵守；结构校验不冒充科学核验。重载后以实际 MCP 列表为准。
+`mcp_setup.js` 将稳定启动器与可信工作区登记放入扩展 globalStorage，不向论文项目增加管理文件。`mcp_config.py` 在登记和配置检查时复用已启用且 Python、参数和启动器路径匹配的本地 STDIO 配置。Windows 路径比较忽略大小写和斜杠方向。专属标记仅用于判断能否修改已有配置。未标记的同名服务保持原样，停用时不会自动启用，冲突时拒绝覆盖。插件不读写 SKILL，也不需要云服务、密钥或新端口。重载后以实际 MCP 列表为准。
 
 本轮保护区：真实论文、审核决定及 Typst 配置不作为开发样例。隔离检查覆盖单选接收、跨文档复用、精确 B 批注、其他备选保留、旧操作拒绝、并发保护、MCP 初始化/调用/配置、真实完整 PDF 与反向映射。沿用现有 editor/backend/pdf/backup/translation 组；无额外性能门槛。Windows 原生 UI 与实际工具检查单列，Mac 仅静态路径/键位适配，不是实机通过。
 

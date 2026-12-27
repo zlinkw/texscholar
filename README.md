@@ -231,7 +231,9 @@ The accepted source stays unchanged until the author accepts a candidate.
 
 **随 VS Code 启动更新 MCP**
 
-在受信任的本地 LaTeX 项目中，VS Code 启动或重载窗口、激活 TeXScholar 时核对一次 MCP 启动指向。每条 Codex 连接复用同一个 Python 服务进程。空闲时由操作系统通知登记变更，不定时轮询。日常工具调用不再重读启动指向或另起 Python 服务。
+在受信任的本地 LaTeX 项目中，VS Code 启动或重载窗口、激活 TeXScholar 时核对一次 MCP 启动指向。若 Codex 已启用匹配的 TeXScholar 连接，即使配置缺少插件标记，也会直接复用，无需确认或重写配置。插件不会自动启用已停用的连接，也不会覆盖自行配置的其他同名服务。
+
+每条 Codex 连接复用同一个 Python 服务进程。空闲时由操作系统通知登记变更，不定时轮询。日常工具调用不再重读启动指向或另起 Python 服务。
 
 从旧版首次切换时，先在论文项目中重载 VS Code，再在拥有连接的客户端重新连接一次 texscholar。以后升级通常只需重启 VS Code 或重载窗口。桌面端已连接的 MCP 在当前调用结束后切换到兼容新版，即使没有后续请求也会更新。工具清单或初始化协议变化时需重新连接。切换失败时停止派发，核对错误和实际保存状态后再操作，不重放写入。
 

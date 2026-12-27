@@ -660,6 +660,45 @@ class MCP(unittest.TestCase):
         self.assertEqual(review().state['edits']['hg']['block_id'],block['block_id'])
         self.assertEqual(review().state['edits']['hg']['versions'][-1],version)
 
+    def test_reuse_unmarked_mcp_without_changing_user_config(self):
+        home = self.root / 'codex-home'; home.mkdir()
+        path = home / 'config.toml'
+        launcher = self.root / '插件 空格' / 'texscholar-mcp.py'
+        original = ('[mcp_servers.texscholar]\n'
+                    f'command = {json.dumps(sys.executable)}\n'
+                    f'args = ["-X", "utf8", {json.dumps(str(launcher))}]\n'
+                    'tool_timeout_sec = 90 # keep\n[mcp_servers.other]\ncommand = "other"\n')
+        for enabled in ('', 'enabled = true\n', 'enabled = false\n'):
+            raw = original.replace('tool_timeout_sec', enabled + 'tool_timeout_sec').encode('utf-8')
+            path.write_bytes(raw)
+            active = enabled != 'enabled = false\n'
+            expected = {'connected': active, 'changed': False}
+            self.assertEqual(configure(home, launcher, sys.executable), expected)
+            self.assertEqual(check(home, launcher, sys.executable)['connected'], active)
+            if active:
+                self.assertEqual(configure(home, launcher, sys.executable, True), expected)
+                if os.name == 'nt':
+                    other_case = str(launcher).swapcase().replace('\\', '/')
+                    self.assertEqual(configure(home, other_case, sys.executable.lower()), expected)
+                    self.assertTrue(check(home, other_case, sys.executable.lower())['connected'])
+            else:
+                with self.assertRaises(ValueError):
+                    configure(home, launcher, sys.executable, True)
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_unmarked_mcp_conflicts_are_not_reused_or_overwritten(self):
+        home = self.root / 'codex-home'; home.mkdir()
+        path = home / 'config.toml'
+        for args, extra in [(['-X', 'utf8', 'other.py'], ''), (['-X', 'utf8', 'launch.py', 'extra'], ''),
+                            (['-X', 'utf8', 'launch.py'], 'url = "https://example.invalid"')]:
+            raw = f'[mcp_servers.texscholar]\ncommand = "python"\nargs = {json.dumps(args)}\n{extra}\n'.encode('utf-8')
+            path.write_bytes(raw)
+            self.assertFalse(check(home, 'launch.py', 'python')['connected'])
+            for connect in (False, True):
+                with self.assertRaises(ValueError):
+                    configure(home, 'launch.py', 'python', connect)
+            self.assertEqual(path.read_bytes(), raw)
+
     def test_owned_multiline_mcp_args_update_preserves_comments_and_other_settings(self):
         home=self.root/'codex-home'; home.mkdir(); path=home/'config.toml'
         original=('# TeXScholar managed MCP connection\n[mcp_servers.texscholar]\ncommand = "old-python" # command note\n'

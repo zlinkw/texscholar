@@ -47,6 +47,14 @@ def replace_owned_value(table, field, value):
     prefix = ''.join(comment + '\n' for comment in comments)
     return table[:match.start()] + prefix + line + table[end:]
 
+def matches_stdio(entry, launcher, python):
+    if not isinstance(entry, dict) or 'url' in entry:
+        return False
+    command, args = entry.get('command'), entry.get('args')
+    return (isinstance(command, str) and os.path.normcase(command) == os.path.normcase(python)
+            and isinstance(args, list) and len(args) == 3 and args[:2] == ['-X', 'utf8']
+            and isinstance(args[2], str) and os.path.normcase(args[2]) == os.path.normcase(launcher))
+
 def check(home, launcher, python):
     path = Path(home) / 'config.toml'
     if not path.exists():
@@ -55,9 +63,7 @@ def check(home, launcher, python):
         raise ValueError('MCP configuration target is not a regular file')
     text = path.read_text(encoding='utf-8-sig').replace('\r\n', '\n')
     entry = tomllib.loads(text).get('mcp_servers', {}).get('texscholar', {})
-    match = re.search(r'(?m)^\[mcp_servers\.texscholar\][ \t]*\n', text)
-    owned = match is not None and text[:match.start()].endswith(MARKER)
-    ok = owned and entry.get('enabled', True) and entry.get('command') == python and entry.get('args') == ['-X', 'utf8', str(launcher)]
+    ok = matches_stdio(entry, launcher, python) and entry.get('enabled', True) is True
     return {'connected': bool(ok), 'reason': '' if ok else 'MCP 未启用或连接配置与当前工具不一致'}
 
 def atomic(path, raw, previous):
@@ -86,6 +92,11 @@ def configure(home, launcher, python, connect=False):
     text = text.replace('\r\n', '\n')
     parsed = tomllib.loads(text)
     entry = parsed.get('mcp_servers', {}).get('texscholar')
+    # Ownership is required for changes only. Codex may omit the marker when saving settings.
+    if matches_stdio(entry, launcher, python):
+        enabled = entry.get('enabled', True) is True
+        if enabled or not connect:
+            return {'connected': enabled, 'changed': False}
     match = re.search(r'(?m)^\[mcp_servers\.texscholar\][ \t]*\r?\n', text)
     managed = match is not None and text[:match.start()].replace('\r\n', '\n').endswith(MARKER)
     if entry and not managed:
@@ -96,8 +107,6 @@ def configure(home, launcher, python, connect=False):
               'enabled': True if connect else (entry or {}).get('enabled', True)}
     if not connect and not managed:
         return {'connected': False, 'changed': False}
-    if entry == wanted:
-        return {'connected': wanted['enabled'], 'changed': False}
     table = '[mcp_servers.texscholar]\ncommand = ' + json.dumps(python, ensure_ascii=False) + '\nargs = ' + json.dumps(wanted['args'], ensure_ascii=False) + '\nenabled = ' + str(wanted['enabled']).lower() + '\n'
     if entry:
         if managed:
