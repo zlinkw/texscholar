@@ -1664,20 +1664,18 @@ function positionProjectMenu() {
 }
 $('projectTools').addEventListener('toggle',positionProjectMenu);
 $('projectTools').addEventListener('keydown',event=>{
-    if(event.key==='Escape') {event.preventDefault();event.stopPropagation();$('projectTools').open=false;$('projectTrigger').focus();}
+    if(event.key==='Escape' && !event.isComposing) {event.preventDefault();event.stopPropagation();$('projectTools').open=false;$('projectTrigger').focus();}
 });
-$('projectSearch').addEventListener('input', () => {
-    const query=$('projectSearch').value.trim().toLocaleLowerCase();
-    for(const button of $('projectTools').querySelectorAll('[data-command]'))
-        button.hidden=!button.textContent.toLocaleLowerCase().includes(query);
-});
+const clearProjectSearch = bindActionSearch($('projectMenu'));
 function showProjectTools(command) {
-    $('projectSearch').value='';
     $('projectTools').open=true;positionProjectMenu();
+    clearProjectSearch();
     for(const button of $('projectTools').querySelectorAll('[data-command]')) {
-        button.hidden=false;
         const selected=button.dataset.command===command;button.classList.toggle('selected',selected);
-        if(selected) {button.focus();button.scrollIntoView({block:'nearest'});}
+        if(selected) {
+            button.closest('.actionGroup').open=true;
+            button.focus();button.scrollIntoView({block:'nearest'});
+        }
     }
 }
 function focusSidebar(command) {

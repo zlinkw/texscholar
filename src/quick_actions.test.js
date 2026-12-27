@@ -3,7 +3,53 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {activate, ACTIONS} = require('./quick_actions');
+const {activate, ACTIONS, html, bindActionSearch} = require('./quick_actions');
+
+test('the sidebar keeps every command once and expands common tools initially', () => {
+    const page = html('test');
+    assert.deepEqual([...page.matchAll(/<button data-command="([^"]+)"/g)].map(m=>m[1]), ACTIONS.map(([,id])=>id));
+    assert(ACTIONS.every(([label])=>label?.trim()));
+    const expanded = [...page.matchAll(/<details class="actionGroup" open>(.*?)<\/details>/g)];
+    assert.equal(expanded.length,1);
+    assert.match(expanded[0][1], /常用功能/);
+    for (const id of ['startPaperTask','writingLibrary','openReviewList','saveBuild'])
+        assert(expanded[0][1].includes('localLatex.'+id));
+});
+
+test('search reveals collapsed matches, counts results and restores prior groups on Escape', () => {
+    const events = {}, results = {}, input = {addEventListener(type, listener){events[type]=listener;}};
+    const buttons = ['工作台','编译论文','检查 MCP','连接 MCP','安装扩展'].map(textContent=>({textContent}));
+    const group = (open, items) => ({
+        open, count:{}, querySelector(){return this.count;},
+        querySelectorAll(){return items.filter(item=>!item.hidden);}
+    });
+    const groups = [group(true,buttons.slice(1,2)),group(false,buttons.slice(2))];
+    const root = {
+        querySelector: selector => selector === '.matchCount' ? results : input,
+        querySelectorAll: selector => selector === '.actionGroup' ? groups : buttons
+    };
+    const reset = bindActionSearch(root);
+    input.value='  mCp ';events.input();
+    assert(groups[0].hidden && groups[1].open);
+    assert.equal(groups[1].count.textContent,2);
+    assert.equal(results.textContent,'找到 2 项');
+    input.value='不存在';events.input();
+    assert(groups.every(g=>g.hidden));
+    assert.equal(results.textContent,'没有匹配的功能');
+    events.keydown({key:'Escape',isComposing:true});
+    assert.equal(input.value,'不存在');
+    let stopped=false;
+    events.keydown({key:'Escape',preventDefault(){},stopPropagation(){stopped=true;}});
+    assert(stopped);
+    assert.equal(input.value,'');
+    assert.equal(results.textContent,'');
+    assert(groups[0].open && !groups[1].open && buttons.every(b=>!b.hidden));
+    groups[0].open=false;groups[1].open=true;
+    input.value='工作台';events.input();
+    assert.equal(results.textContent,'找到 1 项');
+    reset();
+    assert(!groups[0].open && groups[1].open);
+});
 
 test('full activation registers sidebar targets while background discovery is pending', async () => {
     const calls=[], errors=[], modules=new Map(); let reject;

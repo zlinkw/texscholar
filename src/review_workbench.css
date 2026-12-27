@@ -79,7 +79,9 @@ body.translation-parallel .reference>h4,body.translation-parallel .reference>det
 @media(max-width:1050px){body.settings-open #options{grid-template-columns:1fr}}
 #requirementsSection{font-size:12px}#requirementsSection .review-text{font-size:var(--review-font-size,16px)}
 
-#projectTools>.menu{right:auto;left:0;width:min(20em,calc(100vw - 16px));min-width:0}
-#projectSearch{width:100%;box-sizing:border-box;position:sticky;top:0}
+#projectTools>.menu{right:auto;left:0;width:min(24em,calc(100vw - 16px));min-width:0;padding-top:0;gap:0;scroll-padding-top:5em}
+#projectMenu .actionSearch{background:var(--vscode-editor-background)}
+#projectMenu .actionGroup button{display:block;width:100%;text-align:left;white-space:normal;padding:.4em .5em .4em 1.65em}
+#projectMenu .actionGroup button:not(:hover){background:transparent;color:inherit}
 #projectTools button.selected{outline:1px solid var(--vscode-focusBorder)}
 #projectStatus:empty{display:none}
