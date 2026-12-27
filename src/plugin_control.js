@@ -140,14 +140,22 @@ async function execute(vscode, context, root, operation, hasAuthority) {
         if(!info.isFile()||info.isSymbolicLink()||!realRelative||realRelative==='..'||realRelative.startsWith('..'+path.sep)||path.isAbsolute(realRelative))throw new Error('编译目标必须是项目内普通 LaTeX 文件。');
         const doc=(vscode.workspace.textDocuments||[]).find(item=>item.uri.scheme==='file' && require('./tools').samePath(item.uri.fsPath,file));
         if (!doc || vscode.workspace.getWorkspaceFolder(doc.uri)!==folder || doc.languageId!=='latex') throw new Error('目标必须是当前项目打开的 LaTeX 文件。');
-        if (operation.expected_version!==doc.version || typeof operation.expected_sha256!=='string' || crypto.createHash('sha256').update(doc.getText()).digest('hex')!==operation.expected_sha256)
-            throw new Error('源码版本已变化，请重新读取；未保存或编译。');
+        const matchesSource = () => doc.version===operation.expected_version &&
+            crypto.createHash('sha256').update(doc.getText()).digest('hex')===operation.expected_sha256;
+        if (!matchesSource()) throw new Error('源码版本已变化，请重新读取；未保存或编译。');
         if (!hasAuthority()) throw new Error('审核宿主资格已失效；未保存或编译。');
+        // LaTeX Workshop resolves the root from the active text editor.
+        const active = () => vscode.window.activeTextEditor?.document===doc;
+        if (!active()) {
+            await vscode.window.showTextDocument(doc, {preview:false});
+            if (!hasAuthority() || !active() || !matchesSource())
+                throw new Error('未能激活指定源码或切换期间文档已变化，请重新读取；未保存或编译。');
+        }
         if (!await doc.save()) return {status:'save_failed'};
-        if (!hasAuthority()) throw new Error('审核宿主资格已失效；已保存但没有编译。');
-        if (doc.isDirty || doc.version!==operation.expected_version || crypto.createHash('sha256').update(doc.getText()).digest('hex')!==operation.expected_sha256)
+        if (doc.isDirty || !matchesSource())
             throw new Error('保存期间源码发生变化；已停止编译，请重新读取。');
         if (!hasAuthority()) throw new Error('审核宿主资格已失效；已保存但没有编译。');
+        if (!active()) throw new Error('保存期间活动编辑器已切换，已停止编译。');
         await vscode.commands.executeCommand('latex-workshop.build');
         return {status:'build_command_returned',build_status:'not_exposed_by_latex_workshop',file:relative.split(path.sep).join('/'),version:doc.version,
             message:'LaTeX Workshop build 命令未返回可读取的最终成功/失败结果；请在其输出面板核对编译结果。'};

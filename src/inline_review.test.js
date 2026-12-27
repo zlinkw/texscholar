@@ -847,6 +847,26 @@ test('forgetting a project PDF index removes only that project workspace metadat
     f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+test('palette PDF index cleanup selects a local folder, respects cancellation and defaults only for one project',async()=>{
+    const f=hostFixture({questionStore:true,autoPDF:false});await f.ui.ready;
+    const other={uri:{scheme:'file',fsPath:path.join(process.env.LOCAL_LATEX_TEST_ROOT,'second-paper')}};
+    const own=path.join(f.root,'my.pdf'),foreign=path.join(other.uri.fsPath,'their.pdf');
+    const state=f.context.workspaceState;
+    await state.update('reviewPDFs',[own,foreign]);
+    const clear=f.handlers.get('localLatex.forgetProjectPDFIndex');
+    f.vscode.workspace.workspaceFolders.push(other);
+    f.vscode.window.showWorkspaceFolderPick=async()=>undefined;
+    await clear();
+    assert.deepEqual(state.get('reviewPDFs'),[own,foreign]);
+    f.vscode.window.showWorkspaceFolderPick=async()=>other;
+    await clear();
+    assert.deepEqual(state.get('reviewPDFs'),[own]);
+    f.vscode.workspace.workspaceFolders.pop();
+    await clear();
+    assert.deepEqual(state.get('reviewPDFs'),[]);
+    f.context.subscriptions.forEach(item=>item.dispose());
+});
+
 test('a pending row click keeps its highlight during a concurrent refresh', async () => {
     const f = hostFixture();
     f.allCards['2'] = structuredClone(f.data);

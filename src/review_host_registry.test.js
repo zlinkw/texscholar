@@ -46,10 +46,32 @@ test('editor build resolves an explicit project-relative TeX path and rejects tr
     const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],textDocuments:[doc],getWorkspaceFolder:()=>vscode.workspace.workspaceFolders[0]},
         commands:{executeCommand:async(...args)=>commands.push(args)}};
     const sha=crypto.createHash('sha256').update(doc.getText()).digest('hex');
-    const result=await execute(vscode,{},root,{action:'save_build',file:'main.tex',expected_version:4,expected_sha256:sha},()=>true);
+    const build=()=>execute(vscode,{},root,{action:'save_build',file:'main.tex',expected_version:4,expected_sha256:sha},()=>true);
+    const other={document:{uri:{scheme:'file',fsPath:path.join(root,'other.tex')}}};
+    let saves=0;
+    doc.save=async()=>{assert.equal(vscode.window.activeTextEditor.document,doc);saves++;return true;};
+    vscode.window={activeTextEditor:other,async showTextDocument(document){
+        assert.equal(document,doc);
+        return this.activeTextEditor={document};
+    }};
+    const result=await build();
     assert.equal(result.status,'build_command_returned');assert.equal(result.file,'main.tex');assert.equal(commands[0][0],'latex-workshop.build');
     await assert.rejects(execute(vscode,{},root,{action:'save_build',file:'../escape.tex',expected_version:4,expected_sha256:sha},()=>true),/当前项目内/);
     assert.equal(commands.length,1);
+    vscode.window.activeTextEditor=undefined;
+    await build();
+    assert.equal(vscode.window.activeTextEditor.document,doc);
+    assert.equal(commands.length,2);
+    vscode.window.activeTextEditor=other;
+    vscode.window.showTextDocument=async()=>{};
+    await assert.rejects(build(),/未能激活/);
+    vscode.window.showTextDocument=async()=>{vscode.window.activeTextEditor={document:doc};doc.version++;};
+    await assert.rejects(build(),/文档已变化/);
+    assert.equal(saves,2);
+    doc.version=4;
+    doc.save=async()=>{vscode.window.activeTextEditor=other;return true;};
+    await assert.rejects(build(),/活动编辑器已切换/);
+    assert.equal(commands.length,2);
 });
 
 test('plugin writing setup requires author confirmation and uses the existing setup owner', async () => {

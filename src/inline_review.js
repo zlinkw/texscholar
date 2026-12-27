@@ -3489,6 +3489,16 @@ function createInlineReview(vscode, context, execute = run) {
         for(const key of [...workbenchPDFStatus.keys()])try{if(sameFile(JSON.parse(key)[0],root))workbenchPDFStatus.delete(key);}catch{}
     });
     command('localLatex.forgetProjectPDFIndex', async root => {
+        const interactive = root === undefined;
+        if (interactive) {
+            const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
+            if (!folders.length) throw new Error('请先打开本地论文项目。');
+            const folder = folders.length === 1 ? folders[0] :
+                await vscode.window.showWorkspaceFolderPick({placeHolder:'选择要清除 PDF 导航索引的论文项目'});
+            if (!folder) return;
+            if (folder.uri.scheme !== 'file') throw new Error('请选择本地论文项目。');
+            root = folder.uri.fsPath;
+        }
         if(typeof root!=='string'||!path.isAbsolute(root))throw new Error('重置项目路径无效。');
         const saved={...(context.workspaceState?.get('reviewPDFMeta',{}))};
         for(const key of Object.keys(saved))try{if(sameFile(JSON.parse(key)[0],root))delete saved[key];}catch{}
@@ -3499,6 +3509,7 @@ function createInlineReview(vscode, context, execute = run) {
             }));
         }
         for(const key of [...pdfMetadata.keys()])try{if(sameFile(JSON.parse(key)[0],root))pdfMetadata.delete(key);}catch{}
+        if (interactive) vscode.window.showInformationMessage('已清除 PDF 导航索引，保留 PDF 文件和审核数据。项目：'+root);
     });
     command('localLatex.forgetProjectWorkspaceState', async root => {
         if(typeof root!=='string'||!path.isAbsolute(root))throw new Error('重置项目路径无效。');

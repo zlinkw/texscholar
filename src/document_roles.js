@@ -116,12 +116,12 @@ function activate(context, vscode = require('vscode'), execute = run) {
     }
     async function confirm(repo, requestedPlan, persistConfirmed) {
         if (!trusted()) throw new Error('请先信任该本地论文文件夹。');
-        if (prompting) return;
+        if (prompting) throw new Error('已有文件角色确认正在进行。请先完成或关闭现有确认，再重新读取文件角色；本次未保存。');
         prompting = true;
         try {
             clean(repo);
             const data = await scan(repo);
-            if (!data.structure.length) return;
+            if (!data.structure.length) throw new Error('项目中没有可确认角色的 TeX 文件；未保存。');
             let selections;
             if(requestedPlan){
                 if(!Array.isArray(requestedPlan.files)||requestedPlan.previous_owner!==data.owner||requestedPlan.revision!==data.revision||!isDeepStrictEqual(requestedPlan.structure,data.structure)||!isDeepStrictEqual(requestedPlan.previous_files,data.files))

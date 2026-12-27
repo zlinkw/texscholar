@@ -42,6 +42,21 @@ async function fixture(tex = true, withProfile = true) {
         change: () => changed(uri(file)), set action(value) {action = value;}, set modalHook(value) {modalHook = value;}, set selectionHook(value){selectionHook=value;}, get page(){return page;}};
 }
 
+test('an open role page rejects a concurrent MCP plan without saving and releases on cancel',async()=>{
+    const f=await fixture(true,true);
+    f.action=undefined;
+    let conflict;
+    f.modalHook=async()=>{
+        try {await f.ui.confirm(f.root,{});} catch(error) {conflict=error;}
+    };
+    await f.ui.confirm(f.root);
+    assert.match(conflict.message,/已有文件角色确认正在进行/);
+    assert.equal(f.calls.some(args=>args[1].includes('save')),false);
+    f.modalHook=undefined;
+    f.action='确认并保存';
+    assert.equal((await f.ui.confirm(f.root)).saved,true);
+});
+
 test('three fixed roles save together with same-file defaults and preserve custom roots on reopen', async () => {
     const f = await fixture(true,true);
     await fs.writeFile(path.join(f.root,'reply.tex'), 'Reviewer comments.\n','utf8');
