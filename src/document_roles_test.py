@@ -298,6 +298,12 @@ class FileRoles(unittest.TestCase):
             before = (self.root / '任意名称.tex').read_bytes()
             with self.assertRaisesRegex(RoleError, '旧角色登记'):
                 save(self.root, {**self.spec(data), 'revision':data['revision']}, storage)
+            spec = {**self.spec(data), 'revision':data['revision'], 'migrate_legacy':True}
+            save(self.root, spec, storage)
+            self.assertEqual(scan(self.root, storage)['authority'], 'paper')
+            self.assertEqual(scan(self.root, storage)['status'], 'confirmed')
+            with self.assertRaisesRegex(RoleError, '旧角色登记已变化'):
+                save(self.root, spec, storage)
         self.assertEqual((self.root / '任意名称.tex').read_bytes(), before)
 
     def test_only_explicit_matching_migration_verification_reads_pending_roles(self):

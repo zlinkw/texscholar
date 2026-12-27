@@ -44,7 +44,7 @@ function select(p,label,entries,value) {
     return s;
 }
 function check(p,label) {
-    const holder=el(p,'span'), c=el(holder,'input');c.type='checkbox';
+    const holder=el(p,'label',undefined,'group-check'), c=el(holder,'input');c.type='checkbox';
     holder.append(label);c.checked=true;return c;
 }
 function detail(p,data,label='查看详情') {
@@ -247,7 +247,7 @@ pages.review=async()=>{
     for(const item of items){
         const part=el(main,'section'),title=el(part,'strong',item.operation_id);
         el(part,'p',item.proposal_id);
-        const box=el(part,'div');
+        const box=row(part);
         if(item.status==='stale'){
             title.append(' · 已过期');
             el(part,'p','请重新查询并提交差量。'+(item.conflicts.length?'冲突条目：'+item.conflicts.join('、'):''));
@@ -292,20 +292,21 @@ pages.draft=async()=>{
     const before=input(range,'前句位'),left=input(range,'前句式'),after=input(range,'后句位'),right=input(range,'后句式');
     const facts=pairs(extra,'条件',{},condition);
     const slots=[],form=el(main,'section'),results=el(main,'div');
+    const selections=new Map();
     function reset(){form.replaceChildren();results.replaceChildren();}
     extra.oninput=reset;
     extra.onclick=e=>{if(e.target.tagName==='BUTTON')reset();};
     function showOrder(){
         sequence.replaceChildren();reset();
         const r=row(sequence);
-        for(const [index,s] of slots.entries()) button(r,(index+1)+' · '+s+' ×',()=>{slots.splice(index,1);showOrder();});
+        for(const [index,s] of slots.entries()) button(r,(index+1)+' · '+s+' ×',()=>{slots.splice(index,1);selections.delete(s);showOrder();});
         if(slots.length)button(r,'读取句位',()=>load({profile:profile.value,slots,facts:facts(),defined:words(defined.value),used:words(used.value),
             ...(before.value||left.value?{previous:{slot:before.value,variant:left.value}}:{}),
             ...(after.value||right.value?{next:{slot:after.value,variant:right.value}}:{})}),true);
     }
     async function catalog(){
         const entries=await all({kind:'slot',profile:profile.value});
-        picker.replaceChildren();slots.length=0;showOrder();
+        picker.replaceChildren();slots.length=0;selections.clear();showOrder();
         if(!entries.length)return message('该类型尚无句位，请先在建库与术语中提交并确认资源。');
         const r=row(picker);
         const slot=select(r,'按顺序添加句位',Object.fromEntries(entries.map(x=>[x.id,x.section+' · '+x.group+' · '+x.role+' ('+x.id+')'])));
@@ -314,24 +315,37 @@ pages.draft=async()=>{
     button(top,'查询句位',catalog);
     profile.oninput=()=>{picker.replaceChildren();slots.length=0;showOrder();};
     async function load(draft){
-        reset();
         const {view,revision}=await apiCall('options',{draft});
+        reset();
         el(form,'small','资源版本 · '+revision);
         detail(form,view.links,'可行的衔接与条件');
-        const choices=[];
+        const choices=[],adjusted=new Set();
         function changed(){results.replaceChildren();}
         for(const slot of view.slots){
             const part=el(form,'section'),r=row(part),fields=el(part,'div','','row');
             const variant=select(r,slot.role+' · '+slot.id,Object.fromEntries(slot.options.map(v=>[v.id,v.text+' ('+v.id+')'])));
-            button(r,'锁定当前句式',()=>load({...draft,locked:{...draft.locked,[slot.id]:variant.value}}));
+            const previous=selections.get(slot.id);
+            if(previous){
+                if(slot.options.some(v=>v.id===previous.variant))variant.value=previous.variant;
+                else adjusted.add(slot.id);
+            }
+            const locked={...draft.locked};
+            if(Object.hasOwn(locked,slot.id)){
+                delete locked[slot.id];
+                button(r,'解锁句式',()=>load({...draft,locked}));
+            }else button(r,'锁定当前句式',()=>load({...draft,locked:{...locked,[slot.id]:variant.value}}));
             for(const c of slot.collapsed||[])button(r,'展开 '+c.group+' · '+c.count,()=>load({...draft,expand:[...(draft.expand||[]),...c.expand]}));
             let reads;
             function render(){
                 changed();fields.replaceChildren();reads={};
                 const leaf=slot.options.find(v=>v.id===variant.value);
+                const prior=selections.get(slot.id)?.fields;
+                const values=new Map();
+                selections.set(slot.id,{variant:variant.value,fields:values});
                 detail(fields,leaf,'句式条件与定义');
                 for(const [key,spec] of Object.entries(leaf.fields)){
                     const label=key+' · '+spec.type;
+                    let field;
                     if(spec.type==='term'){
                         const opts={};
                         for(const t of view.terms){
@@ -344,17 +358,31 @@ pages.draft=async()=>{
                             for(const e of t.expressions||[])if(!spec.form||spec.form===e.form)
                                 opts[JSON.stringify({...term,expression:e.id})]=e.text+' · '+e.id;
                         }
-                        const field=select(fields,label,opts);
+                        field=select(fields,label,opts);
                         reads[key]=()=>{if(!field.value)throw Error('缺少匹配的术语或词形，请先维护资源。');return JSON.parse(field.value);};
                     }else{
-                        const field=spec.choices?select(fields,label,Object.fromEntries(spec.choices.map(c=>[c,c]))):input(fields,label);
+                        field=spec.choices?select(fields,label,Object.fromEntries(spec.choices.map(c=>[c,c]))):input(fields,label);
                         reads[key]=()=>field.value;
                     }
+                    const old=prior?.get(key);
+                    if(old){
+                        if(old.type===spec.type && (!field.options || Array.from(field.options).some(o=>o.value===old.value)))
+                            field.value=old.value;
+                        else adjusted.add(slot.id);
+                    }
+                    const remember=()=>values.set(key,{type:spec.type,value:field.value});
+                    field.oninput=remember;
+                    remember();
                 }
             }
-            variant.onchange=render;render();
+            variant.onchange=()=>{render();reportChanges();};render();
             choices.push(()=>({slot:slot.id,variant:variant.value,fills:Object.fromEntries(Object.entries(reads).map(([k,read])=>[k,read()]))}));
         }
+        function reportChanges(){
+            if(adjusted.size)message('先前的选择不再适用，请重新核对句位 '+[...adjusted].join('、')+'。');
+            adjusted.clear();
+        }
+        reportChanges();
         form.oninput=changed;
         if(view.term_page)button(form,'更多术语 · '+view.term_page.remaining,()=>load({...draft,...view.term_page.next}));
         button(form,'预览段落',async()=>{
@@ -366,6 +394,7 @@ pages.draft=async()=>{
                 const saved=await apiCall('submit');
                 results.replaceChildren();message('已保存第 '+saved.id+' 项待审候选，未接收。请在论文评论中查看。');
             },true);
+            results.scrollIntoView({block:'nearest'});
         },true);
     }
     await catalog();

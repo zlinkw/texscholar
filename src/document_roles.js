@@ -1,9 +1,11 @@
 'use strict';
 const path = require('node:path'), fs = require('node:fs/promises'), crypto = require('node:crypto');
 const {run} = require('./backup');
+const {isDeepStrictEqual} = require('node:util');
 const EXCLUDE = '**/{.git,.codex-review,.latex-build,node_modules,clean_dir}/**';
 const LABELS = {manuscript: '论文主文档', chapter: '章节／正文子文件', response: '回复信', review: '原始审稿意见', template: '参考模板', other: '其他 TeX 文件'};
 const PRIMARY = {manuscript: '正文', response: '回复信', review: '原始审稿意见'};
+const migrationNotice = '本项目的文件角色仍登记在源码中。迁移后，本机此项目改用论文资料中的登记，保留源码旧注释但不再读取它。';
 function rolePage(data) {
     const files = data.structure.map(item => item.file);
     const selections = Object.fromEntries(Object.keys(PRIMARY).map(role => {
@@ -19,7 +21,8 @@ function rolePage(data) {
 <h1>论文文件角色</h1><p class="hint">选择三个角色对应的文件；暂时没有的可留空。编译文件默认使用同一文件，也可修改。</p>
 ${Object.entries(PRIMARY).map(([role,label])=>`<section data-role="${role}"><h2>${label}</h2><div class="rows"></div><button class="add" data-add="${role}">＋ 添加同类文件</button></section>`).join('')}
 <p class="hint">审稿意见和回复信可以选择同一文件。章节和其他辅助文件由插件维护。</p>
-<button id="save">保存</button> <button id="cancel" class="secondary">取消</button>
+${data.authority==='legacy' ? '<p>'+migrationNotice+'</p>' : ''}
+<button id="save">${data.authority==='legacy' ? '迁移并保存' : '保存'}</button> <button id="cancel" class="secondary">取消</button>
 <script id="role-model" type="application/json">${model}</script>
 <script nonce="${nonce}">
 const vscode=acquireVsCodeApi(), model=JSON.parse(document.getElementById('role-model').textContent), selections=model.selections;
@@ -121,13 +124,16 @@ function activate(context, vscode = require('vscode'), execute = run) {
             clean(repo);
             const data = await scan(repo);
             if (!data.structure.length) return;
+            const migrate = data.authority === 'legacy';
             let selections;
             if(requestedPlan){
-                if(!Array.isArray(requestedPlan.files)||requestedPlan.previous_owner!==data.owner||requestedPlan.revision!==data.revision||JSON.stringify(requestedPlan.structure)!==JSON.stringify(data.structure)||JSON.stringify(requestedPlan.previous_files)!==JSON.stringify(data.files))
+                if(!Array.isArray(requestedPlan.files)||requestedPlan.previous_owner!==data.owner||requestedPlan.revision!==data.revision||!isDeepStrictEqual(requestedPlan.structure,data.structure)||!isDeepStrictEqual(requestedPlan.previous_files,data.files))
                     throw new Error('文件角色预览已过期或不完整；请重新读取后确认。');
                 validateEntries(data,requestedPlan.files);
-                const answer=await vscode.window.showWarningMessage(`请确认将论文文件角色保存为以下内容：\n项目：${repo}\n${requestedPlan.files.map(item=>`${item.file}：${item.roles.join('、')}；编译入口 ${item.root||'不编译'}`).join('\n')}`,{modal:true},'确认保存');
-                if(answer!=='确认保存')return {status:'cancelled',saved:false};
+                const action = migrate ? '迁移并保存' : '确认保存';
+                const plan = requestedPlan.files.map(item=>`${item.file}：${item.roles.join('、')}；编译入口 ${item.root||'不编译'}`).join('\n');
+                const answer=await vscode.window.showWarningMessage(`${migrate ? migrationNotice+'\n' : ''}请确认将论文文件角色保存为以下内容：\n项目：${repo}\n${plan}`,{modal:true},action);
+                if(answer!==action)return {status:'cancelled',saved:false};
                 selections=Object.fromEntries(Object.keys(PRIMARY).map(role=>[role,requestedPlan.files.filter(item=>item.roles.includes(role)).map(({file,root})=>({file,root}))]));
             } else {
                 const panel = vscode.window.createWebviewPanel('texscholarFileRoles', '论文文件角色', vscode.ViewColumn.One, {enableScripts:true});
@@ -150,6 +156,8 @@ function activate(context, vscode = require('vscode'), execute = run) {
             const owner_sha256=crypto.createHash('sha256').update(raw).digest('hex');
             if(requestedPlan&&owner_sha256!==requestedPlan.owner_sha256)throw new Error('确认期间拥有文件已变化；请重新读取，未保存角色。');
             const spec={owner:ownerChoice.file,previous_owner:data.owner,previous_files:data.files,owner_sha256,structure:data.structure,files:entries,revision:data.revision};
+            if (requestedPlan && !isDeepStrictEqual(spec,requestedPlan)) throw new Error('确认后的角色方案与预览不一致；未保存。');
+            if (migrate) spec.migrate_legacy = true;
             const result = persistConfirmed ? await persistConfirmed(spec) : await call(vscode, repo, 'save', spec, execute, context.globalStorageUri?.fsPath);
             notifications.delete(repo);
             vscode.window.showInformationMessage('论文文件角色已保存。');
@@ -207,10 +215,7 @@ function activate(context, vscode = require('vscode'), execute = run) {
             const folder = requested ? folders.find(f => require('./tools').samePath(f.uri.fsPath, requested)) : folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({placeHolder: '选择要识别文件角色的论文项目'});
             if (folder) try {return await confirm(folder.uri.fsPath,undefined,resetToken ? spec=>call(vscode,folder.uri.fsPath,'save',spec,execute,context.globalStorageUri?.fsPath,resetToken) : undefined);} catch (error) {vscode.window.showErrorMessage(error.message);}
         }));
-    require('./plugin_control').registerRoles(context,(root,spec)=>confirm(root,spec,async confirmed=>{
-        if(JSON.stringify(confirmed)!==JSON.stringify(spec))throw new Error('确认后的角色方案与预览不一致；未保存。');
-        return call(vscode,root,'save',confirmed,execute,context.globalStorageUri?.fsPath);
-    }));
+    require('./plugin_control').registerRoles(context,(root,spec)=>confirm(root,spec));
     return {ready: initialize().catch(error => vscode.window.showErrorMessage('文件角色识别未完成：' + error.message)), confirm,
         whenIdle: () => chain};
 }

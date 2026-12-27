@@ -72,7 +72,7 @@ def read_roles(storage, root):
     return {'revision': row[0] if row else 0, 'record': json.loads(row[1]) if row else None}
 
 
-def write_roles(storage, root, review_owner, revision, record):
+def write_roles(storage, root, review_owner, revision, record, *, migrate_legacy=False):
     project, owner = identity(root, review_owner)
     if type(revision) is not int or revision < 0 or not isinstance(record, dict) or set(record) != {'owner', 'files', 'structure'}:
         raise ValueError('请提供当前角色版本与完整角色登记。')
@@ -97,7 +97,7 @@ def write_roles(storage, root, review_owner, revision, record):
             # Legacy paper_roles remains the read baseline for locations without a
             # local record. A confirmation belongs only to this project root.
             db.execute('INSERT INTO project_roles(root,revision,record) VALUES(?,?,?) ON CONFLICT(root) DO UPDATE SET revision=excluded.revision,record=excluded.record',
-                       (project, revision + 1, json.dumps({**record, **({'ignore_legacy':True} if previous.get('ignore_legacy') else {})}, ensure_ascii=False)))
+                       (project, revision + 1, json.dumps({**record, **({'ignore_legacy':True} if migrate_legacy or previous.get('ignore_legacy') else {})}, ensure_ascii=False)))
     return read_roles(storage, root)
 
 

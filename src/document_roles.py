@@ -268,8 +268,11 @@ def save(project, spec, storage=None, reset_token=None):
         if storage is not None:
             if current['review_owner'] is None:
                 raise RoleError('审核状态拥有文件不唯一或存在冲突；请先核对归属。')
-            if current['authority'] == 'legacy':
+            migrate = spec.get('migrate_legacy') is True
+            if current['authority'] == 'legacy' and not migrate:
                 raise RoleError('旧角色登记仍在源码中，请先按明确迁移流程处理；未写入。')
+            if migrate and current['authority'] != 'legacy':
+                raise RoleError('旧角色登记已变化，请重新核对后再迁移。')
             if spec.get('revision') != current['revision']:
                 raise RoleError('文件角色已变化，请重新读取后确认；未写入。')
             if hashlib.sha256(path.read_bytes()).hexdigest() != spec['owner_sha256']:
@@ -294,7 +297,7 @@ def save(project, spec, storage=None, reset_token=None):
             from paper_background import write_roles
             record = {'owner':owner, 'files':entries, 'structure':current['structure']}
             return {'owner':owner, 'saved':True, 'files':entries,
-                    **write_roles(storage, root, current['review_owner'], current['revision'], record)}
+                    **write_roles(storage, root, current['review_owner'], current['revision'], record, migrate_legacy=migrate)}
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != spec['owner_sha256']:
             raise RoleError('拥有文件已改变，请重新确认；未覆盖手动编辑。')

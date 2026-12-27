@@ -147,6 +147,7 @@ button:hover{background:var(--vscode-button-secondaryHoverBackground)}
 button.main,button[aria-pressed=true]{background:var(--vscode-button-background);color:var(--vscode-button-foreground)}
 button:disabled{opacity:.5;cursor:default}input,select,textarea{background:var(--vscode-input-background);color:var(--vscode-input-foreground)}
 input[type=checkbox]{accent-color:var(--vscode-focusBorder)}
+.group-check{flex-direction:row;align-items:center;gap:4px;overflow-wrap:anywhere;cursor:pointer}
 label{display:inline-flex;flex-direction:column;gap:2px;min-width:120px;max-width:100%}
 .row,nav{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:10px 0}
 section{padding:12px 0;border-bottom:1px solid var(--vscode-panel-border)}

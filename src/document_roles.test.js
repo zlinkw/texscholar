@@ -65,7 +65,7 @@ test('MCP file-role changes require explicit confirmation before persistence',as
     const f=await fixture(true,true),saved=[];
     f.selectionHook=model=>model.selections;
     const data=await require('./document_roles').call(f.vscode,f.root,'scan',undefined,f.execute,path.join(f.root,'profile'));
-    const spec={owner:data.owner||'arbitrary.tex',previous_owner:data.owner,previous_files:data.files,owner_sha256:require('node:crypto').createHash('sha256').update(await fs.readFile(path.join(f.root,data.owner||'arbitrary.tex'))).digest('hex'),structure:data.structure,files:data.suggested,revision:data.revision};
+    const spec={owner:data.owner||'arbitrary.tex',previous_owner:data.owner,previous_files:data.files,owner_sha256:require('node:crypto').createHash('sha256').update(await fs.readFile(path.join(f.root,data.owner||'arbitrary.tex'))).digest('hex'),structure:data.structure,files:data.suggested.map(({file,roles,root})=>({root,roles,file})),revision:data.revision};
     f.vscode.window.showWarningMessage=async()=> '确认保存';
     const result=await f.ui.confirm(f.root,spec,async value=>{saved.push(value);return {saved:true};});
     assert.equal(result.saved,true);assert.equal(saved.length,1);
@@ -73,6 +73,28 @@ test('MCP file-role changes require explicit confirmation before persistence',as
     const cancelled=await f.ui.confirm(f.root,spec,async value=>{saved.push(value);return {saved:true};});
     assert.equal(cancelled.status,'cancelled');assert.equal(saved.length,1);
     assert.equal(await fs.readFile(f.file,'utf8'),f.text);
+});
+
+test('legacy role confirmation migrates only the local project after approval', async () => {
+    const f=await fixture(true,true);
+    const storage=path.join(f.root,'profile');
+    const scan=()=>require('./document_roles').call(f.vscode,f.root,'scan',undefined,f.execute,storage);
+    const {structure}=await scan();
+    const files=[{file:'arbitrary.tex',roles:['manuscript'],root:'arbitrary.tex'}];
+    const text='% CODEX-FILE-ROLES-BEGIN\n% '+JSON.stringify({schema:1,structure,files})+'\n% CODEX-FILE-ROLES-END\n'+f.text;
+    await fs.writeFile(f.file,text,'utf8');
+    await fs.writeFile(path.join(f.root,'second.tex'),'Extra text.\n','utf8');
+    f.action=undefined;
+    await f.ui.confirm(f.root);
+    assert.match(f.page,/迁移并保存/);
+    assert.equal((await scan()).authority,'legacy');
+    f.action='迁移并保存';
+    await f.ui.confirm(f.root);
+    assert.equal((await scan()).authority,'paper');
+    assert.equal((await scan()).status,'confirmed');
+    await f.ui.confirm(f.root);
+    assert.doesNotMatch(f.page,/迁移并保存/);
+    assert.equal(await fs.readFile(f.file,'utf8'),text);
 });
 
 test('confirmation stores roles in profile without injecting source comments', async () => {
