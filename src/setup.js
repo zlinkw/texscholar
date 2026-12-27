@@ -191,8 +191,6 @@ async function activate(context, vscode = require('vscode')) {
             const already_installed=operation.ids.filter(id=>!!vscode.extensions.getExtension(id));
             const requested=operation.ids.filter(id=>!already_installed.includes(id));
             if(!requested.length)return {status:'completed',method,installed:already_installed,requested:[]};
-            const answer=await vscode.window.showWarningMessage(`请确认安装这些推荐扩展：\n${requested.join('\n')}`,{modal:true},'确认安装');
-            if(answer!=='确认安装')return {status:'cancelled',method,installed:already_installed,requested};
             const install_commands_returned=[];
             for(const id of requested){
                 if(!hasAuthority())throw new Error('审核宿主资格已变化；尚未请求安装剩余扩展。');
@@ -208,9 +206,6 @@ async function activate(context, vscode = require('vscode')) {
         if(method==='apply'&&typeof operation.force!=='boolean')throw new Error('apply 必须明确 force 选项。');
         if((vscode.workspace.textDocuments||[]).some(doc=>doc.isDirty&&(/(?:^|[\\/])\.vscode[\\/]settings\.json$/i.test(doc.uri.fsPath)||doc.uri.fsPath.toLowerCase().endsWith('.code-workspace'))))
             throw new Error('存在未保存的 VS Code 设置编辑；先保存并重新读取后再管理写作配置。');
-        const description=method==='restore'?'恢复插件此前应用且用户未修改的配置':method==='refresh_latexmk'?'刷新插件拥有的 LaTeX Workshop 编译工具与配方':'应用插件内置写作配置';
-        const answer=await vscode.window.showWarningMessage(`${description}。用户自行选择或后来修改的配置会按现有规则保留。${method==='apply'&&operation.force?' 本次明确替换插件白名单内的冲突项。':''}`,{modal:true},'确认执行');
-        if(answer!=='确认执行')return {status:'cancelled',method};
         if(!hasAuthority())throw new Error('审核宿主资格已失效；写作配置未更改。');
         const result=await serializeSetup(async()=>{
             if(!hasAuthority())throw new Error('配置操作排队期间宿主资格已变化；未更改设置。');
@@ -237,7 +232,6 @@ async function activate(context, vscode = require('vscode')) {
             {label: '使用论文预设替换冲突项', full: true, force: true}
         ], {placeHolder: '只处理插件内置白名单，不复制其他个人配置；完整导入含 PDF 关联、诊断与注释导航'});
         if (!choice) return;
-        if (choice.force && await vscode.window.showWarningMessage('将替换白名单内的现有配置，原值可由本插件恢复；不会改论文、Typst 或登录信息。', {modal: true}, '应用预设') !== '应用预设') return;
         const result = await setup(choice.full, choice.force);
         output.show(true);
         vscode.window.showInformationMessage(`已应用 ${result.applied.length} 项，保留 ${result.conflicts.length} 项已有选择。`);
@@ -278,9 +272,9 @@ async function activate(context, vscode = require('vscode')) {
         const choices = [
             ...(detected ? [{label:'使用检测到的工具', description:detected, value:detected}] : []),
             {label:'选择可执行文件', action:'file'}, {label:'自定义命令或路径', action:'custom'},
-            {label:'重置某一层设置', action:'reset'}
+            {label:'重置用户设置', action:'reset'}
         ];
-        const choice = await vscode.window.showQuickPick(choices, {title:picked.label, placeHolder:'只显示已检测到的候选；取消不更改设置'});
+        const choice = await vscode.window.showQuickPick(choices, {title:picked.label, placeHolder:'选定后直接保存到用户设置'});
         if (!choice) return;
         let value = choice.value;
         if (choice.action === 'file') value = (await vscode.window.showOpenDialog({canSelectFiles:true, canSelectFolders:false, canSelectMany:false, openLabel:'选择工具'}))?.[0]?.fsPath;
@@ -293,17 +287,13 @@ async function activate(context, vscode = require('vscode')) {
             const match = /Python (\d+)\.(\d+)/.exec(await tools.version(executable));
             if (!match || +match[1] !== 3 || +match[2] < 12) throw new Error('连接需要 Python 3.12 或更新版本；原配置未更改。');
         }
-        const scopes = [{label:'用户', description:'机器级工具设置，不从论文项目加载可执行路径', target:vscode.ConfigurationTarget.Global}];
-        const scope = await vscode.window.showQuickPick(scopes, {title:'确认保存范围', placeHolder:'工具路径仅能保存为受信任的机器级设置'});
-        if (!scope) return;
-        if (choice.action === 'reset' && await vscode.window.showWarningMessage(`重置${scope.label}设置中的 ${picked.key}？其他作用域不变。`, {modal:true}, '重置') !== '重置') return;
-        await cfg.update(picked.key, value, scope.target, false);
+        await cfg.update(picked.key, value, vscode.ConfigurationTarget.Global, false);
         const refreshed = tools.discover(key => cfg.get(key)).found;
         tools.configureEnvironment(refreshed);
         if (picked.key === 'latexmkPath' && context.globalState.get('writingSettings', {})[':latex-workshop.latex.tools']) {
             await apply(vscode, context, bindings(refreshed).filter(row => row.key === 'latex-workshop.latex.tools'));
         }
-        vscode.window.showInformationMessage(`${picked.label} 已保存到${scope.label}设置。`);
+        vscode.window.showInformationMessage(`${picked.label} 已保存到用户设置。`);
     });
     command('localLatex.installRecommended', async () => {
         const options = RECOMMENDED.filter(([id]) => !vscode.extensions.getExtension(id)).map(([id, description]) => ({label: id, description, picked: id === 'james-yu.latex-workshop'}));

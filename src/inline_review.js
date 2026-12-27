@@ -1307,7 +1307,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (result.cards_error) throw new Error(result.cards_error);
             await refresh(c, false, false, result.cards_packet);
             if (ticket) await workbench.advanceAfter(ticket, 'reject');
-            vscode.window.showInformationMessage(`${c.id} 候选已拒绝，原文保留；不代表科学问题已解决，未提交 Git 或推送。`);
+            vscode.window.setStatusBarMessage(`${c.id} 已拒绝，正文保留。`,5000);
         } catch (error) {
             const message='拒绝已保存，但刷新或进入下一项失败；请重新读取状态，勿重复拒绝：' + error.message;
             vscode.window.showErrorMessage(message);return {refresh_error:message};
@@ -1613,7 +1613,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (action === 'accept') return acceptBatch(items.map(item => ({...item, option:'A'})), session, checkScope, false, releaseWrite);
         if (action === 'delete') {
-            const confirm = {label:'删除审核项',detail:'将删除这些审核项及其候选和批注，保留当前正文和已接收成果。'};
+            const confirm = {label:'删除审核项',detail:'一并删除候选和批注。正文和已接收成果保留。'};
             const choice = await vscode.window.showQuickPick([{label:'取消'},confirm],
                 {title:`删除所选 ${items.length} 项：${items.map(item => item.id).join('、')}？`,ignoreFocusOut:true});
             if (choice !== confirm) return {status:'cancelled'};
@@ -1627,7 +1627,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (result.cards_error) vscode.window.showErrorMessage('操作已保存，但刷新卡片失败：' + result.cards_error);
         try {await refresh(c, false, false, result.cards_packet);}
         catch (error) {vscode.window.showErrorMessage('操作已保存，但刷新审核页失败；不要重复操作：' + error.message); return result;}
-        vscode.window.showInformationMessage(action === 'reject' ? '已拒绝所选候选；正文保留，科学问题未自动关闭。' : '已删除所选审核项；正文及已接收成果保留。');
+        vscode.window.setStatusBarMessage(action==='reject'?'已拒绝所选候选，正文保留。':'已删除审核项，正文和已接收成果保留。',5000);
         return result;
     }
     async function invalidateReviewPDF(items, session, sourceChanged = false) {
@@ -1694,7 +1694,7 @@ function createInlineReview(vscode, context, execute = run) {
         }
         if (saved.card.diff_reused) restoreCardDiff(saved.card, data);
         if (activeScope === scope && batch === session && records.get(c.id)?.c.version === c.version) updateSaved(c, saved);
-        vscode.window.showInformationMessage(`${c.id} 批注已保存，原文和编号保留；尚未发送给 Agent。`);
+        vscode.window.setStatusBarMessage(`${c.id} 批注已保存，未发送。`,5000);
         if (!saved.card.source_match) vscode.window.showWarningMessage('批注已保存，但原文随后发生变化；请核对并刷新，不会猜测重新定位。');
         return {id:c.id, version:saved.card.version, file:saved.card.edit.file, kind:saved.card.edit.kind, source:'requests', note:saved.request};
     }
@@ -1724,10 +1724,8 @@ function createInlineReview(vscode, context, execute = run) {
     const queueStatusBar=vscode.window.createStatusBarItem?.();
     if(queueStatusBar) {
         queueStatusBar.command='localLatex.cancelQueuedAcceptance';
-        context.subscriptions.push(queueStatusBar,vscode.commands.registerCommand('localLatex.cancelQueuedAcceptance',async()=>{
-            const scope=activeScope && {...activeScope};if(!scope || !queueState(scope).pending)return;
-            const choice=await vscode.window.showQuickPick(['撤销待接收'],{placeHolder:'仅撤销尚未开始写入的接收'});
-            if(choice==='撤销待接收' && activeScope && sameFile(scope.repo,activeScope.repo) && scope.owner===activeScope.owner)cancelPendingForScope(scope);
+        context.subscriptions.push(queueStatusBar,vscode.commands.registerCommand('localLatex.cancelQueuedAcceptance',()=>{
+            if(activeScope && queueState(activeScope).pending) cancelPendingForScope(activeScope);
         }));
     }
     function queueState(c) {
@@ -2411,11 +2409,6 @@ function createInlineReview(vscode, context, execute = run) {
                 start:selection.start, end:selection.end, quote:selection.quote, options:selection.options};
             const args = ['manual-rebase', '--id', c.id, '--version', c.version];
             await backend(c, args, spec);
-            const detail = '选中当前原文：\n' + (spec.quote || '（空选区，插入位置）') + '\n\n' +
-                spec.options.map(o => o.label + '：' + o.after).join('\n\n');
-            const choice = await vscode.window.showWarningMessage('以选定的当前正文更新此项全部候选？保留旧版本和批注，不自动接收。',
-                {modal:true, detail}, '更新候选');
-            if (choice !== '更新候选') return;
             const saved = await backend(c, args, spec, data.sha256);
             updateSaved(c, saved);
             await refresh(c);
@@ -2429,10 +2422,6 @@ function createInlineReview(vscode, context, execute = run) {
             const args = ['sync-block', '--id', c.id, '--version', c.version], spec = {source_revision: data.block.source_revision};
             const preview = await backend(c, args, spec);
             if (!preview.changed) return;
-            const summary = preview.options.map(o => `${o.label}：${o.after}`).join('\n\n');
-            const choice = await vscode.window.showWarningMessage('将按当前原文生成新版候选，原版本和批注保留；不接收。',
-                {modal: true, detail: summary}, '同步候选');
-            if (choice !== '同步候选') return;
             const saved = await backend(c, args, spec, data.sha256);
             await refresh(c);
             return readCurrent({...c, version: saved.version}, false);
@@ -2447,9 +2436,9 @@ function createInlineReview(vscode, context, execute = run) {
             cleanBuffers(c, rel);
             const text = (await fs.readFile(editor.document.uri.fsPath,'utf8')).replace(/^\uFEFF/, '');
             if (editor.document.isDirty || editor.document.getText() !== text) throw new Error('目标编辑区与磁盘尚未同步，请先核对。');
-            const choice = await vscode.window.showQuickPick([
+            const choice = data.block?.external ? {restore:false} : await vscode.window.showQuickPick([
                 {label:'关联已移动的完整块', restore:false},
-                ...(data.block?.external ? [] : [{label:'在当前完整行选区恢复缺失标记', restore:true}])
+                {label:'在当前完整行选区恢复缺失标记', restore:true}
             ], {placeHolder:'选择审核块修复方式'});
             if (!choice) return;
             const spec = {file:rel, block_id:data.edit.block_id, restore:choice.restore,
@@ -2460,9 +2449,6 @@ function createInlineReview(vscode, context, execute = run) {
             }
             const preview = await backend(c,['reassociate-block'],spec);
             if (!preview.changed) return data;
-            const detail = preview.marked || `文件：${preview.previous_file} → ${preview.file}\n受影响审核项：${preview.ids.join('、')}`;
-            const approved = await vscode.window.showWarningMessage('请核对审核块修复预览；候选和批注会保留，不自动接收。', {modal:true, detail}, '确认修复');
-            if (approved !== '确认修复') return;
             requireSourceSelection(target);
             await backend(c,['reassociate-block'],spec,data.sha256);
             await refresh(c);
@@ -2537,7 +2523,7 @@ function createInlineReview(vscode, context, execute = run) {
                 const details = [picked.id, '状态：' + status, '文件：' + edit.file,
                     ...(option ? ['接收方案：' + option] : []),
                     '关联问题：' + question.id, '候选正文可能已精简；成功成果可查 Git。'];
-                await vscode.window.showInformationMessage(details.join(' · '), {modal:true});
+                vscode.window.setStatusBarMessage(details.join(' · '), 10000);
             }
         },
         changeProvider: () => vscode.commands.executeCommand('localLatex.inlineTranslationSource', workbench.active),
@@ -3161,7 +3147,7 @@ function createInlineReview(vscode, context, execute = run) {
         const delivery = await require('./agent_handoff').feedbackHandoff(vscode, file, verifyHandoff);
         const message = delivery.cancelled ? '已取消交接；批注仍保留，未发送。' :
             `${ids.length} 项、${selected.length} 条${adapt ? '指定批注' : '新增批注'}：${delivery.destination}；请检查后自行发送。`;
-        vscode.window.showInformationMessage(message);
+        vscode.window.setStatusBarMessage(message,5000);
         return message;
     }
     function noItems(message) {
@@ -3244,8 +3230,8 @@ function createInlineReview(vscode, context, execute = run) {
             const action = await vscode.window.showQuickPick([{label:'暂留所选批注', action:'hold'}, {label:'取消暂留', action:'release'}, {label:'删除所选批注', action:'delete'}], {title:`已选 ${selected.length} 条批注`});
             if (!action) continue;
             if (action.action === 'delete') {
-                const detail = selected.map(item => `${item.id} · ${item.file} · ${item.note.option || '整项／原文'} · ${item.note.version}\n选区：${item.note.display_context?.quote ?? item.note.quote}\n批注：${item.note.text}`).join('\n\n');
-                if (await vscode.window.showWarningMessage(`删除所选 ${selected.length} 条批注？此操作不会删除正文或候选。`, {modal:true, detail}, '删除批注') !== '删除批注') continue;
+                const detail = selected.map(item => `${item.id} · ${item.file} · ${item.note.option || '整项／原文'} · ${item.note.text}`).join('\n\n');
+                if (await vscode.window.showWarningMessage(`删除所选 ${selected.length} 条批注？正文和候选保留。`, {modal:true, detail}, '删除批注') !== '删除批注') continue;
             }
             try {
                 await manageFeedback(c, selected.map(({id,version,file,note,source}) => ({id,version,file,note,source})), state.session, action.action);
@@ -3334,16 +3320,7 @@ function createInlineReview(vscode, context, execute = run) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.checkReviewBeforeReload', () => workbench.assertReloadSafe()));
     command('localLatex.inlineReviewAt', c => open(c), true);
     command('localLatex.inlineNext', arg => select(true, arg), true);
-    command('localLatex.inlineSelectCard', async arg => {
-        const c=contextFor(arg);
-        const choices=records.get(c.id)?.data.options;
-        if (choices?.length>1) {
-            const picked=await vscode.window.showQuickPick(choices.map(o=>({label:o.label,description:o.after})),
-                {title:'选择第 '+c.id+' 项的审核候选'});
-            if (!picked) return {status:'cancelled'};
-            await openWorkbench({...c,option:picked.label});
-        } else await openWorkbench(c);
-    }, true);
+    command('localLatex.inlineSelectCard', arg => openWorkbench(contextFor(arg)), true);
     command('localLatex.inlineAccept', enqueueAcceptance, true);
     command('localLatex.inlineReject', reject);
     command('localLatex.reviewListAccept', (item, items) => {
@@ -3394,9 +3371,6 @@ function createInlineReview(vscode, context, execute = run) {
             end: positions.codePointOffset(text, editor.document.offsetAt(editor.selection.end)),
             source_revision: crypto.createHash('sha256').update(text, 'utf8').digest('hex')};
         const preview = await backend(c, ['prepare-block'], spec);
-        const choice = await vscode.window.showWarningMessage('将在插件维护数据中登记选区和定位上下文，论文正文不会插入标记。',
-            {modal: true, detail: `${preview.file} · ${preview.kind} · ${preview.before.length} 字符`}, '登记审核块');
-        if (choice !== '登记审核块') return;
         await backend(c, ['prepare-block'], {...spec, block_id: preview.block_id}, preview.expected_sha256);
         await refresh(c);
         vscode.window.showInformationMessage('外置审核块已登记；论文正文保持不变。');
@@ -3673,23 +3647,18 @@ function createInlineReview(vscode, context, execute = run) {
             const note = operation.note;
             if (!note?.text?.trim() || (note.request_id && typeof note.previous_text !== 'string'))
                 throw new Error('请提供批注正文，编辑时需提供上一版批注原文。');
-            const approved = await require('./library_review').approve(vscode,
-                '确认保存作者批注 · ' + root + ' · ' + row.data.edit.file + ' · ' + c.id, note, '确认保存批注');
-            if (!approved) return {status:'cancelled'};
             if (!hasAuthority() || scope !== activeScope || batch !== target.session ||
                 records.get(c.id)?.c.version !== c.version) throw new Error('审核上下文已变，未保存批注。');
             return exclusive(async () => ({status:'completed', ...await saveNote(c, note, note.text)}));
         }
         if (operation.method==='accept' || operation.method==='reject') {
-            const action=operation.method==='accept'?'接收':'拒绝';
             if (busy) throw new Error('审核写入正在进行，请完成后重新读取。');
             if (operation.method==='accept') {
                 if (!row.data.options?.some(item=>item.label===operation.option)) throw new Error('请明确选择当前候选方案。');
                 c.option=operation.option;
             }
-            const choice=await vscode.window.showWarningMessage('AI 请求'+action+'审核项 '+c.id+(c.option?' · '+c.option:''),{modal:true,detail:'项目：'+root+'\n文件：'+row.data.edit.file+'\n请核对当前候选；确认后按现有审核流程执行。'},'确认'+action);
-            if (choice!=='确认'+action) return {status:'cancelled'};
-            if (busy || batch!==target.session || !activeScope || activeScope.owner!==target.owner || !sameFile(activeScope.repo,root) || records.get(c.id)?.c.version!==c.version) throw new Error('确认期间审核上下文已变化，请重新读取。');
+            if (!hasAuthority() || scope !== activeScope || batch!==target.session || records.get(c.id)?.c.version!==c.version)
+                throw new Error('审核上下文已变化，请重新读取。');
             busy=true;
             try {
                 const result=await (operation.method==='accept'?accept(c):reject(c));

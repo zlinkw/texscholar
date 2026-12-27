@@ -29,7 +29,11 @@ async function handoff(vscode, file, verify, destination) {
 }
 
 async function feedbackHandoff(vscode, file, verify) {
-    const value = vscode.workspace.getConfiguration('localLatex').inspect('feedbackHandoffDestination').globalValue ?? 'ask';
+    const value = vscode.workspace.getConfiguration('localLatex').inspect('feedbackHandoffDestination').globalValue ?? 'auto';
+    if (value === 'auto') {
+        const available=(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread');
+        return handoff(vscode,file,verify,{id:available?'codex':'manual'});
+    }
     if (value === 'ask') return handoff(vscode, file, verify);
     if (value === 'codex') {
         if (!(await vscode.commands.getCommands(true)).includes('chatgpt.addFileToThread'))

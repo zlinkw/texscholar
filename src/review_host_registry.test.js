@@ -75,7 +75,7 @@ test('editor build resolves an explicit project-relative TeX path and rejects tr
     assert.equal(commands.length,2);
 });
 
-test('plugin writing setup requires author confirmation and uses the existing setup owner', async () => {
+test('plugin writing setup executes directly and uses the existing setup owner', async () => {
     const {activate}=require('./setup'), {openRegistry}=require('./review_host_registry');
     const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
     const context={subscriptions:[],globalState:{get:(_key,fallback)=>fallback,update:async()=>{}},workspaceState:{get:()=>undefined}};
@@ -89,9 +89,9 @@ test('plugin writing setup requires author confirmation and uses the existing se
         await activate(context,vscode);
         const {execute}=require('./plugin_control');
         const run=()=>execute(vscode,context,f.root,{action:'manage_setup',method:'apply',full:false,force:false},()=>true);
-        assert.equal((await run()).status,'cancelled');
+        vscode.window.showWarningMessage=async()=>assert.fail('unexpected confirmation');
+        await assert.rejects(execute(vscode,context,f.root,{action:'manage_setup',method:'apply',full:false,force:false},()=>false),/资格/);
         assert.equal(calls.length,0);
-        vscode.window.showWarningMessage=async()=> '确认执行';
         const result=await run();
         assert.equal(result.status,'completed');
         assert(calls.length>0);
@@ -443,11 +443,45 @@ test('an interrupted project reset stays locked until host shutdown, then can be
     } finally {await next.close();}
 });
 
+test('reconnection asks once, distinguishes manual checks and never writes on cancellation',async()=>{
+    const {root}=fixture(), folder={uri:{scheme:'file',fsPath:root}}, prompts=[];
+    let state={uncertain:true,generation:1,needsReview:false}, transaction, answer, attempts=0;
+    const registry={join:async()=>{},onTransaction:handler=>{transaction=handler;},state:()=>state,
+        resolveStale:async()=>{attempts++;state={eligible:true,generation:2,uncertain:false};}};
+    const vscode={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(){}},
+        commands:{registerCommand(){}},window:{showWarningMessage:async(...args)=>{prompts.push(args);return answer;}}};
+    const sandbox={module:{exports:{}},require:name=>name==='vscode'?vscode:require(name)};
+    require('node:vm').runInNewContext(fs.readFileSync(require.resolve('./review_host_bridge'),'utf8'),sandbox);
+    await sandbox.module.exports.activate({subscriptions:[]},async()=>registry);
+    const recover=()=>transaction({root,management:true,method:'recover'});
+    assert.equal((await recover()).status,'cancelled');assert.equal(attempts,0);
+    assert.equal(prompts[0][1].detail,root);assert.equal(prompts[0][1].modal,true);
+    state.needsReview=true;answer='重新连接';
+    assert.equal((await recover()).status,'completed');assert.equal(attempts,1);
+    assert.match(prompts[1][1].detail,/关闭.*审核窗口.*已保存/);
+    assert.equal((await recover()).status,'not_needed');assert.equal(prompts.length,2);
+});
+
+test('a disconnected window that ends before reconnection releases its lease',async()=>{
+    const f=fixture(),key=process.platform==='win32'?fs.realpathSync(f.root).toLowerCase():fs.realpathSync(f.root);
+    const {port,close}=await require('./review_host_lifetime').openLifetime();
+    const child=await promisify(execFile)(process.execPath,['-e','console.log(process.pid)']);
+    fs.writeFileSync(f.journal,JSON.stringify({[key]:{leases:[{pid:Number(child.stdout),port}],unknown:false}}),'utf8');
+    const host=await openRegistry(f.pipe,f.journal);
+    try {
+        try {await host.join([f.root]);assert.equal(host.state(f.root).uncertain,true);assert.equal(host.state(f.root).needsReview,false);}
+        finally {await close();}
+        await host.resolveStale(f.root);assert.equal(host.state(f.root).eligible,true);
+        await host.acquire(f.root);
+    } finally {await host.close();}
+});
+
 test('legacy registration requires manual review once before recording a lifetime', async () => {
     const f = fixture(), key = process.platform === 'win32' ? fs.realpathSync(f.root).toLowerCase() : fs.realpathSync(f.root);
     fs.writeFileSync(f.journal, JSON.stringify({[key]:true}));
     const host = await openRegistry(f.pipe, f.journal); await host.join([f.root]);
     await assert.rejects(host.acquire(f.root), /资格已失效/);
+    assert.equal(host.state(f.root).needsReview,true);
     await host.resolveStale(f.root); await host.acquire(f.root);
     const saved = JSON.parse(fs.readFileSync(f.journal,'utf8'))[key];
     assert.equal(saved.leases.length, 1); assert.equal(saved.leases[0].pid, process.pid);

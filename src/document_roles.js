@@ -127,10 +127,6 @@ function activate(context, vscode = require('vscode'), execute = run) {
                 if(!Array.isArray(requestedPlan.files)||requestedPlan.previous_owner!==data.owner||requestedPlan.revision!==data.revision||!isDeepStrictEqual(requestedPlan.structure,data.structure)||!isDeepStrictEqual(requestedPlan.previous_files,data.files))
                     throw new Error('文件角色预览已过期或不完整；请重新读取后确认。');
                 validateEntries(data,requestedPlan.files);
-                const action = '确认保存';
-                const plan = requestedPlan.files.map(item=>`${item.file}：${item.roles.join('、')}；编译入口 ${item.root||'不编译'}`).join('\n');
-                const answer=await vscode.window.showWarningMessage(`请确认将论文文件角色保存为以下内容：\n项目：${repo}\n${plan}`,{modal:true},action);
-                if(answer!==action)return {status:'cancelled',saved:false};
                 selections=Object.fromEntries(Object.keys(PRIMARY).map(role=>[role,requestedPlan.files.filter(item=>item.roles.includes(role)).map(({file,root})=>({file,root}))]));
             } else {
                 const panel = vscode.window.createWebviewPanel('texscholarFileRoles', '论文文件角色', vscode.ViewColumn.One, {enableScripts:true});
@@ -153,10 +149,10 @@ function activate(context, vscode = require('vscode'), execute = run) {
             const owner_sha256=crypto.createHash('sha256').update(raw).digest('hex');
             if(requestedPlan&&owner_sha256!==requestedPlan.owner_sha256)throw new Error('确认期间拥有文件已变化；请重新读取，未保存角色。');
             const spec={owner:ownerChoice.file,previous_owner:data.owner,previous_files:data.files,owner_sha256,structure:data.structure,files:entries,revision:data.revision};
-            if (requestedPlan && !isDeepStrictEqual(spec,requestedPlan)) throw new Error('确认后的角色方案与预览不一致；未保存。');
+            if (requestedPlan && !isDeepStrictEqual(spec,requestedPlan)) throw new Error('文件角色与提交方案不一致；未保存。');
             const result = persistConfirmed ? await persistConfirmed(spec) : await call(vscode, repo, 'save', spec, execute, context.globalStorageUri?.fsPath);
             notifications.delete(repo);
-            vscode.window.showInformationMessage('论文文件角色已保存。');
+            if (!requestedPlan) vscode.window.showInformationMessage('论文文件角色已保存。');
             return result;
         } finally {prompting = false;}
     }

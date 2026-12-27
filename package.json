@@ -2,7 +2,7 @@
   "name": "latex-writing-tools",
   "displayName": "TeXScholar · 本地论文写作与审核",
   "publisher": "local-research",
-  "version": "0.12.7",
+  "version": "0.12.8",
   "description": "本地 LaTeX 写作、逐处审核、批注返修、完整审核 PDF 与私有 GitHub 备份；自动配置，适配 Windows 11 / macOS。",
   "license": "MIT",
   "engines": {
@@ -477,7 +477,7 @@
       },
       {
         "command": "localLatex.confirmLibraryChange",
-        "title": "确认资源库变更",
+        "title": "应用资源库变更",
         "category": "TeXScholar"
       },
       {
@@ -752,10 +752,10 @@
       "properties": {
         "localLatex.feedbackHandoffDestination": {
           "type": "string",
-          "enum": ["ask", "codex", "manual"],
-          "enumItemLabels": ["每次询问", "加入当前 Codex 输入区", "打开附件，手动加入其他 Agent"],
-          "enumDescriptions": ["每次交接批注时选择目的地", "只加入当前 Codex 输入区，由作者检查并自行发送", "打开附件，供作者手动加入其他 Agent"],
-          "default": "ask",
+          "enum": ["auto", "ask", "codex", "manual"],
+          "enumItemLabels": ["自动选择", "每次询问", "加入当前 Codex 输入区", "打开附件，手动加入其他 Agent"],
+          "enumDescriptions": ["加入当前 Codex 输入区，不可用时打开本地附件", "每次交接批注时选择目的地", "只加入当前 Codex 输入区，由作者检查并自行发送", "打开附件，供作者手动加入其他 Agent"],
+          "default": "auto",
           "scope": "application",
           "markdownDescription": "批注交接默认目的地（用户级设置）。只准备上下文，不自动向模型发送；仅影响批注交接。"
         },

@@ -297,10 +297,10 @@ test('writing mode and optional template references belong only to the selected 
         getText:()=> '已写\n\n原文', offsetAt:x=>x}, selection:{start:4,end:4,isEmpty:true}};
     const context = {globalState:{get:()=>undefined}};
     const roles = async()=>({status:'confirmed',files:[{file:'main.tex',roles:['manuscript']}]});
-    let picks, preview;
+    let picks;
     const vscode = {RelativePattern:class {}, commands:{getCommands:async()=>[]},
         workspace:{workspaceFolders:[folder],getWorkspaceFolder:()=>folder,findFiles:async()=>['main.tex']},
-        window:{activeTextEditor:editor, showInformationMessage:async text=>{preview=text; return '确认加入';},
+        window:{activeTextEditor:editor, showInformationMessage:async()=>assert.fail('unexpected confirmation'),
             showInputBox:async()=> '3', showQuickPick:async choices=>{
                 const key = picks.shift();
                 return key === undefined ? choices[0] : choices.find(item=>item.id===key || item.label===key);
@@ -310,11 +310,11 @@ test('writing mode and optional template references belong only to the selected 
     const draft = await chooseTask(context,vscode,roles);
     assert.deepEqual(draft.readRequest,{project:'/paper',mode:'draft',projection:'compact',draft:{profile:'method_experiment'},
         scopes:[{file:'main.tex',quote:'',left:'已写\n\n',right:'原文'}]});
-    assert.match(preview,/当前光标位置/);
+    assert.equal(draft.readRequest.scopes[0].quote,'');
     assert.match(await packet(draft),/prepare_block.*render_draft.*submit_options.*sentences/);
     picks = ['revise','candidate','参考模板'];
     const rework = await chooseTask(context,vscode,roles);
-    assert.match(preview,/参考局部模板.*[\s\S]*待审候选编号：3/);
+    assert.equal(rework.taskKind,'revise');
     assert.deepEqual(rework.readRequest,{project:'/paper',mode:'revise',projection:'compact',ids:['3'],reference_templates:true});
     editor.selection = {start:4,end:6,isEmpty:false};
     picks = ['revise','selection'];
@@ -348,20 +348,18 @@ test('task choices retain exact selection, project identity and distinct instruc
     const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};
     const editor = {document:{uri:{scheme:'file', fsPath:'/paper/main.tex'}, languageId:'latex', getText:() => '原文内容', offsetAt:x => x},
         selection:{start:0, end:2, isEmpty:false}};
-    let picks = [], preview = '';
+    let picks = [];
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:() => folder, findFiles:async () => ['main.tex']},
         commands:{getCommands:async () => ['chatgpt.addFileToThread'], executeCommand:async (...args) => {assert.deepEqual(args,['localLatex.prepareResponseFromAssistant','/paper',true]);return {goal:'问题 Q2 · 正文待处理',preview:'Q2 · 正文待处理\nExact question.',readRequest:{project:'/paper',ids:['2'],scopes:[{file:'review.tex',quote:'Exact question.',question_id:'Q2'}]},verify:async()=>{}};}},
         window:{activeTextEditor:editor, showQuickPick:async (choices, config) => {if (config?.title==='选择 Agent 交接方式') return choices[0]; if (choices[0].edit === false) return choices[0]; const id = picks.shift(); return choices.find(c => c.id === id);},
-            showInputBox:async () => '', showInformationMessage:async value => {if (value === '核对本论文文件角色') return '使用现有角色'; preview=value; return '确认加入';}}};
+            showInputBox:async () => '', showInformationMessage:async()=>assert.fail('unexpected confirmation')}};
     const context = {globalState:{get:() => undefined}};
     const readRoles = async () => ({status:'confirmed',authority:'paper',files:[{file:'main.tex',roles:['manuscript'],root:'main.tex'}]});
     picks = ['polish','selection'];
     const polish = await chooseTask(context, vscode, readRoles);
     assert.equal(polish.readRequest.scopes[0].quote, '原文');
-    assert(preview.includes('/paper/main.tex') || preview.includes('main.tex'));
-    assert(preview.includes('保留原意'));
-    assert(preview.includes('选中原文：\n原文'));
-    assert(!/read_context|expected_plugin_version|"scopes"/.test(preview));
+    assert.equal(polish.readRequest.scopes[0].file,'main.tex');
+    assert.match(polish.goal,/保留原意/);
     const packet = await taskRequest(polish.goal, polish.roots, false, undefined, polish.readRequest, polish.taskKind);
     assert(packet.includes('read_context') && packet.includes('expected_plugin_version') && packet.includes('"quote":"原文"'));
     assert(packet.includes('sci-paper-writing') && packet.includes('rules_receipt') && packet.includes('读取不授权修改正文'));
@@ -380,7 +378,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     picks = ['new-paper'];
     const newPaper = await chooseTask(context, vscode, readRoles);
     assert.deepEqual(newPaper.readRequest, {project:'/paper',ids:[],files:['main.tex']});
-    assert.match(preview,/保留模板结构/);assert.doesNotMatch(preview,/prepare_block|kind=slot/);
+    assert.match(newPaper.goal,/保留模板/);
     const newPacket = await taskRequest(newPaper.goal,newPaper.roots,false,undefined,newPaper.readRequest,newPaper.taskKind);
     assert.match(newPacket,/mode=draft.*render_draft.*context_revision.*sentences/);
     for (const text of ['prepare_block','kind=slot','before=""','propose_options/submit_options','writing_guidance','不自动接收','模板导言区','unsupported','人工保存','章节安排']) assert(newPacket.includes(text),text);
@@ -394,7 +392,7 @@ test('task choices retain exact selection, project identity and distinct instruc
     picks = ['polish','chooseFile'];
     const multi = await chooseTask(context, vscode, async () => ({status:'confirmed',authority:'paper',files:[
         {file:'main.tex',roles:['manuscript'],root:'main.tex'}, {file:'reply.tex',roles:['response'],root:null}]}));
-    assert.match(preview, /reply\.tex：回复信/);
+    assert.deepEqual(multi.roles.files[1].roles,['response']);
     assert.deepEqual(multi.readRequest.files, ['main.tex','reply.tex']);
     assert((await taskRequest(multi.goal, multi.roots, false, undefined, multi.readRequest, multi.taskKind, undefined, multi.roles)).includes('reply.tex'));
     vscode.workspace.findFiles = oldFind; vscode.window.showQuickPick = oldPick;
@@ -403,7 +401,8 @@ test('task choices retain exact selection, project identity and distinct instruc
     vscode.window.showInputBox = async () => '请讨论局限';
     picks = ['response'];
     const response = await chooseTask(context, vscode, readRoles);
-    assert.match(response.goal,/问题 Q2/);assert.deepEqual(response.readRequest.ids,['2']);assert.match(preview,/精确问题与阶段：\nQ2 · 正文待处理\nExact question\./);assert.doesNotMatch(preview,/undefined/);
+    assert.match(response.goal,/问题 Q2 · 正文待处理/);assert.deepEqual(response.readRequest.ids,['2']);
+    assert.equal(response.readRequest.scopes[0].quote,'Exact question.');
     for (const id of ['rewrite','selection','custom']) {
         picks = id === 'selection' ? [id] : [id,'later'];
         const value = await chooseTask(context, vscode, readRoles);
@@ -423,16 +422,16 @@ test('read-only tasks accept explicit project text selections without confirming
     const folder = {name:'paper', uri:{scheme:'file', fsPath:'/paper'}};
     const editor = {document:{uri:{scheme:'file', fsPath:'/paper/reviewer.md'}, languageId:'markdown', getText:()=>'前文 审稿意见 后文', offsetAt:x=>x},
         selection:{start:3,end:7,isEmpty:false}};
-    let picks, preview, confirmations = 0;
+    let picks, confirmations = 0;
     const vscode = {RelativePattern:class {}, workspace:{workspaceFolders:[folder], getWorkspaceFolder:()=>folder, findFiles:async()=>['main.tex']},
         commands:{getCommands:async()=>[], executeCommand:async()=>{throw Error('must not confirm roles');}},
         window:{activeTextEditor:editor, showQuickPick:async (choices,config)=>{if (config?.title==='选择 Agent 交接方式') return choices[0]; if (choices[0].edit === false) return choices[0]; const id=picks.shift(); return choices.find(c=>c.id===id);},
-            showInformationMessage:async value=>{if (value === '核对本论文文件角色') {confirmations++; return undefined;} preview=value; return '确认加入';}}};
+            showInformationMessage:async value=>{if (value === '核对本论文文件角色') {confirmations++; return undefined;} assert.fail('unexpected confirmation');}}};
     const context={globalState:{get:()=>undefined}}, roles=async()=>({status:'unconfirmed',authority:null,files:[]});
     picks=['selection'];
     const selected=await chooseTask(context,vscode,roles);
     assert.equal(selected.readRequest.scopes[0].quote,'审稿意见');
-    assert.match(preview,/文件角色：未确认/);
+    assert.equal(selected.roles.status,'unconfirmed');
     picks=['discuss','selection'];
     assert.equal((await chooseTask(context,vscode,roles)).readRequest.scopes[0].file,'reviewer.md');
     assert.equal(confirmations,0);

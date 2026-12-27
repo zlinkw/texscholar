@@ -81,7 +81,8 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
         function state(root) {
             const entry = projects.get(root);
             return {eligible: !!entry && !resetReservations.has(root) && !entry.uncertain && !entry.pending.size && entry.members.size === 1,
-                    resetting:resetReservations.has(root), uncertain: entry?.uncertain, generation: entry?.generation};
+                    resetting:resetReservations.has(root), uncertain: entry?.uncertain, generation: entry?.generation,
+                    needsReview: !!(entry?.legacy || entry?.unknown)};
         }
         function broadcast(root) {
             const entry = projects.get(root);
@@ -306,16 +307,23 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
                     send(socket,{id:message.id,ok:true});
                 } else if (message.type === 'resolve-stale') {
                     const root = canonical(message.root), entry = projects.get(root);
-                    if (entry && !entry.legacy) await refresh(root, entry);
+                    if (entry && !entry.legacy) {
+                        const wasUncertain=entry.uncertain;
+                        await refresh(root, entry);
+                        if (wasUncertain && joined && roots.has(root) && !socket.destroyed && state(root).eligible) {
+                            broadcast(root);
+                            return send(socket,{id:message.id,ok:true,generation:entry.generation});
+                        }
+                    }
                     if (entry?.legacy) {
                         const connected = new Set(entry.connections.values());
                         for (const lease of entry.leases) {
-                            if (!connected.has(lease) && await isLive(lease)) throw new Error('仍有存活宿主；未恢复写入。');
+                            if (!connected.has(lease) && await isLive(lease)) throw new Error('仍有存活宿主。请关闭此项目的其他审核窗口后重试。');
                         }
                     }
                     if (socket.destroyed) throw new Error('宿主资格已变化；未恢复写入。');
                     if (!joined || !roots.has(root) || !entry?.uncertain || (!entry.legacy && (!entry.unknown || entry.leases.length !== entry.connections.size)) || entry.pending.size || entry.members.size !== 1)
-                        throw new Error('宿主状态不满足人工核对条件；未恢复写入。');
+                        throw new Error('不满足人工核对条件。请关闭其他审核窗口，等当前写入结束后重试。');
                     resetReservations.delete(root);
                     entry.legacy = false; entry.unknown = false; entry.leases = [lifetime]; record(root, saved(entry));
                     entry.uncertain = false; entry.generation++; broadcast(root);

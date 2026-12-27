@@ -58,7 +58,6 @@ async function execute(vscode, context, root, operation, hasAuthority) {
         const actions=require('./editor_actions.json');
         if (!Object.hasOwn(actions,operation.button)) throw new Error('不支持的编辑器操作。');
         const command='localLatex.'+actions[operation.button];
-        const title=require('../package.json').contributes.commands.find(item=>item.command===command).title;
         const editor=vscode.window.activeTextEditor, version=editor?.document.version;
         const selection=editor?.selection;
         const tab=vscode.window.tabGroups?.activeTabGroup.activeTab;
@@ -77,9 +76,6 @@ async function execute(vscode, context, root, operation, hasAuthority) {
         };
         check();
         const items=operation.button.endsWith('_checked') ? await checked() : undefined;
-        const choice=await vscode.window.showQuickPick([{label:'取消'},{label:'执行 · '+title,run:true}],
-            {title:'MCP 请求使用当前窗口的按钮',placeHolder:items ? '已勾选 '+items.map(item=>item.id).join('、')+' · '+root : editor?.document.uri.fsPath||root});
-        if (!choice?.run) return {status:'cancelled'};
         if (items && !isDeepStrictEqual(items,await checked())) throw new Error('勾选的审核项已变化，请重新确认。');
         check();
         const result=await vscode.commands.executeCommand(command);
@@ -90,8 +86,13 @@ async function execute(vscode, context, root, operation, hasAuthority) {
         return require('./library_review').confirm(vscode,context,operation.proposal_id,hasAuthority);
     if (operation.action === 'confirm_term_patch') {
         if (!hasAuthority()) throw new Error('审核宿主资格已失效。');
-        const accepted = await require('./library_review').approve(vscode, '请核对本篇术语变更 ' + root, operation.changes);
-        return {status:accepted && hasAuthority() ? 'confirmed' : 'cancelled'};
+        const changes=operation.changes;
+        const diff=Array.isArray(changes) ? changes : changes.before
+            .filter(row=>row.id && !changes.after.some(next=>next.id===row.id))
+            .map(before=>({id:before.id,before,after:null}));
+        if (!await require('./library_review').confirmDeletions(vscode,'本篇术语库 · '+root,diff)) return {status:'cancelled'};
+        if (!vscode.workspace.isTrusted || !hasAuthority()) throw new Error('审核宿主资格已失效。');
+        return {status:'confirmed'};
     }
     if(operation.action==='task_materials'){
         if(!hasAuthority())throw new Error('审核宿主资格已失效；任务材料未读取或更改。');

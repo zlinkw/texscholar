@@ -629,15 +629,9 @@ function activate(context, vscode = require('vscode')) {
         const categories = ['正文修改','回复信修改','正文与回复共同修改','其他修改','自定义说明'];
         const selected = await vscode.window.showQuickPick(categories, {title:'选择本次备份说明', placeHolder:'说明本次实际修改，不代表接收候选'});
         if (!selected) return;
-        let detail = '';
-        if (selected === '自定义说明') detail = await vscode.window.showInputBox({title:'填写备份说明', validateInput:value => value.trim() ? undefined : '请填写实际修改说明。'});
-        else {
-            const extra = await vscode.window.showQuickPick(['无需补充，继续','补充说明'], {title:'是否补充本次备份内容'});
-            if (!extra) return;
-            if (extra === '补充说明') detail = await vscode.window.showInputBox({title:'补充备份说明'});
-        }
-        if (detail === undefined) return;
-        return selected === '自定义说明' ? detail.trim() : [selected, detail.trim()].filter(Boolean).join('：');
+        if (selected !== '自定义说明') return selected;
+        const detail = await vscode.window.showInputBox({title:'填写备份说明', validateInput:value => value.trim() ? undefined : '请填写实际修改说明。'});
+        return detail?.trim();
     }
     function dirtyIn(folder) {
         return vscode.workspace.textDocuments.filter(doc => doc.uri.scheme === 'file' && doc.isDirty && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString());
@@ -682,7 +676,6 @@ function activate(context, vscode = require('vscode')) {
         if (!selected) return {status:'cancelled'};
         const note = request?.purpose?.trim() || await purpose();
         if (note === undefined || !note) return {status:'cancelled'};
-        if (await vscode.window.showWarningMessage('将保存所选文件，并备份此项目已接收成果及已保存的手动修改；推送成功后精简已完结记录。', {modal:true}, '继续备份') !== '继续备份') return {status:'cancelled'};
         await saveSelected(folder, selected.map(item => item.label), versions);
         const cfg = vscode.workspace.getConfiguration('localLatex');
         const result = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'备份已接收成果及手动修改，推送成功后精简已完结记录'},() => finishReview(folder.uri.fsPath,state,
@@ -827,7 +820,6 @@ function activate(context, vscode = require('vscode')) {
             const state = '.codex-review/state.json';
             if (target?.owner && target.owner!==state) throw new Error('审核状态已变化，请重新打开审核页。');
             const output=request ? vscode.Uri.file(request.destination) : await vscode.window.showSaveDialog({title:'选择新的私有审核快照文件',filters:{'ZIP':['zip']},saveLabel:'导出快照'}); if (!output) return {status:'cancelled'};
-            if (await vscode.window.showWarningMessage('快照包含论文、候选和批注等私有审核数据，保存到：'+output.fsPath,{modal:true},'导出快照')!=='导出快照') return {status:'cancelled'};
             const cfg=vscode.workspace.getConfiguration('localLatex');
             const result=JSON.parse(await run(cfg.get('pythonPath','python'),['-X','utf8',path.join(__dirname,'review_archive.py'),'--git',cfg.get('gitPath','git'),'snapshot','--repo',folder.uri.fsPath,'--state',state,'--output',output.fsPath],folder.uri.fsPath));
             if (vscode.workspace.textDocuments.some(doc=>doc.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString()===folder.uri.toString() && (doc.isDirty || versions.has(doc.uri.toString()) && versions.get(doc.uri.toString())!==doc.version)))
@@ -839,7 +831,6 @@ function activate(context, vscode = require('vscode')) {
     async function restoreReviewSnapshot(request) {
             const input=request ? [vscode.Uri.file(request.archive)] : await vscode.window.showOpenDialog({title:'选择私有审核快照',canSelectMany:false,filters:{'ZIP':['zip']}}); if (!input?.length) return {status:'cancelled'};
             const destination=request ? vscode.Uri.file(request.destination) : await vscode.window.showSaveDialog({title:'选择尚不存在的恢复目录',saveLabel:'恢复到新目录'}); if (!destination) return {status:'cancelled'};
-            if (await vscode.window.showWarningMessage('将私有审核快照 '+input[0].fsPath+' 恢复到新目录：'+destination.fsPath,{modal:true},'恢复到新目录')!=='恢复到新目录') return {status:'cancelled'};
             const cfg=vscode.workspace.getConfiguration('localLatex');
             const result=JSON.parse(await run(cfg.get('pythonPath','python'),['-X','utf8',path.join(__dirname,'review_archive.py'),'--git',cfg.get('gitPath','git'),'restore','--archive',input[0].fsPath,'--destination',destination.fsPath],path.dirname(destination.fsPath)));
             if (!request && await vscode.window.showInformationMessage('审核快照已恢复：'+result.restored+'；请在新目录核对，原项目未覆盖。','在新窗口打开')==='在新窗口打开')
@@ -870,12 +861,8 @@ function activate(context, vscode = require('vscode')) {
         const notFound=request.files.filter(name=>!available.has(name)&&!dirtyNames.includes(name));
         if(notFound.length)throw new Error('备份文件在当前项目没有已保存或未保存的修改：'+notFound.join(', '));
         const selectedNames=[...new Set([...request.files])];
-        const decision=await vscode.window.showWarningMessage(
-            `请确认 Git 备份范围和目的。\n项目：${canonical}\n文件：${selectedNames.join(', ')}\n目的：${request.purpose.trim()}\n将按现有项目流程提交所选修改，并同步已存在的本地提交到已配置的 origin/master。`,
-            {modal:true},'确认 Git 备份');
-        if(decision!=='确认 Git 备份')return {status:'cancelled',files:selectedNames};
         if(await run(git,['--no-optional-locks','status','--porcelain=v1','-z','--untracked-files=all'],canonical)!==raw)
-            throw new Error('确认期间 Git 状态变化，请重新读取；未保存或提交。');
+            throw new Error('备份前 Git 状态变化，请重新读取；未保存或提交。');
         await saveSelected(folder,selectedNames,versions);
         const plan=await inspectBackup(canonical,{git,gh:cfg.get('ghPath','gh'),allowOtherStaged:true});
         const chosen=plan.entries.filter(entry=>entry.files.every(name=>requested.has(name)));
@@ -894,10 +881,6 @@ function activate(context, vscode = require('vscode')) {
         if (!folder) return {status:'cancelled'};
         const sidecar=path.join(root,'.codex-review','state.json');
         if(request.owner!=='.codex-review/state.json'||!fs.existsSync(sidecar))throw new Error('审核状态已变化，请重新读取。');
-        const dirtyNames=dirtyIn(folder).map(doc=>path.relative(root,doc.uri.fsPath).split(path.sep).join('/')).filter(paperPath);
-        const choice=await vscode.window.showWarningMessage(`请确认检查点范围。\n项目：${root}\n审核状态：${request.owner}\n目的：${request.purpose.trim()}\n已保存成果、未备份接收和手动修改将由原检查点流程核对。${dirtyNames.length?' 未保存文件不会自动纳入，请先通过明确流程保存。':''}`,
-            {modal:true},'确认备份已接收成果');
-        if(choice!=='确认备份已接收成果')return {status:'cancelled'};
         const cfg=vscode.workspace.getConfiguration('localLatex',folder.uri);
         const result=await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'备份已接收成果并同步私有 GitHub'},()=>finishReview(root,request.owner,
             {git:cfg.get('gitPath','git'),gh:cfg.get('ghPath','gh'),python:cfg.get('pythonPath','python')},request.purpose.trim()));
@@ -937,12 +920,11 @@ function activate(context, vscode = require('vscode')) {
                 if (paperPath(file) && !entries.some(row => row.files.includes(file))) entries.push({status:'未保存', file, files:[file]});
             }
             const versions = new Map(dirtyIn(folder).map(doc => [doc.uri.toString(),doc.version]));
-            const picked = entries.length ? await vscode.window.showQuickPick(entries.map(entry => ({label:entry.status+' '+entry.file,picked:true,entry})),{canPickMany:true,placeHolder:'选择备份文件；所选未保存文件将在确认后保存'}) : [];
+            const picked = entries.length ? await vscode.window.showQuickPick(entries.map(entry => ({label:entry.status+' '+entry.file,picked:true,entry})),{canPickMany:true,placeHolder:'选择备份文件；所选未保存文件将同时保存'}) : [];
             if (!picked) return;
             if (picked.some(item => item.entry.status !== '未保存' && ![' ', '?'].includes(item.entry.status[0]))) throw new Error('所选文件已有手动暂存；请先处理该文件的暂存，未保存或覆盖。');
             const note = await purpose();
             if (note === undefined) return;
-            if (await vscode.window.showWarningMessage('将保存并备份所选文件，并推送已有本地提交到已配置的私有 GitHub。', {modal:true}, '继续备份') !== '继续备份') return;
             if (await run(git,['--no-optional-locks','status','--porcelain=v1','-z','--untracked-files=all'],root) !== raw) throw new Error('选择后 Git 状态变化，请重新核对；未保存文件。');
             await saveSelected(folder, picked.flatMap(x => x.entry.files), versions);
             const plan = await inspectBackup(root,{git,gh:cfg.get('ghPath','gh'),allowOtherStaged:true});

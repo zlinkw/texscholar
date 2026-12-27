@@ -290,8 +290,8 @@ def dispatch(server, name, args, version):
             'query':'Omit kind for revision. Filter by ids, q, fields, limit, cursor. kind=proposal lists pending and stale proposals. proposal_id for diff, operation_id for status.',
             'propose':'action=propose, scope, expected_revision, unique operation_id, changes [{kind,id,op?:upsert|delete|reset,batch_group?,...full record}]. To subset instead pass proposal_id with include_groups or exclude_ids and a new operation_id.',
             'file':'Instead of changes, pass changes_file with one JSON array filename placed by the maintainer in the selected library inbox.',
-            'confirm':'action=request_apply, scope, proposal_id and registered project, or confirm the ID in VS Code. Never assume author consent.',
-            'project':'action=patch, project, scope=project, expected_revision, changes [{id,entry? (legacy row),preferred?,meaning?,concept?,parents?,forms?:{name:text},...}]. Requires host confirmation.',
+            'confirm':'action=request_apply, scope, proposal_id and registered project, or apply the ID in VS Code. Deletions prompt before applying.',
+            'project':'action=patch, project, scope=project, expected_revision, changes [{id,entry? (legacy row),preferred?,meaning?,concept?,parents?,forms?:{name:text},...}]. Deletions prompt before applying.',
             'records':{'profile':'name','slot':'profile, section, group, role, order?',
                 'variant':'profile, slot, parent?, group?, text with {field} on leaves, fields:{field:{type,concept?,form?,choices?}}, when?, requires?, defines?',
                 'link':'profile, from_slot, to_slot, from_id, to_id (leaf/group/*), rule allow|prefer|deny, when?',
@@ -320,7 +320,7 @@ def dispatch(server, name, args, version):
         if result['status'] != 'pending':
             result.pop('changes')
             return result
-        return {'status':'needs_confirmation','proposal_id':proposal,'next':'在资源库与逐句起稿的提案审批中核对并确认。'}
+        return {'status':'needs_confirmation','proposal_id':proposal,'next':'在资源库的提案管理中应用，或指定已登记的项目。'}
     root, _ = server.project(args['project'])
     return ask_host(root, {'action':'confirm_library_change','proposal_id':proposal})
 

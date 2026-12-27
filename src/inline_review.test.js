@@ -198,7 +198,7 @@ function hostFixture({tex = true, state = true, sidecar = state, autoPDF = true,
             createTextEditorDecorationType: disposable, registerUriHandler: disposable, onDidChangeActiveTextEditor: f => {activeEditorHandler = f; return disposable();},
             onDidChangeTextEditorSelection: f => {selectionHandler = f; return disposable();},
             async showTextDocument(target, options) {calls.push(['showTextDocument', target, options]); return editor;},
-            withProgress: async (_, action) => action({}, {isCancellationRequested:false,onCancellationRequested:disposable}), showInformationMessage: m => notices.push(m), showOpenDialog:async()=>undefined, showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
+            withProgress: async (_, action) => action({}, {isCancellationRequested:false,onCancellationRequested:disposable}), setStatusBarMessage: m => notices.push(m), showInformationMessage: m => notices.push(m), showOpenDialog:async()=>undefined, showQuickPick: async (choices, options) => options?.canPickMany ? choices.slice(0,1) : choices[0],
             showWarningMessage: async m => {notices.push(m);}, showErrorMessage: m => notices.push(m)},
         workspace: {isTrusted: true, workspaceFolders: [{uri: uri(root)}], textDocuments: [document],
             getWorkspaceFolder: () => ({uri: uri(root)}),
@@ -816,7 +816,10 @@ test('clicking a review row keeps its highlight and opens the verified card with
     assert.equal(f.ui.workbench.active.id,'2');
     assert.deepEqual(f.backendCalls.slice(backendStart),[]);
     await f.receive({type:'dirty',instance:'rows',id:'2',version:'v1',dirty:true,noteDirty:false});
-    await f.navigate(first);
+    const switching=f.navigate(first);
+    await waitUntil(()=>f.packets.some(m=>m.type==='switchDraft'));
+    await f.receive({type:'switchDraft',instance:'rows',token:f.packets.findLast(m=>m.type==='switchDraft').token,answer:'stay'});
+    await switching;
     assert.equal(f.ui.workbench.active.id,'2','cancelling the switch leaves the loaded card active');
     assert.equal(f.ui.reviewList.selection[0].id,second.id);
 });
@@ -929,7 +932,7 @@ test('repair actions retain the explicitly selected editor across webview focus 
     f.activeEditor(f.editor); f.activeEditor(undefined);
     f.relocationHook=async ()=>{f.document.version=2;return {changed:true,previous_file:'paper.tex',file:'paper.tex',ids:['1']};};
     f.vscode.window.showQuickPick=async choices=>choices[0];
-    f.vscode.window.showWarningMessage=async ()=> '确认修复';
+    f.vscode.window.showWarningMessage=async()=>assert.fail('unexpected confirmation');
     await f.receive({type:'repairBlock',instance:'page',id:'1',version:'v1'});
     assert.equal(f.backendCalls.filter(call=>call.args.includes('reassociate-block')).length,2,'changed source cannot be committed after preview');
     f.document.version=1;
@@ -961,7 +964,11 @@ test('workbench follows selected project without mixing matching item ids', asyn
     f.inspectHook=(cwd)=>{const data=structuredClone(f.data);if(cwd===other){data.options[0].after='Other project option';data.candidate='Other project option';}return data;};
     await f.ui.open();await f.receive({type:'ready',instance:'page'});assert.equal(f.ui.workbench.active.repo,f.root);
     await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,state:{c:f.ui.workbench.active,drafts:{A:'unsaved'}}});
-    f.vscode.window.activeTextEditor=editorB;await f.ui.open();assert.equal(f.ui.workbench.active.repo,f.root);assert.equal(f.ui.records.get('1').c.repo,f.root);
+    f.vscode.window.activeTextEditor=editorB;
+    const switchProject=f.ui.open();
+    await waitUntil(()=>f.packets.some(m=>m.type==='switchDraft'));
+    await f.receive({type:'switchDraft',instance:'page',token:f.packets.findLast(m=>m.type==='switchDraft').token,answer:'stay'});
+    await switchProject;assert.equal(f.ui.workbench.active.repo,f.root);assert.equal(f.ui.records.get('1').c.repo,f.root);
     await f.receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:false,state:{c:f.ui.workbench.active,drafts:{}}});
     f.vscode.window.activeTextEditor=editorB;await f.handlers.get('localLatex.openReviewList')();
     assert.equal(f.ui.workbench.active.repo,other);assert.equal(f.packets.findLast(m=>m.type==='content').options[0].after,'Other project option');
@@ -1448,18 +1455,17 @@ test('MCP opens only an exact editor review identity without PDF follow', async 
     assert.equal(compiled.status,'completed');assert(compiled.pdf.endsWith('.pdf'));
 });
 
-test('MCP review decisions require author confirmation and return the durable result', async () => {
+test('MCP review decisions validate exact targets without prompting and return the durable result', async () => {
     for (const method of ['accept','reject']) {
         const f=hostFixture({autoPDF:false});await f.ui.ready;
         const {execute}=require('./plugin_control');
         const listed=await execute(f.vscode,f.context,f.root,{action:'review',method:'list'});
         const target={owner:listed.owner,session:listed.session,id:listed.items[0].id,version:listed.items[0].version};
         const operation={action:'review',method,target,option:'A'};
-        f.vscode.window.showWarningMessage=async()=>undefined;
-        assert.equal((await execute(f.vscode,f.context,f.root,operation)).status,'cancelled');
+        f.vscode.window.showWarningMessage=async()=>assert.fail('unexpected confirmation');
+        await assert.rejects(execute(f.vscode,f.context,f.root,{...operation,target:{...target,version:'stale'}}),/版本/);
         assert.equal(f.edit.status,'pending');
-        f.vscode.window.showWarningMessage=async(_message,_options,choice)=>choice;
-        const saved=await execute(f.vscode,f.context,f.root,operation);
+        const saved=await execute(f.vscode,f.context,f.root,operation,()=>true);
         assert.equal(saved.decision,method==='accept'?'accepted':'rejected');
         assert.equal(f.edit.status,saved.decision);
     }
@@ -2329,18 +2335,15 @@ test('a conflict-shaped unknown error never causes an automatic second write',as
     assert.equal(f.rows().length,0);f.context.subscriptions.forEach(item=>item.dispose());
 });
 
-test('MCP confirms checked IDs and refuses a changed selection before dispatch',async t=>{
+test('MCP checks checked IDs and refuses a changed selection before dispatch',async t=>{
     const f=hostFixture({sidecar:true,autoPDF:false});await f.ui.ready;
     t.after(()=>f.context.subscriptions.forEach(item=>item.dispose()));
     f.allCards['2']=structuredClone(f.data);await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const rows=f.rows()[0].children.filter(row=>row.reviewTarget);
     f.vscode.window.activeTextEditor=undefined;
     f.check([[rows[0],1]]);
-    f.vscode.window.showQuickPick=async (choices,options)=>{
-        assert.match(options.placeHolder,/已勾选 1 ·/);
-        f.check([[rows[0],0],[rows[1],1]]);
-        return choices[1];
-    };
+    f.vscode.window.showQuickPick=async()=>assert.fail('unexpected confirmation');
+    queueMicrotask(()=>f.check([[rows[0],0],[rows[1],1]]));
     await assert.rejects(require('./plugin_control').execute(f.vscode,f.context,f.root,
         {action:'request_editor_action',button:'reject_checked'},()=>true),/勾选的审核项已变化/);
     assert(!f.calls.some(([id])=>id==='localLatex.reviewCheckedReject'));
@@ -3639,19 +3642,16 @@ test('a delayed save event still reconciles a source rendered during earlier wor
     await f.saved();t.mock.timers.tick(0);await completed;assert.notEqual(inputs[0], inputs[1]);
 });
 
-test('manual rebase previews exact current selection and applies only after confirmation', async () => {
+test('manual rebase previews exact current selection and applies without a second question', async () => {
     const f=hostFixture(); await f.ui.ready;
     f.data.block={id:'block-1',text:'Manual source.\n',source_revision:'r1'}; f.data.edit.block_id='block-1';
     f.data.source_match=false; f.data.conflict='Changed';
     await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
     const c=f.rows()[0].children[0].command.arguments[0]; await f.ui.open(c); await f.receive({type:'ready',instance:'page'});
     f.manualHook=async args=>args.includes('--apply') ? {card:{...f.data,version:'v2',source_match:true,edit:{...f.edit,versions:['v1','v2']}},owner_text:'state'} : {id:'1'};
-    let detail; f.vscode.window.showWarningMessage=async (message,options)=>{detail=options.detail;};
+    f.vscode.window.showWarningMessage=async()=>assert.fail('unexpected confirmation');
     const message={type:'manualRebase',instance:'page',id:'1',version:'v1',block_id:'block-1',source_revision:'r1',start:0,end:14,quote:'Manual source.',
         options:f.data.options.map(o=>({label:o.label,after:o.after}))};
-    await f.receive(message); assert.match(detail,/Manual source/);
-    assert.equal(f.backendCalls.filter(call=>call.args.includes('manual-rebase') && call.args.includes('--apply')).length,0);
-    f.vscode.window.showWarningMessage=async ()=>'更新候选';
     await f.receive(message);
     const applied=f.backendCalls.find(call=>call.args.includes('manual-rebase') && call.args.includes('--apply'));
     assert(applied); assert.equal(applied.input.source_revision,'r1'); assert.equal(applied.input.quote,'Manual source.');
@@ -4274,8 +4274,12 @@ test('same-line items have separate IDs and event-driven versions switch one pag
     assert.equal(f.panels, 1);
     assert(!f.calls.some(c => c[0] === 'showTextDocument'));
     assert(!f.backendCalls.some(c => c.args.some(a => String(a).endsWith('review_pdf.py'))));
+    await f.receive({type:'ready'});
     await f.receive({type: 'dirty', id: '2', version: 'v2', dirty: true, noteDirty: false});
-    await f.ui.workbench.show(f.rows()[0].children[0].command.arguments[0]);
+    const switching=f.ui.workbench.show(f.rows()[0].children[0].command.arguments[0]);
+    await waitUntil(()=>f.packets.some(m=>m.type==='switchDraft'));
+    await f.receive({type:'switchDraft',token:f.packets.findLast(m=>m.type==='switchDraft').token,answer:'stay'});
+    await switching;
     assert.equal(f.ui.workbench.active.id, '2', 'cancelled dirty switch retains the actual active item');
     assert.equal(f.reveals.at(-1).item.command.arguments[0].id, '2');
     await f.receive({type: 'dirty', id: '2', version: 'v2', dirty: false, noteDirty: false});
@@ -4385,8 +4389,10 @@ for (const protectedInput of ['none', 'candidate', 'note', 'both']) test(`contin
         assert(f.packets.some(m => m.type === 'conflict'));
         assert(!f.packets.some(m => m.type === 'content' && m.c.version !== 'v1'), 'new candidates never replace the draft display');
         assert.throws(() => f.handlers.get('localLatex.checkReviewBeforeReload')(), /未保存/);
-        f.vscode.window.showWarningMessage = async () => '放弃未保存内容并切换';
-        await f.receive({type: 'latest', id: '1', version: 'v1'});
+        const switching=f.receive({type:'latest',id:'1',version:'v1'});
+        await waitUntil(()=>f.packets.some(m=>m.type==='switchDraft'));
+        await f.receive({type:'switchDraft',token:f.packets.findLast(m=>m.type==='switchDraft').token,answer:'discard'});
+        await switching;
         assert.equal(f.ui.workbench.active.version, 'v3', 'explicit discard loads the latest generation, not an intermediate one');
     }
     assert.equal(f.value, f.original);

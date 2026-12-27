@@ -29,9 +29,13 @@ async function activate(context, open = () => openRegistry(undefined, undefined,
     async function recoverHost(root) {
         if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
         if (!roots().some(value=>require('./tools').samePath(value,root))) throw new Error('项目不属于当前窗口。');
-        if (!registry.state(root)?.uncertain) return {status:'not_needed',host:registry.state(root)};
-        const choice=await vscode.window.showWarningMessage('请确认其他审核窗口均已关闭，并核对未完成事务。确认后恢复此项目的受控源码写入：'+root,{modal:true},'已核对，恢复写入');
-        if (choice!=='已核对，恢复写入') return {status:'cancelled'};
+        const host=registry.state(root);
+        if (!host?.uncertain) return {status:'not_needed',host};
+        const detail=host.needsReview===false ? root : root+'\n请先关闭此项目的其他审核窗口，核对上次修改是否已保存。';
+        const choice=await vscode.window.showWarningMessage('重新连接并恢复审核写入？',{modal:true,detail},'重新连接');
+        if (choice!=='重新连接') return {status:'cancelled'};
+        if (!vscode.workspace.isTrusted || !roots().some(value=>require('./tools').samePath(value,root)) ||
+            registry.state(root)?.generation!==host.generation) throw new Error('审核窗口已变化，请重新检查连接。');
         await registry.resolveStale(root);
         return {status:'completed',host:registry.state(root)};
     }
@@ -61,8 +65,8 @@ async function activate(context, open = () => openRegistry(undefined, undefined,
         if (!folder || folder.uri.scheme !== 'file') return vscode.window.showWarningMessage('请在论文工作区打开源文件。');
         try {
             const result=await recoverHost(folder.uri.fsPath);
-            if (result.status==='completed') vscode.window.showInformationMessage('审核宿主登记已恢复；未完成事务仍需单独核对。');
-            else if (result.status==='not_needed') vscode.window.showInformationMessage('当前工作区没有待核对的宿主登记。');
+            if (result.status==='completed') vscode.window.setStatusBarMessage('已重新连接，可继续审核。',5000);
+            else if (result.status==='not_needed') vscode.window.setStatusBarMessage('当前项目无需重连。',5000);
             return result;
         } catch(error) {vscode.window.showErrorMessage(error.message);return {status:'failed',error:error.message};}
     }));

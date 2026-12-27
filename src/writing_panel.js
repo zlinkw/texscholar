@@ -19,15 +19,15 @@ async function pickProposal(vscode, context) {
             const page=await tool(vscode,context,'library_query',{scope,kind:'proposal',cursor});
             for (const p of page.items) items.push({
                 label:(scope==='source'?'发布源':'个人库')+' · '+p.operation_id,
-                description:p.status==='stale'?'已过期':'待确认',
+                description:p.status==='stale'?'已过期':'待应用',
                 detail:Object.entries(p.groups).map(([k,n])=>k+' × '+n).join('，')+' · '+p.proposal_id,
                 id:p.proposal_id
             });
             cursor=page.cursor;
         } while (cursor);
     }
-    const choice=await vscode.window.showQuickPick([...items,manual],{title:'确认资源库变更',matchOnDetail:true,
-        placeHolder:items.length?'选择提案，核对差异后再应用':'没有待确认的提案'});
+    const choice=await vscode.window.showQuickPick([...items,manual],{title:'应用资源库变更',matchOnDetail:true,
+        placeHolder:items.length?'选择提案后直接应用':'没有待应用的提案'});
     if (choice===manual) return vscode.window.showInputBox({title:'输入已有提案 ID'});
     return choice?.id;
 }

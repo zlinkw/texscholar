@@ -4,32 +4,46 @@ const assert = require('node:assert/strict');
 const review = require('./library_review');
 const terminology = require('./terminology');
 
-test('persistent approval shows a final receipt and cannot apply a stale proposal',async t=>{
+test('stale proposals stop and only deletion asks once before applying a batch',async t=>{
     const context={globalStorageUri:{fsPath:'fixture'}};
     const calls=[];
-    let state='stale', receive, close, panel;
-    const vscode={ViewColumn:{Active:1},workspace:{isTrusted:true,getConfiguration:()=>({get:()=>''})},window:{
-        createWebviewPanel(){return panel={visible:true,onDidDispose(fn){close=fn;},webview:{onDidReceiveMessage(fn){receive=fn;}}};}
+    let state='stale', answer, prompts=0;
+    const vscode={workspace:{isTrusted:true,getConfiguration:()=>({get:()=>''})},window:{
+        showWarningMessage:async (title,options,action)=>{
+            prompts++;assert.match(title,/删除 1 条/);assert.match(options.detail,/term-1/);assert.match(options.detail,/同批/);
+            return answer && action;
+        }
     }};
     t.mock.method(require('./tools'),'discover',()=>({found:{pythonPath:'fixture'}}));
     t.mock.method(require('./backup'),'run',async (_py,_args,_root,input)=>{
         calls.push(JSON.parse(input).action);
-        return JSON.stringify({status:calls.at(-1)==='diff'?state:'applied',revision:'rev',changes:['</pre><script>']});
+        return JSON.stringify({status:calls.at(-1)==='diff'?state:'applied',revision:'rev',
+            changes:[{id:'term-1',before:{},after:null},{id:'term-2',after:{}}]});
     });
     assert.equal((await review.confirm(vscode,context,'personal-1')).status,'stale');
-    assert.equal(panel,undefined);
+    assert.equal(prompts,0);
     state='pending';
-    const first=review.confirm(vscode,context,'personal-1');
-    await new Promise(setImmediate);close();
-    assert.equal((await first).status,'cancelled');
-    const second=review.confirm(vscode,context,'personal-1');
-    await new Promise(setImmediate);
-    assert.match(panel.webview.html,/&lt;script&gt;/);
-    receive('approve');receive('approve');
-    assert.equal((await second).status,'applied');
-    assert.match(panel.webview.html,/已应用/);
-    assert.doesNotMatch(panel.webview.html,/id="approve"/);
+    assert.equal((await review.confirm(vscode,context,'personal-1')).status,'cancelled');
+    answer=true;
+    assert.equal((await review.confirm(vscode,context,'personal-1')).status,'applied');
+    assert.equal(prompts,2);
     assert.deepEqual(calls,['diff','diff','diff','apply']);
+});
+
+test('MCP project terms only ask for deletions and recheck the host before applying',async()=>{
+    const root=require('./test_root'),calls=[];
+    let active=true;
+    const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}]},
+        window:{showWarningMessage:async(title,options)=>{calls.push(options.detail);return undefined;}}};
+    const run=changes=>require('./plugin_control').execute(vscode,{},root,{action:'confirm_term_patch',changes},()=>active);
+    const before={id:'term-A',preferred:'Alpha'};
+    assert.equal((await run([{id:before.id,before,after:{...before,preferred:'A'}}])).status,'confirmed');
+    assert.equal(calls.length,0);
+    assert.equal((await run([{id:before.id,before,after:null}])).status,'cancelled');
+    assert.equal((await run({before:[before],after:[]})).status,'cancelled');
+    assert.equal(calls.length,2);assert(calls.every(text=>text.includes(before.id)));
+    vscode.window.showWarningMessage=async(_title,_options,action)=>{active=false;return action;};
+    await assert.rejects(run([{id:before.id,before,after:null}]),/资格/);
 });
 
 test('each additional MCP button maps to a declared TeXScholar action',()=>{
@@ -37,21 +51,18 @@ test('each additional MCP button maps to a declared TeXScholar action',()=>{
     for(const name of Object.values(require('./editor_actions.json')))assert(ids.has('localLatex.'+name),name);
 });
 
-test('library changes need a visible, live preview and explicit editor confirmation', async t => {
-    let provider, command, choice, closed, trusted = true;
+test('non-deleting library changes apply directly in a trusted live host at the expected revision', async t => {
+    let command, trusted = true;
     const calls = [];
     const vscode = {
         Uri:{parse: value => value},
         commands:{registerCommand:(id,fn) => {command = fn;}},
         workspace:{
-            isTrusted:true, getConfiguration:() => ({get:()=>''}),
-            registerTextDocumentContentProvider:(_,value) => {provider = value;},
-            openTextDocument:async uri => ({uri, isClosed:closed})
+            isTrusted:true, getConfiguration:() => ({get:()=>''})
         },
         window:{
             showInputBox:async () => undefined,
-            showTextDocument:async doc => assert.equal(JSON.parse(provider.provideTextDocumentContent(doc.uri)).revision,'rev'),
-            showInformationMessage:async () => choice
+            showWarningMessage:async()=>assert.fail('unexpected approval')
         }
     };
     const context = {subscriptions:[],globalStorageUri:{fsPath:'fixture'}};
@@ -59,16 +70,11 @@ test('library changes need a visible, live preview and explicit editor confirmat
     t.mock.method(require('./tools'),'discover',()=>({found:{pythonPath:'fixture'}}));
     t.mock.method(require('./backup'),'run',async (py,args,root,input) => {
         calls.push(JSON.parse(input));
-        return JSON.stringify({status:calls.at(-1).action === 'diff' ? 'pending' : 'applied',revision:'rev'});
+        return JSON.stringify({status:calls.at(-1).action === 'diff' ? 'pending' : 'applied',revision:'rev',changes:[{id:'t',after:{}}]});
     });
     await command();
     await assert.rejects(review.confirm(vscode,context,'personal-id',()=>false),/宿主/);
     assert.deepEqual(calls,[]);
-    for (const [answer,isClosed] of [[undefined,false],['取消',false],['确认应用此批变更',true]]) {
-        choice = answer; closed = isClosed;
-        assert.equal((await review.confirm(vscode,context,'personal-id')).status,'cancelled');
-    }
-    closed = false;
     await assert.rejects(review.confirm(vscode,context,'personal-id',()=>{const previous=trusted;trusted=false;return previous;}),/宿主/);
     assert.ok(calls.every(call=>call.action==='diff'));
     assert.equal((await review.confirm(vscode,context,'personal-id')).status,'applied');

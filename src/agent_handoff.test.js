@@ -23,9 +23,11 @@ test('feedback destination uses user setting without asking and never falls back
         window:{showQuickPick:async items=>{questions++;return items.find(item=>item.id==='manual');},showTextDocument:async(...args)=>calls.push(['show',...args])},
         workspace:{getConfiguration:()=>({inspect:()=>({globalValue,workspaceValue:'codex'})}),openTextDocument:async uri=>({uri})}};
     const verify=async()=>{verified++;};
-    await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,1);assert.equal(verified,1);assert.equal(calls.at(-1)[0],'show');
-    globalValue='codex';await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,1);assert.equal(verified,2);assert.equal(calls.at(-1)[0],'chatgpt.addFileToThread');
-    globalValue='manual';await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,1);assert.equal(verified,3);assert.equal(calls.at(-1)[0],'show');
+    await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,0);assert.equal(verified,1);assert.equal(calls.at(-1)[0],'chatgpt.addFileToThread');
+    available=false;await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,0);assert.equal(calls.at(-1)[0],'show');
+    available=true;globalValue='ask';await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,1);assert.equal(calls.at(-1)[0],'show');
+    globalValue='codex';await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,1);assert.equal(verified,4);assert.equal(calls.at(-1)[0],'chatgpt.addFileToThread');
+    globalValue='manual';await feedbackHandoff(vscode,'/note',verify);assert.equal(questions,1);assert.equal(verified,5);assert.equal(calls.at(-1)[0],'show');
     const before=calls.length;await assert.rejects(feedbackHandoff(vscode,'/note',async()=>{throw Error('stale');}),/stale/);assert.equal(calls.length,before);
     globalValue='codex';available=false;await assert.rejects(feedbackHandoff(vscode,'/note',verify),/未交接.*feedbackHandoffDestination/);
     assert.equal(calls.length,before);assert.equal(questions,1);

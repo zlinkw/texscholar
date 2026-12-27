@@ -34,9 +34,7 @@ test('schema 1 preferences migrate selected entries and explicitly replace one t
     await run();
     picks=[items=>items.find(x=>x.id==='import'),items=>items.find(x=>x.id==='personal'),items=>[items[1]],items=>items.find(x=>x.id==='individual'),items=>items.find(x=>x.index===0)];
     await run();
-    assert.match(messages.at(-1),/保留／新增／替换/);
-    assert.match(messages.at(-1),/审核习惯 · 明确替换 · 已停用/);
-    assert(!messages.at(-1).includes(project));
+    assert.deepEqual(messages,[]);
     assert.equal(lastPaper,undefined);
     vscode.workspace.workspaceFolders=[folder];
     picks=[items=>items.find(x=>x.id==='import'),items=>items.find(x=>x.id==='background'),items=>[items[0]],items=>items.find(x=>x.id==='merge')];

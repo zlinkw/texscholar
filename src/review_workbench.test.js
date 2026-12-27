@@ -119,26 +119,24 @@ test('select all persists and redraws once while preserving choices and eligibil
     }
 });
 
-test('a candidate is only applied after explicit confirmation of the displayed text',()=>{
+test('one click sends only the selected option or the current edited candidate',()=>{
     const vm=require('node:vm'),source=require('node:fs').readFileSync(require.resolve('./review_workbench_client'),'utf8');
-    const messages=[],dialog={open:false,showModal(){this.open=true;},close(){this.open=false;}};
-    const nodes={confirmChoice:dialog,confirmTitle:{},confirmLocation:{},confirmBefore:{},confirmAfter:{},confirmWarning:{},'edit-B':{value:'new draft'}};
+    const messages=[],nodes={'edit-B':{value:'new draft'}};
+    assert.doesNotMatch(source,/showModal|confirmChoice/);
     const context={choice:undefined,current:{id:'2'},directoryItems:[],data:{original:'original',edit:{file:'main.tex'}},
         options:[{label:'A',after:'first'},{label:'B',after:'second'}],colorRevisions:new Map(),$:id=>nodes[id],
         keepReading:f=>f(),renderReadings(){},buttons(){},status(){},send:(type,m)=>messages.push([type,m.option,m.value])};
     const start=source.indexOf('function chooseOption(');
-    vm.runInNewContext(source.slice(start,source.indexOf("document.addEventListener('click'",start)),context);
+    vm.runInNewContext(source.slice(start,source.indexOf("$('switchDraft').addEventListener",start)),context);
     const button={dataset:{action:'accept'},isConnected:true,title:'check'};
-    context.requestAcceptance(button);assert(!dialog.open);
-    context.chooseOption('B');context.requestAcceptance(button);assert(dialog.open);
-    assert.equal(nodes.confirmAfter.textContent,'second');assert.equal(messages.length,0);
-    context.cancelAcceptance();context.confirmAcceptance();assert.equal(messages.length,0);
-    context.requestAcceptance(button);context.confirmAcceptance();context.confirmAcceptance();
+    context.requestAcceptance(button);assert.equal(messages.length,0);
+    context.chooseOption('B');assert.equal(messages.length,0);
+    context.requestAcceptance({...button,disabled:true});context.requestAcceptance({...button,isConnected:false});
+    assert.equal(messages.length,0);
+    context.requestAcceptance(button);
     assert.deepEqual(messages,[['accept','B',undefined]]);
     button.dataset={action:'saveAccept',option:'B'};
-    context.requestAcceptance(button);assert.equal(nodes.confirmAfter.textContent,'new draft');
-    nodes['edit-B'].value='changed';context.confirmAcceptance();assert.equal(messages.length,1);
-    context.requestAcceptance(button);context.confirmAcceptance();
+    nodes['edit-B'].value='changed';context.requestAcceptance(button);
     assert.deepEqual(messages[1],['saveAccept','B','changed']);
 });
 
@@ -232,7 +230,7 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const elements={note:{value:''},blockSource:{},acceptChoice:accept,choiceStatus:{},previewState:{},operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
     const client={data:structuredClone(data),draft:{A:'unsaved'},keepReading:f=>f(),renderNotes(){},renderQuestions(){},renderFeedbackManager(){},
         phaseOnly:false,waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
-        choice:'A',transactionBlocked:false,options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
+        directoryItems:[{id:c.id,unheld_requests:2}],choice:'A',transactionBlocked:false,options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
         document:{querySelector:()=>({disabled:false}),querySelectorAll:selector=>selector==='button[data-write]'||selector==='button[data-action]'?[accept,reject]:selector==='[data-action="accept"],[data-action="saveAccept"]'?[accept]:[]}};
     const buttonStart=source.indexOf('function buttons()'),buttonEnd=source.indexOf('\nfunction style(',buttonStart);
     vm.runInNewContext(source.slice(buttonStart,buttonEnd),client);
@@ -240,7 +238,7 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const consume=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',client);
     for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,false);assert.equal(reject.disabled,false);assert.equal(client.draft.A,'unsaved');}
     records.get('a').data.edit.freshness='needs-recheck';records.get('a').data.edit.deps=['1'];view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));
-    assert.equal(elements.previewState.textContent,'已选 A');
+    assert.equal(elements.previewState.textContent,'已选 A');assert.match(elements.choiceStatus.textContent,/2 条未暂留批注/);
     assert.match(elements.operationStatus.textContent,/依赖已变化，需复核.*1/);assert.equal(accept.disabled,false);assert.equal(client.draft.A,'unsaved');
     delete records.get('a').data.edit.freshness;view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));assert.doesNotMatch(elements.operationStatus.textContent,/需复核/);
 });
@@ -267,8 +265,8 @@ test('page actions pass displayed project to handoff and backup retry', async ()
 
 test('adaptation picker starts empty and explains when no request needs adaptation', () => {
     const vm=require('node:vm'), fs=require('node:fs'), source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
-    const elements={notesScope:{value:'all'},notesStatus:{},notesDialog:{open:false,showModal(){this.open=true;}}};
-    const selected=new Map([['other',{}]]), context={current:{id:'1'},noteSelection:selected,adaptingFeedback:false,saveNoteSelection(){},renderFeedbackManager(){},
+    const elements={notesScope:{value:'all'},notesStatus:{},notesDialog:{open:false,show(){this.open=true;}}};
+    const selected=new Map([['other',{}]]), context={showSettings:id=>elements[id].show(),current:{id:'1'},noteSelection:selected,adaptingFeedback:false,saveNoteSelection(){},renderFeedbackManager(){},
         feedbackRows:[],noteInScope:()=>true,adaptationState:n=>n.state,$:id=>elements[id]};
     const start=source.indexOf('function openAdaptation()'),end=source.indexOf('\nfunction send(',start);
     vm.runInNewContext(source.slice(start,end),context); context.openAdaptation();
@@ -375,7 +373,12 @@ test('question card actions route only to the exact linked item, version and ses
     await receive({...action,option:'B'});assert.equal(view.active.id,'1');
     const draft={c:one,drafts:{A:'unsaved candidate'},blockDraft:'unsaved source',note:'unsaved note',purpose:'personal'};
     await receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:true,noteDirty:true,state:draft});
-    await receive(action);assert.equal(view.active.id,'1');assert.equal(calls.length,0);
+    const switching=receive(action);
+    await new Promise(setImmediate);
+    const {token}=messages.findLast(m=>m.type==='switchDraft');
+    await receive({type:'switchDraft',instance:'other',token,answer:'discard'});
+    await receive({type:'switchDraft',instance:'page',token,answer:'stay'});
+    await switching;assert.equal(view.active.id,'1');assert.equal(calls.length,0);
     await receive({type:'dirty',instance:'page',id:'1',version:'v1',dirty:false,noteDirty:false,state:draft});
     await receive(action);assert.equal(view.active.id,'2');
     const intent=messages.findLast(m=>m.pendingCardAction)?.pendingCardAction;
@@ -1305,18 +1308,21 @@ test('automatic advance becomes usable while the list reveal is still running', 
     } finally {release();await accepting;}
 });
 test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts and next acceptance', async () => {
-    let receive, creations = 0, htmlWrites = 0, confirmation, disposed, panel, changed;
+    let receive, creations = 0, htmlWrites = 0, switchAnswer='stay', disposed, panel, changed;
     const messages = [], events = [], original = 'The model is strong.';
     const make = id => ({c: {repo: '/fixture', owner: 'reply.tex', id, version: 'v1'}, data: {version: 'v1', original,
         candidate: 'The model is reliable.', fewer_options_reason: 'fixture explanation', source: {text: 'private full source with machine state'}, edit: {file: 'main.tex', kind: 'manuscript', versions: ['v1'], requests: []},
         options: [...'ABC'].map((label, i) => ({label, after: ['The model is reliable.', 'The model is compact.', 'The model is efficient.'][i], reason: label, changes: []}))}});
     const records = new Map(['1', '2', 'a'].map(id => [id, make(id)]));
-    const vscode = {commands: {executeCommand: async command => {assert.equal(command, 'localLatex.checkForUpdates'); events.push({type: 'checkUpdates'});}}, Uri: {file: fsPath => ({fsPath})}, ViewColumn: {One: 1}, window: {showWarningMessage: async () => confirmation,
+    const vscode = {commands: {executeCommand: async command => {assert.equal(command, 'localLatex.checkForUpdates'); events.push({type: 'checkUpdates'});}}, Uri: {file: fsPath => ({fsPath})}, ViewColumn: {One: 1}, window: {showWarningMessage: async () => assert.fail('unexpected confirmation'),
         createWebviewPanel: (_, __, ___, settings) => {creations++; assert.equal(settings.retainContextWhenHidden, false); return panel = {visible: true,
             reveal() {panel.visible = true;}, onDidChangeViewState(fn) {changed = fn;}, dispose() {}, onDidDispose(fn) {disposed = fn;}, webview: {
             cspSource: 'vscode-webview:', asWebviewUri: uri => ({toString: () => 'vscode-resource:' + uri.fsPath}),
             set html(value) {htmlWrites++; assert(value.includes('Content-Security-Policy'));},
-            onDidReceiveMessage: fn => {let pageInstance; receive = message => {if (message.type === 'ready') pageInstance = message.instance; return fn({...message, instance: message.instance ?? pageInstance});};}, postMessage: async value => messages.push(value)}};}}};
+            onDidReceiveMessage: fn => {let pageInstance; receive = message => {if (message.type === 'ready') pageInstance = message.instance; return fn({...message, instance: message.instance ?? pageInstance});};}, postMessage: async value => {
+                messages.push(value);
+                if (value.type==='switchDraft') await receive({type:'switchDraft',token:value.token,answer:switchAnswer});
+            }}};}}};
     const services = {read: async c => {const record = records.get(c.id); assert.equal(c.version, record.c.version); return structuredClone(record.data);},
         style: () => require('./review_style').defaults, selection: () => 'A', pdfStatus: () => '待更新', autoTranslate: () => false,
         directory: () => [...records.values()].map(r => ({id: r.c.id, ...r.data.edit})),
@@ -1550,7 +1556,7 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     restored = messages.findLast(m => m.type === 'content');
     assert.equal(restored.resume.scrollTop, 222);
     assert.equal(restored.resume.drafts.A, 'Saved before switch');
-    confirmation = '保存并切换';
+    switchAnswer='save';
     const nextItem = make('3'); records.set('3', nextItem); view.setRecords(records);
     const acceptedBeforeSwitch = events.filter(e => e.type === 'accept').length;
     await send('switch', {target: '3'});
@@ -1722,7 +1728,7 @@ test('stash preserves an exact selection on a different question card', async ()
     const question={id:'Q',file:'q.txt',quote:'Explain.'}, questionKey=JSON.stringify([question.id,question.file,question.quote]);
     const make=(id,version)=>({id,version,original:'Original '+id,source_match:true,edit:{file:id+'.tex',kind:'manuscript',versions:[version],requests:[],questions:[question]},options:[{label:'A',after:'Candidate '+id,reason:'A'}]});
     const one=make('1','v1'),two=make('2','v2'),records=new Map([['1',{c,data:one}],['2',{c:other,data:two}]]);
-    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{showWarningMessage:async()=> '保存并切换',createWebviewPanel:()=>({visible:true,reveal(){},dispose(){dispose();},onDidDispose:f=>{dispose=f;},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>messages.push(m)}})}};
+    const vscode={Uri:{file:fsPath=>({fsPath})},ViewColumn:{One:1},window:{createWebviewPanel:()=>({visible:true,reveal(){},dispose(){dispose();},onDidDispose:f=>{dispose=f;},onDidChangeViewState(){},webview:{cspSource:'vscode-webview:',asWebviewUri:u=>({toString:()=>u.fsPath}),onDidReceiveMessage:f=>{receive=f;},postMessage:m=>{messages.push(m);if(m.type==='switchDraft')return receive({type:'switchDraft',instance:'q',token:m.token,answer:'save'});}}})}};
     const services={session:()=> 'session',read:async target=>structuredClone(records.get(target.id).data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],questions:()=>[{key:questionKey,question,entries:[{id:'1',version:'v1'},{id:'2',version:'v2'}],snapshot:'[]'}],note:async(...args)=>notes.push(args),saved:()=>{}};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState},services),open=async instance=>{view.setRecords(records);await view.show(c);await receive({type:'ready',instance});};
     const selected={side:'candidate',option:'A',questionTarget:'2',questionTargetVersion:'v2',questionKey,questionSource:'Candidate 2',questionViewStyle:'full',session:'session',value:'Candidate 2',start:0,end:9};

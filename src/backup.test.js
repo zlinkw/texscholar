@@ -89,11 +89,12 @@ test('review backup and export select the intended workspace without a source ed
         await handlers.get('localLatex.exportCleanSource')();assert.equal(choices,1);assert.equal(messages.length,0);
     } finally {subscriptions.forEach(value=>value.dispose());}
 });
-test('MCP archives use explicit project and preserve dirty edits and author cancellation', async () => {
+test('MCP archives use explicit project and preserve dirty edits without extra approval', async () => {
     const parent=fs.mkdtempSync(path.join(testRoot,'mcp-archive-'));
     const root=path.join(parent,'paper');fs.mkdirSync(root);fs.mkdirSync(path.join(root,'.codex-review'));
     fs.writeFileSync(path.join(root,'main.tex'),'Original sentence.\n','utf8');
-    fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');
+    const empty=require('node:crypto').createHash('sha256').digest('hex');
+    await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',root,'--state','.codex-review/state.json','--git',GIT,'--apply','--expect',empty,'begin','--round','round-1','--files','main.tex'],root);
     const subscriptions=[],disposed=()=>({dispose(){}}),uri=file=>({scheme:'file',fsPath:file,toString:()=>file});
     const folder={uri:uri(root)},doc={uri:uri(path.join(root,'main.tex')),isDirty:true,version:1};
     const context={subscriptions},confirmations=[];
@@ -110,10 +111,12 @@ test('MCP archives use explicit project and preserve dirty edits and author canc
         doc.isDirty=false;
         const list=await invoke({method:'list'});assert.ok(list.files.some(item=>item.file==='main.tex'));
         assert.ok(list.files.every(item=>!item.file.startsWith('.codex-review/')));
-        assert.equal((await invoke({method:'export_snapshot',destination:path.join(parent,'private.zip')})).status,'cancelled');
-        assert.equal((await invoke({method:'restore_snapshot',archive:path.join(parent,'private.zip'),destination:path.join(parent,'restored')})).status,'cancelled');
-        assert.equal(confirmations.length,2);assert.ok(confirmations.every(text=>text.includes(parent)));
-        assert.equal(fs.existsSync(path.join(parent,'private.zip')),false);assert.equal(fs.existsSync(path.join(parent,'restored')),false);
+        const archive=path.join(parent,'private.zip'),restored=path.join(parent,'restored');
+        assert.equal((await invoke({method:'export_snapshot',destination:archive})).status,'completed');
+        assert.equal((await invoke({method:'restore_snapshot',archive,destination:restored})).status,'completed');
+        assert.equal(confirmations.length,0);
+        assert.equal(fs.readFileSync(path.join(restored,'main.tex'),'utf8'),'Original sentence.\n');
+        await assert.rejects(invoke({method:'restore_snapshot',archive,destination:restored}),/must not exist/);
         await assert.rejects(invoke({method:'export_submission',destination:path.join(parent,'submission.zip'),documents:['main.tex'],files:['../secret']}),/清单/);
         assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),'Original sentence.\n');
         const source='\\documentclass{article}\n\\begin{document}\nHuman and AI manuscript.\n\\end{document}\n';

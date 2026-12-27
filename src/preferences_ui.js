@@ -88,14 +88,14 @@ async function openPreferences(vscode, options) {
                 data=await invoke('read');refresh();return;
             }
             if(message.type==='cancel'){
-                if(await vscode.window.showWarningMessage('放弃当前未保存的编辑并返回列表？',{modal:true},'放弃编辑')==='放弃编辑'){draft=undefined;panel.webview.postMessage({type:'cancelled'});}
+                draft=undefined;panel.webview.postMessage({type:'cancelled'});
                 return;
             }
             if(!['save','delete'].includes(message.type))return;
             const index=message.index, entries=[...data.entries];
             if(!Number.isInteger(index) || index < -1 || index>=entries.length || message.type==='delete' && index<0)throw Error('条目已变化，请重新选择。');
             if(message.type==='delete'){
-                if(await vscode.window.showWarningMessage('删除这条资料？\n\n'+entries[index].text,{modal:true},'删除此条')!=='删除此条')return;
+                if(await vscode.window.showWarningMessage('删除这条资料？',{modal:true,detail:entries[index].text},'删除此条')!=='删除此条')return;
                 entries.splice(index,1);
             } else {
                 const entry=message.entry;

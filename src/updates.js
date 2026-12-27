@@ -22,7 +22,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
     }
     const fetchRelease = dependencies.fetchRelease || (() => invoke());
     const downloadRelease = dependencies.downloadRelease || ((tag, directory) => invoke(['--download', tag, '--directory', directory]));
-    async function install(release) {
+    async function install(release, offerReload = true) {
         if (installing) return installing;
         installing = (async () => {
             try {
@@ -41,10 +41,12 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
                     await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(target));
                     installedPending = result.version;
                 });
-                const choice = await vscode.window.showInformationMessage('新版 TeXScholar 已安装。请等待当前 AI 操作结束并保留未发送输入，保存并重载 VS Code 以启用新版。已迁移的 MCP 连接会在插件启动时自动切换到兼容新版。若窗口重载曾使 Codex 界面启动失败，请完整退出 VS Code 后重开。', '保存文件，准备完整重启', '保存文件并重载 VS Code');
-                if (choice === '保存文件，准备完整重启') await vscode.commands.executeCommand('localLatex.reloadForMCP', {saveOnly: true});
-                else if (choice === '保存文件并重载 VS Code') await vscode.commands.executeCommand('localLatex.reloadForMCP');
-                return {status:'installed',version:release.tag_name.replace(/^v/, '')};
+                if (offerReload) {
+                    const choice = await vscode.window.showInformationMessage('新版已安装，重启 VS Code 后生效。请先等 AI 操作结束，保留未发送的输入。', '保存文件，准备完整重启', '保存文件并重载 VS Code');
+                    if (choice === '保存文件，准备完整重启') await vscode.commands.executeCommand('localLatex.reloadForMCP', {saveOnly: true});
+                    else if (choice === '保存文件并重载 VS Code') await vscode.commands.executeCommand('localLatex.reloadForMCP');
+                }
+                return {status:'installed',restart_required:true,version:release.tag_name.replace(/^v/, '')};
             } catch (error) {await vscode.window.showErrorMessage('TeXScholar 更新安装失败：' + error.message);return {status:'failed',error:error.message};}
         })().finally(() => {installing = undefined;});
         return installing;
@@ -59,9 +61,7 @@ function activate(context, vscode = require('vscode'), dependencies = {}) {
         if(release.draft||release.prerelease||release.html_url!==RELEASES+'/tag/'+release.tag_name||release.tag_name.replace(/^v/,'')!==version)
             return {status:'version_changed',latest:release.tag_name};
         if(!newer(release.tag_name))return {status:'already_current',current:CURRENT};
-        const answer=await vscode.window.showWarningMessage(`请求安装 TeXScholar ${version}。安装后需要作者自行决定是否完整重启 VS Code。`,{modal:true},'下载并安装此版本');
-        if(answer!=='下载并安装此版本')return {status:'cancelled',version};
-        return install(release);
+        return install(release, false);
     }
     async function check(explicit = false) {
         if (running) return running;

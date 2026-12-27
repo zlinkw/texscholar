@@ -53,7 +53,7 @@ function detail(p,data,label='查看详情') {
 function words(text) {return text.split(/[,，\n]/).map(v=>v.trim()).filter(Boolean);}
 const scopes={personal:'个人资源库',project:'当前论文术语库',source:'预制资源发布源'};
 const kinds={slot:'句位',variant:'句式',link:'衔接',concept:'概念',expression:'表达',profile:'结构类型'};
-const modes={browse:'资源查询',edit:'建库与术语',review:'提案审批',draft:'逐句起稿'};
+const modes={browse:'资源查询',edit:'建库与术语',review:'提案管理',draft:'逐句起稿'};
 const pages={}, tabs={};
 const batches=new Map();
 function page(name) {
@@ -154,7 +154,7 @@ pages.edit=async()=>{
     kind.disabled=!!selected;
     const op=select(top,'操作',selected?{upsert:'更新',...(scope==='personal'?{reset:'恢复发行定义'}:{}),...(before.id?{delete:'移除词条'}:{})}:{upsert:'新增或更新'});
     const id=input(top,'稳定 ID',before.id);id.disabled=!!before.id;
-    const group=pro?null:input(top,'审批分组','','默认按资源类型分组');
+    const group=pro?null:input(top,'提案分组','','默认按资源类型分组');
     const form=el(main,'section');
     let read;
     function render() {
@@ -206,7 +206,7 @@ pages.edit=async()=>{
                 if(result.status==='cancelled')return message('已取消，未写入。');
                 batches.delete(scope);
                 if(pro){await page('browse');message(result.status==='unchanged'?'没有变化。':'本篇术语已更新。');}
-                else{await page('review');message('提案已保存，等待确认 · '+result.proposal_id);}
+                else{await page('review');message('提案已保存，等待应用 · '+result.proposal_id);}
             },true);
             submit.disabled=batch.revision!==revision;
             if(submit.disabled)message('本批基准已变，请移除旧条目后重新查询。',true);
@@ -239,11 +239,11 @@ pages.review=async()=>{
         if(!id)throw Error('请填写操作 ID 或提案 ID。');
         receipt.replaceChildren();
         const result=await query({[by.value]:id});
-        el(receipt,'p',({pending:'待确认',stale:'已过期',applied:'已应用'})[result.status]+' · '+result.revision);
+        el(receipt,'p',({pending:'待应用',stale:'已过期',applied:'已应用'})[result.status]+' · '+result.revision);
         detail(receipt,result,'查看记录');
     });
     const items=await all({kind:'proposal'});
-    if(!items.length)message('没有待确认的提案。');
+    if(!items.length)message('没有待应用的提案。');
     for(const item of items){
         const part=el(main,'section'),title=el(part,'strong',item.operation_id);
         el(part,'p',item.proposal_id);
@@ -274,7 +274,7 @@ pages.review=async()=>{
             const sub=await apiCall('propose',{proposal_id:item.proposal_id,revision:item.revision,operation_id:crypto.randomUUID(),groups:included,exclude_ids:excluded});
             await page('review');message('已创建独立提案 · '+sub.proposal_id);
         });
-        button(bar,'核对并应用整批',async()=>{
+        button(bar,'应用整批',async()=>{
             if(exclude.value.trim()||groups.some(([,c])=>!c.checked))throw Error('当前仅选中部分条目，请先创建独立提案。');
             const result=await apiCall('approve',{id:item.proposal_id});
             await page('review');
@@ -307,7 +307,7 @@ pages.draft=async()=>{
     async function catalog(){
         const entries=await all({kind:'slot',profile:profile.value});
         picker.replaceChildren();slots.length=0;selections.clear();showOrder();
-        if(!entries.length)return message('该类型尚无句位，请先在建库与术语中提交并确认资源。');
+        if(!entries.length)return message('该类型尚无句位，请先在建库与术语中提交并应用资源。');
         const r=row(picker);
         const slot=select(r,'按顺序添加句位',Object.fromEntries(entries.map(x=>[x.id,x.section+' · '+x.group+' · '+x.role+' ('+x.id+')'])));
         button(r,'添加句位',()=>{if(slots.includes(slot.value))throw Error('不能重复添加句位。');slots.push(slot.value);showOrder();});

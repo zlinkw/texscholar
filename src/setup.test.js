@@ -212,13 +212,13 @@ test('automatic setup responds to TeX, folders and profile while retaining user 
     } finally {tools.discover=old.discover;tools.configureEnvironment=old.configureEnvironment;}
 });
 
-test('tool selection keeps explicit scope and cancellation never writes a setting', async () => {
+test('tool selection uses user scope without an extra picker and cancellation never writes a setting', async () => {
     const f = fixture({':gitPath':'git'}), handlers = new Map();
     f.context.subscriptions = [];
-    const steps = []; let toolMenu;
+    const steps = []; let toolMenu, custom;
     f.vscode.window = {createOutputChannel:() => ({appendLine() {},dispose() {}}),
         showQuickPick:async options => {if (options.some(item => item.key === 'gitPath')) toolMenu = options; const next=steps.shift(); return next === undefined ? undefined : options.find(item => item.label === next || item.key === next);},
-        showInputBox:async () => process.env.LOCAL_LATEX_GIT,
+        showInputBox:async () => custom,
         showInformationMessage:() => {}, showErrorMessage:message => {throw Error(message);}};
     f.vscode.commands = {registerCommand:(id,fn) => {handlers.set(id,fn); return {dispose() {}};}};
     f.vscode.extensions = {onDidChange:() => ({dispose() {}})};
@@ -226,17 +226,18 @@ test('tool selection keeps explicit scope and cancellation never writes a settin
     await activate(f.context, f.vscode);
     steps.push('gitPath', '自定义命令或路径');
     await handlers.get('localLatex.chooseTool')();
-    assert.deepEqual(f.writes, [], 'cancel scope leaves old choice untouched');
+    assert.deepEqual(f.writes, [], 'cancel input leaves old choice untouched');
     assert.equal(toolMenu.length,8);
     assert(toolMenu.every(item => /[\u4e00-\u9fff]/.test(item.label) && item.detail.includes(item.key)));
     assert(toolMenu.find(item => item.key === 'gitPath').label.includes('Git'));
-    steps.push('gitPath', '自定义命令或路径', '用户');
+    custom=process.env.LOCAL_LATEX_GIT;
+    steps.push('gitPath', '自定义命令或路径');
     await handlers.get('localLatex.chooseTool')();
     assert.equal(f.values.get(':gitPath'), process.env.LOCAL_LATEX_GIT);
     assert.deepEqual(f.writes, ['gitPath']);
 });
 
-test('MCP setup handler is registered and reports confirmed configuration, restore and environment results', async () => {
+test('MCP setup handler is registered and reports direct configuration, restore and environment results', async () => {
     const f=fixture({':configurationProfile':'off'}), handlers=new Map(), confirmations=[], commands=[];
     f.context.subscriptions=[];
     const old={discover:tools.discover,configureEnvironment:tools.configureEnvironment};
@@ -252,13 +253,14 @@ test('MCP setup handler is registered and reports confirmed configuration, resto
         const plugin=require('./plugin_control');
         const run=(method,fields={})=>plugin.execute(f.vscode,f.context,'/paper',{action:'manage_setup',method,...fields},()=>true);
         const applied=await run('apply',{full:false,force:false});
-        assert.equal(applied.status,'completed');assert.equal(applied.method,'apply');assert.equal(confirmations.length,1);
+        assert.equal(applied.status,'completed');assert.equal(applied.method,'apply');assert.equal(confirmations.length,0);
         const restored=await run('restore');assert.equal(restored.status,'completed');assert.equal(restored.method,'restore');
         const refreshed=await run('refresh_latexmk');assert.equal(refreshed.status,'completed');
         const environment=await run('environment');assert.equal(environment.status,'completed');assert.equal(environment.tools.missing[0],'pythonPath');
         const installed=await run('install_extensions',{ids:['james-yu.latex-workshop']});
         assert.equal(installed.status,'command_returned');assert.deepEqual(installed.install_commands_returned,['james-yu.latex-workshop']);
         assert.equal(commands[0][0],'workbench.extensions.installExtension');
+        assert.equal(confirmations.length,0);
         assert.equal(setupRegistrations,1,'one complete MCP handler owns environment, extension and configuration operations');
         assert.equal(handlers.has('localLatex.setupWriting'),true);
     } finally {tools.discover=old.discover;tools.configureEnvironment=old.configureEnvironment;plugin.registerSetup=registerSetup;}

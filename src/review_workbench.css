@@ -131,9 +131,9 @@ html{scroll-padding-bottom:58px}
 #decisionBar{margin-top:auto;position:sticky;bottom:0;z-index:1;border-top:1px solid var(--vscode-panel-border);background:var(--vscode-editor-background);padding:10px 0;gap:8px}
 #choiceStatus{margin-left:auto;font-size:var(--control-font-size,13px);color:var(--vscode-descriptionForeground);padding:0 6px}
 #decisionBar [data-action=reject]{color:var(--review-removed,var(--vscode-errorForeground))}
-#confirmChoice{width:min(46em,calc(100vw - 16px));padding:16px}
-#confirmChoice pre{font-size:var(--review-font-size,16px);padding:10px;background:var(--vscode-editor-background);border-radius:6px}
-#confirmChoice [data-action=confirmAccept]{float:right}
+#switchDraft{padding:8px;background:var(--vscode-editorWidget-background);border-bottom:1px solid var(--vscode-panel-border)}
+#switchDraft button{margin:3px}
+body.settings-open:has(#notesDialog[open],#directoryDialog[open]){--settings-width:min(44vw,46em)}
 #intentPanel,#previousFeedback,.reason{font-size:var(--control-font-size,13px);color:var(--vscode-descriptionForeground)}
 #intentPanel summary,#previousFeedback summary,.reason summary{cursor:pointer}
 #options .reason{margin:12px 0 0;border-top:1px solid var(--vscode-panel-border);padding-top:9px}
