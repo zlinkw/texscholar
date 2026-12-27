@@ -1,4 +1,5 @@
 """Isolated file-role discovery, durable confirmation and writer-boundary checks."""
+from contextlib import closing
 from pathlib import Path
 import os
 import tempfile
@@ -130,11 +131,9 @@ class FileRoles(unittest.TestCase):
         write_roles(storage,self.root,'.codex-review/state.json',0,{'owner':'任意名称.tex','files':[],'structure':[]})
         first_bg=write(storage,self.root,'.codex-review/state.json',0,[{'kind':'background','text':'Shared facts','evidence':'author','source':'author'}])
         project,owner=identity(second,'paper.tex')
-        with connect(storage) as db:
-            first=read(storage,self.root,'.codex-review/state.json')
+        with closing(connect(storage)) as db, db:
             paper=db.execute('SELECT id FROM papers WHERE revision=?',(first_bg['revision'],)).fetchone()[0]
             db.execute('INSERT INTO aliases(root,owner,paper_id) VALUES(?,?,?)',(project,owner,paper))
-            db.commit()
         before=project_reset_snapshot(storage,self.root,'.codex-review/state.json')
         self.assertTrue(before['shared'])
         reset_project(storage,self.root,'.codex-review/state.json',before['roles_revision'],before['background_revision'])

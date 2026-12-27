@@ -262,6 +262,43 @@ test('management reset excludes only its own request and returns after generatio
     } finally {release?.();pending?.socket.destroy();await host.close();}
 });
 
+test('reset failures retain their cause and partial progress without releasing the reservation', async () => {
+    const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
+    let count=0;
+    host.onTransaction(async message=>{
+        count++;
+        if(count===1)throw new Error('dialog unavailable');
+        if(count===3)await host.prepareProjectReset(f.root,message.request);
+        return {status:'failed',error:'reset failed',mutation_started:count===3,reset_completed:false};
+    });
+    const script=[
+        'import sys;sys.path.insert(0,sys.argv[1]);from review_host_client import HostSession, HostError',
+        'def request():',
+        ' with HostSession(sys.argv[2],pipe=sys.argv[3],reserve=False) as host: return host.management_operation("reset")',
+        'try: request()',
+        'except HostError as e: assert "dialog unavailable" in str(e), str(e)',
+        'else: raise AssertionError("expected the original failure")',
+        'for partial in (False, True):',
+        ' assert request()==dict(status="failed",error="reset failed",mutation_started=partial,reset_completed=False)'
+    ].join('\n');
+    try {
+        await promisify(execFile)(process.env.LOCAL_LATEX_PYTHON||'python',['-X','utf8','-c',script,__dirname,f.root,f.pipe]);
+        assert.equal(host.state(f.root).resetting,true);
+        assert.equal(host.state(f.root).eligible,false);
+    } finally {await host.cancelProjectReset(f.root);await host.close();}
+});
+
+test('paper background conflicts return only the actionable error and preserve saved entries',async()=>{
+    const {execute}=require('./plugin_control'),{root}=fixture();
+    const context={globalStorageUri:{fsPath:path.join(root,'profile')}};
+    const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],
+        getConfiguration:()=>({get:key=>key==='pythonPath'?process.env.LOCAL_LATEX_PYTHON:undefined})}};
+    const call=op=>execute(vscode,context,root,{action:'paper_background',state:'.codex-review/state.json',...op},()=>true);
+    const saved=await call({method:'write',revision:0,entries:[{kind:'method',text:'original',evidence:'author',source:''}]});
+    await assert.rejects(call({method:'write',revision:0,entries:[]}),{message:'论文背景已变化，请重新读取后再保存；未覆盖。'});
+    assert.deepEqual(await call({method:'read'}),saved);
+});
+
 test('cancelling reset before reservation returns cancellation through both control routes', async () => {
     const f=fixture(),host=await openRegistry(f.pipe,f.journal);await host.join([f.root]);
     host.onTransaction(async ()=>({status:'cancelled'}));

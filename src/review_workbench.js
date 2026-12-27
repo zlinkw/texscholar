@@ -1798,6 +1798,7 @@ function createWorkbench(vscode, context, services) {
             if (active) {translationEpoch++; questionVisible.clear(); post({type:'questionTranslationReset'}); autoTranslate();}
             for (const view of translationViews) view.refresh();
         },
+        get focused() {return panel?.active ? active : undefined;},
         get active() {return active;}, get navigationEpoch() {return showRequest;}, get mode() {return reviewMode;}, get questionPosition() {return questionPosition;}, whenTranslationIdle: () => Promise.all([translationRun, questionTranslationRun])};
 }
 module.exports = {selection, createWorkbench, html, filterItems, batchEligible, staleBatchSelections};

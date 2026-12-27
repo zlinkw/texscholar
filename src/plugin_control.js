@@ -196,7 +196,15 @@ async function execute(vscode, context, root, operation, hasAuthority) {
             if(!hasAuthority())throw new Error('读取期间审核宿主资格已变化；请重新读取。');
             return result;
         }
-        const writeScript="import sys,json;sys.path.insert(0,sys.argv[1]);from paper_background import write;data=json.load(sys.stdin);print(json.dumps(write(sys.argv[2],sys.argv[3],sys.argv[4],data['revision'],data['entries']),ensure_ascii=False))";
+        const writeScript=`import sys, json, sqlite3
+sys.path.insert(0, sys.argv[1])
+from paper_background import write
+data = json.load(sys.stdin)
+try:
+    result = write(sys.argv[2], sys.argv[3], sys.argv[4], data['revision'], data['entries'])
+except (ValueError, OSError, sqlite3.Error) as error:
+    sys.exit(str(error))
+print(json.dumps(result, ensure_ascii=False))`;
         const args=['-X','utf8','-c',writeScript,path.join(__dirname,'..','src'),context.globalStorageUri.fsPath,root,operation.state];
         const result=JSON.parse((await require('./backup').run(py,args,root,JSON.stringify({revision:operation.revision,entries:operation.entries}))).toString('utf8'));
         if(!hasAuthority())throw new Error('论文背景已保存，但宿主资格在回执前变化；请重新读取核对。');

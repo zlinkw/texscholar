@@ -86,7 +86,9 @@ test('selecting latexmk refreshes owned recipe and environment while preserving 
             assert.equal(recipe.command,edited?'author-tool':'python'); assert.equal(environments.at(-1).latexmkPath,chosen);
             if (!edited) {
                 assert.equal(recipe.args[recipe.args.indexOf('--latexmk')+1],chosen);
-                assert.match(require('node:child_process').execFileSync(chosen,['-v'],{cwd:process.env.LOCAL_LATEX_TEST_ROOT,windowsHide:true,encoding:'utf8'}),/Latexmk/i);
+                assert.match(require('node:child_process').execFileSync(chosen,['-v'],{
+                    cwd:process.env.LOCAL_LATEX_TEST_ROOT,env:tools.environment(),windowsHide:true,encoding:'utf8'
+                }),/Latexmk/i);
             }
         } finally {Object.assign(tools,old);}
     }

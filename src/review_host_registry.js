@@ -226,13 +226,16 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
                         && !current.resetting && current.generation===transaction.generation+1;
                     const resetCancelled=transaction.management && transaction.method==='reset' && message.ok===true
                         && message.result?.status==='cancelled' && !current.resetting && current.generation===transaction.generation;
+                    const resetFailed=current.generation===transaction.generation
+                        && (!current.resetting || resetReservations.get(transaction.root)?.socket===socket)
+                        && (message.ok===false || message.result?.status==='failed');
                     const resetRoleValid=transaction.resetRole && resetReservations.get(transaction.root)?.socket===socket
                         && current.resetting && current.generation===transaction.generation && currentEntry?.members.size===1 && !currentEntry.pending.size;
                     if (transaction.resetRole ? !resetRoleValid : transaction.management || transaction.command
                         ? !currentEntry?.members.has(socket)
                             || (transaction.management && transaction.method!=='status' && currentEntry.members.size!==1)
                             || (transaction.command && transaction.method!=='reset' && !transaction.uiCommand && (!current.eligible || current.generation!==transaction.generation))
-                            || (transaction.management && transaction.method==='reset' && !resetCompleted && !resetCancelled)
+                            || (transaction.management && transaction.method==='reset' && !resetCompleted && !resetCancelled && !resetFailed)
                         : !current.eligible || current.generation !== transaction.generation)
                         send(transaction.operation, {id:transaction.id, ok:false, error:'宿主资格已变化；事务保留待核对。'});
                     else {

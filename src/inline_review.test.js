@@ -4026,6 +4026,37 @@ test('single explicit option is sent while legacy single candidate keeps its con
     }
 });
 
+test('hidden workbench decisions require a choice when the cursor points elsewhere', async () => {
+    const f=hostFixture({autoPDF:false});await f.ui.ready;
+    try {
+        f.allCards['2']=structuredClone(f.data);
+        await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+        await f.ui.open(f.ui.records.get('2').c);
+        f.panelObject.active=false;
+        const editor=f.vscode.window.activeTextEditor;
+        editor.selection.start=f.ui.records.get('1').range.start;
+        const accept=f.handlers.get('localLatex.inlineAccept'),reject=f.handlers.get('localLatex.inlineReject');
+        let prompts=0;
+        f.vscode.window.showQuickPick=async choices=>{
+            prompts++;
+            assert.deepEqual(choices.map(c=>c.target?.id),[undefined,'1','2']);
+            return choices[0];
+        };
+        assert.equal((await accept()).status,'cancelled');
+        assert.equal((await reject()).status,'cancelled');
+        assert.equal(prompts,2);
+        assert.equal(f.ui.workbench.active.id,'2');
+        editor.selection.start=0;
+        await reject();
+        assert.match(f.notices.at(-1),/原文位置/);
+        assert(!f.backendCalls.some(c=>c.args.includes('decide')||c.args.includes('decide-batch')));
+        editor.selection.start=f.ui.records.get('1').range.start;
+        f.vscode.window.showQuickPick=async choices=>choices[1];
+        await accept();
+        assert.equal(f.ui.workbench.active.id,'1');
+    } finally {for(const item of f.context.subscriptions)item.dispose();}
+});
+
 test('accept shortcut binds the visible card instead of an unrelated editor cursor', async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     const f = hostFixture({autoPDF:false}); await f.ui.ready;
@@ -4034,6 +4065,7 @@ test('accept shortcut binds the visible card instead of an unrelated editor curs
     const row = f.rows()[0].children.find(r=>r.command.arguments[0].id==='ds');
     await f.handlers.get(row.command.command)(row.command.arguments[0]);
     assert.equal(f.ui.workbench.active.id,'ds');
+    f.panelObject.active=true;
     // The source editor still points at item 1; it must not choose the decision.
     await f.handlers.get('localLatex.inlineAccept')();
     assert.equal(f.ui.workbench.active.id,'ds','shortcut may reopen the choice, never the cursor target');

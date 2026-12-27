@@ -1202,10 +1202,25 @@ function createInlineReview(vscode, context, execute = run) {
             return numericX !== numericY ? (numericX ? -1 : 1) : x.length - y.length || x.localeCompare(y);
         });
     }
-    function decisionContext(arg) {
-        const c = arg === undefined ? (workbench.active?.id ? workbench.active : contextFor()) : arg;
+    function decisionContext(c) {
         if (!c || !['repo', 'owner', 'id', 'version'].every(k => typeof c[k] === 'string' && c[k])) throw new Error('接收目标缺少明确 ID/version；操作已停止，请重新打开审核项。');
         return {...c};
+    }
+    async function chooseDecisionTarget(action) {
+        if (workbench.focused?.id) return decisionContext(workbench.focused);
+        if (!vscode.window.activeTextEditor) throw new Error('请打开目标审核项或将光标放到待审原文。');
+        const source = decisionContext(contextFor()), card = workbench.active;
+        if (!card?.id || card.id === source.id || card.owner !== source.owner || !sameFile(card.repo,source.repo)) return source;
+        const session = batch;
+        const choice = await vscode.window.showQuickPick([
+            {label:'取消'},
+            {label:`源码光标 · 第 ${source.id} 项`, target:source},
+            {label:`审核工作台 · 第 ${card.id} 项`, target:decisionContext(card)}
+        ], {title:`源码与审核工作台指向不同编号，请选择要${action}的审核项`});
+        if (!choice?.target) return;
+        if (batch !== session || records.get(choice.target.id)?.c.version !== choice.target.version)
+            throw new Error('审核批次或候选已变化，请重新选择审核项。');
+        return choice.target;
     }
     async function decisionWithWriterWait(c, action, revalidate) {
         const finishWriter = require('./backup').reviewWriter(c.repo);
@@ -3156,7 +3171,13 @@ function createInlineReview(vscode, context, execute = run) {
     function command(name, handler, displayOnly = false) {
         context.subscriptions.push(vscode.commands.registerCommand(name, async (...args) => {
             if (['localLatex.inlineAccept', 'localLatex.inlineReject'].includes(name)) {
-                try {args = [decisionContext(args[0])];} catch (error) {return vscode.window.showErrorMessage(error.message);}
+                try {
+                    const target = args[0] === undefined
+                        ? await chooseDecisionTarget(name === 'localLatex.inlineReject' ? '拒绝' : '接收')
+                        : decisionContext(args[0]);
+                    if (!target) return {status:'cancelled'};
+                    args = [target];
+                } catch (error) {return vscode.window.showErrorMessage(error.message);}
             }
             await startup;
             if (busy && !displayOnly) {
