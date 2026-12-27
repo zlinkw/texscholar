@@ -22,7 +22,7 @@ RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', '
            'paper.code-snippets', 'document_roles.py', 'document_roles.js', 'project_reset.py', 'plugin_control.js', 'terminology.py', 'terminology.js', 'source_review.py', 'review_facts.py', 'review_checkpoint.py', 'review_archive.py', 'auto_backup.py',
            'review_blocks.py', 'review_color_marks.py', 'review_excerpts.py', 'texscholar-excerpt.sty', 'review_host_client.py', 'review_host_bridge.js', 'review_host_registry.js',
            'review_host_lifetime.js', 'review_host_transaction.js', 'review_host_edit.js',
-           'review.svg', 'review_math.js', 'bounded_select.js', 'agent_handoff.js', 'review_workbench.js', 'review_workbench_client.js', 'review_toolbar.js', 'review_workbench.css', 'collaboration-guide.md', 'mcp_server.py', 'mcp_config.py', 'mcp_setup.js', 'preferences_ui.js',
+           'review.svg', 'review_math.js', 'bounded_select.js', 'agent_handoff.js', 'review_workbench.js', 'review_workbench_client.js', 'review_toolbar.js', 'review_workbench.css', 'review_atom.css', 'collaboration-guide.md', 'mcp_server.py', 'mcp_config.py', 'mcp_setup.js', 'preferences_ui.js',
            'mcp_launcher.py', 'mcp_session.py', 'mcp_runtime.py', 'mcp_clients.py', 'mcp_version.js', 'updates.js', 'update_check.py', 'ai_context.py', 'chapter_index.py', 'review_state_io.py', 'reference_context.py', 'paper_background.py', 'final_review.py', 'final_review_requirements.js')
 
 

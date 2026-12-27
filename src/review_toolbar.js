@@ -13,16 +13,18 @@ const actions = {
     adaptOldFeedback:'适配旧批注', manageNotes:'批注管理'
 };
 const order = Object.keys(actions);
-const defaults = {order, visible:['previous','next','source','reopen','pdf','manageNotes','toggleChinese']};
+const defaults = {order, visible:['previous','next','source','pdf','manageNotes','toggleChinese']};
+const projects = Object.fromEntries(require('./quick_actions').ACTIONS
+    .filter(([,id]) => id !== 'localLatex.reviewWorkbench').map(([title,id]) => [id,title]));
 function valid(value) {
     return !!value && Array.isArray(value.order) && Array.isArray(value.visible)
-        && value.order.length === order.length && new Set(value.order).size === order.length
-        && value.order.every(id => order.includes(id)) && new Set(value.visible).size === value.visible.length
-        && value.visible.every(id => order.includes(id));
+        && order.every(id => value.order.includes(id)) && new Set(value.order).size === value.order.length
+        && value.order.every(id => order.includes(id) || typeof id === 'string' && Object.hasOwn(projects,id))
+        && new Set(value.visible).size === value.visible.length && value.visible.every(id => value.order.includes(id));
 }
 function read(value) {
     if (value == null) return defaults;
     if (!valid(value)) throw new Error('工具栏设置无效，请在 VS Code 设置中修正。');
     return value;
 }
-module.exports = {actions, defaults, valid, read};
+module.exports = {actions, projects, defaults, valid, read};

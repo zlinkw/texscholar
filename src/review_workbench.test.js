@@ -100,19 +100,46 @@ test('batch preflight returns exact conflicts without accepting a subset', async
 
 test('select all persists and redraws once while preserving choices and eligibility', () => {
     const vm=require('node:vm'),fs=require('node:fs'),source=fs.readFileSync(require.resolve('./review_workbench_client'),'utf8');
-    for (const type of ['selectAll','questionSelectAll']) {
+    for (const mode of ['filtered','unfiltered','questionSelectAll']) {
+        const type=mode==='questionSelectAll' ? mode : 'selectAll';
         const selection=new Map([['1',{id:'1',version:'v1',option:'C'}]]);let saves=0,renders=0;
         const one={checked:true,disabled:false},two={checked:false,disabled:false},blocked={checked:false,disabled:true};
         const choices=[{dataset:{directoryItem:'1'},value:'A'},{dataset:{directoryItem:'2'},value:'B'},{dataset:{directoryItem:'3'},value:'A'}];
         const checks=[one,two,blocked];checks.forEach((check,i)=>{check.nextElementSibling=choices[i];check.closest=()=>({dataset:{questionTarget:String(i+1),questionVersion:'v'+(i+1)}});});
-        const rows=checks.map((check,i)=>({querySelector:selector=>selector==='input'?check:choices[i]}));
-        const context={type,batchSelection:selection,directoryItems:[1,2,3].map(i=>({id:String(i),version:'v'+i})),
-            saveBatchSelection:()=>saves++,selectedCount:()=>renders++,$:id=>id==='directoryResults'?{children:rows}:{querySelectorAll:()=>checks.filter(check=>!check.disabled)}};
+        choices.forEach((node,i)=>{node.previousElementSibling=checks[i];});
+        const context={type,batchSelection:selection,directoryItems:[1,2,3].map(i=>({id:String(i),version:'v'+i,postponed:i===3,option:'A'})),
+            filterItems,batchEligible,current:{id:'2'},preview:'B',navigationFilter:{query:'',kind:'',notes:false,queue:'all'},
+            saveBatchSelection:()=>saves++,selectedCount:()=>renders++,$:id=>id==='directoryResults'?{querySelectorAll:()=>mode==='filtered'?choices:[]}:{querySelectorAll:()=>checks.filter(check=>!check.disabled)}};
         const marker="    if (type === '"+type+"') {",start=source.indexOf(marker),end=source.indexOf('\n    if (type ===',start+marker.length);
         vm.runInNewContext('(function(){'+source.slice(start,end)+'})()',context);
         assert.deepEqual([...selection.values()].map(item=>[item.id,item.version,item.option]),[['1','v1','C'],['2','v2','B']]);
         assert.equal(saves,1);assert.equal(renders,1);
+        if (mode==='filtered') assert.equal(two.checked,true);
+        assert.equal(blocked.checked,false);
     }
+});
+
+test('a candidate is only applied after explicit confirmation of the displayed text',()=>{
+    const vm=require('node:vm'),source=require('node:fs').readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const messages=[],dialog={open:false,showModal(){this.open=true;},close(){this.open=false;}};
+    const nodes={confirmChoice:dialog,confirmTitle:{},confirmLocation:{},confirmBefore:{},confirmAfter:{},confirmWarning:{},'edit-B':{value:'new draft'}};
+    const context={choice:undefined,current:{id:'2'},directoryItems:[],data:{original:'original',edit:{file:'main.tex'}},
+        options:[{label:'A',after:'first'},{label:'B',after:'second'}],colorRevisions:new Map(),$:id=>nodes[id],
+        keepReading:f=>f(),renderReadings(){},buttons(){},status(){},send:(type,m)=>messages.push([type,m.option,m.value])};
+    const start=source.indexOf('function chooseOption(');
+    vm.runInNewContext(source.slice(start,source.indexOf("document.addEventListener('click'",start)),context);
+    const button={dataset:{action:'accept'},isConnected:true,title:'check'};
+    context.requestAcceptance(button);assert(!dialog.open);
+    context.chooseOption('B');context.requestAcceptance(button);assert(dialog.open);
+    assert.equal(nodes.confirmAfter.textContent,'second');assert.equal(messages.length,0);
+    context.cancelAcceptance();context.confirmAcceptance();assert.equal(messages.length,0);
+    context.requestAcceptance(button);context.confirmAcceptance();context.confirmAcceptance();
+    assert.deepEqual(messages,[['accept','B',undefined]]);
+    button.dataset={action:'saveAccept',option:'B'};
+    context.requestAcceptance(button);assert.equal(nodes.confirmAfter.textContent,'new draft');
+    nodes['edit-B'].value='changed';context.confirmAcceptance();assert.equal(messages.length,1);
+    context.requestAcceptance(button);context.confirmAcceptance();
+    assert.deepEqual(messages[1],['saveAccept','B','changed']);
 });
 
 test('same-point insertion ordering preserves other targets and exact selected text', () => {
@@ -202,10 +229,10 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const services={session:()=> 's',read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],questions:()=>[]};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState:state},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'page'});
     const accept={dataset:{action:'accept'},hasAttribute:()=>true,disabled:false}, reject={dataset:{action:'reject'},hasAttribute:()=>true,disabled:false};
-    const elements={note:{value:''},blockSource:{},acceptRecommended:accept,operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
+    const elements={note:{value:''},blockSource:{},acceptChoice:accept,choiceStatus:{},operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
     const client={data:structuredClone(data),draft:{A:'unsaved'},keepReading:f=>f(),renderNotes(){},renderQuestions(){},renderFeedbackManager(){},
         phaseOnly:false,waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
-        options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
+        choice:'A',transactionBlocked:false,options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
         document:{querySelector:()=>({disabled:false}),querySelectorAll:selector=>selector==='button[data-write]'||selector==='button[data-action]'?[accept,reject]:selector==='[data-action="accept"],[data-action="saveAccept"]'?[accept]:[]}};
     const buttonStart=source.indexOf('function buttons()'),buttonEnd=source.indexOf('\nfunction style(',buttonStart);
     vm.runInNewContext(source.slice(buttonStart,buttonEnd),client);
@@ -1751,7 +1778,7 @@ test('toolbar preferences save only supported action order and remain profile sc
     const view=createWorkbench(vscode,{subscriptions:[],globalState},services);view.setRecords(new Map([['1',{c,data}]]));await view.show(c);await receive({type:'ready',instance:'page'});
     const initial=messages.findLast(m=>m.type==='content').toolbar;assert.deepEqual(initial.visible,require('./review_toolbar').defaults.visible);
     await receive({type:'toolbarSave',instance:'page',toolbar:{order:['unknown'],visible:['unknown']}});assert.deepEqual(writes,[]);assert(messages.findLast(m=>m.type==='toolbarResult').error);
-    const value={order:[...initial.order].reverse(),visible:['handoff','source']};await receive({type:'toolbarSave',instance:'page',toolbar:value});
+    const value={order:['localLatex.saveBuild',...initial.order].reverse(),visible:['handoff','source','localLatex.saveBuild']};await receive({type:'toolbarSave',instance:'page',toolbar:value});
     assert.deepEqual(writes,['reviewToolbar']);assert.deepEqual(values.reviewToolbar,value);
     await view.show(c);assert.deepEqual(messages.findLast(m=>m.type==='content').toolbar,value);
     const reset={order:[...initial.order],visible:['previous','next']};
@@ -2138,6 +2165,8 @@ test('toolbar requires a complete catalog and preserves current saved choices',(
     assert.equal(catalog.read(null),catalog.defaults);
     assert.throws(()=>catalog.read({...saved,order:order.slice(1)}),/无效/);
     assert.throws(()=>catalog.read({order,visible:['unknown']}),/无效/);
+    assert.throws(()=>catalog.read({order:[...order,'workbench.action.closeWindow'],visible:['workbench.action.closeWindow']}),/无效/);
+    assert.throws(()=>catalog.read({order,visible:['localLatex.saveBuild']}),/无效/);
 });
 
 const {selection} = require('./review_workbench');

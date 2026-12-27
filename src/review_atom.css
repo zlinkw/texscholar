@@ -1,0 +1,41 @@
+/* Match LabDeck's Atom One surfaces. Contrast themes keep the host palette. */
+@media (forced-colors:none) {
+  body.vscode-light {
+    color-scheme: light;
+    --vscode-editor-background:#fafafa; --vscode-editor-foreground:#383a42;
+    --vscode-sideBar-background:#eaeaeb; --vscode-panel-border:#e3e3e3;
+    --vscode-descriptionForeground:#717171; --vscode-focusBorder:#526fff;
+    --vscode-button-background:#5871ef; --vscode-button-hoverBackground:#6b83ed;
+    --vscode-input-background:#fff; --vscode-input-border:#dbdbdc;
+    --vscode-list-hoverBackground:#dbdbdc66; --vscode-list-inactiveSelectionBackground:#dbdbdc;
+    --vscode-toolbar-hoverBackground:#b8b8b850; --vscode-editor-selectionBackground:#e5e5e6;
+    --review-surface:#fff; --review-subtle:#f5f5f5; --review-accent:#4078f2;
+    --review-added:#50a14f; --review-removed:#e45649; --review-shadow:0 4px 16px #00000020;
+  }
+  body.vscode-dark {
+    color-scheme: dark;
+    --vscode-editor-background:#282c34; --vscode-editor-foreground:#abb2bf;
+    --vscode-sideBar-background:#21252b; --vscode-panel-border:#3b3e43;
+    --vscode-descriptionForeground:#9da5b4; --vscode-focusBorder:#528bff;
+    --vscode-button-background:#4d78cc; --vscode-button-hoverBackground:#6087cf;
+    --vscode-input-background:#1b1d23; --vscode-input-border:#3a3f4b;
+    --vscode-list-hoverBackground:#2c313a66; --vscode-list-inactiveSelectionBackground:#2c313a;
+    --vscode-toolbar-hoverBackground:#5a5d5e50; --vscode-editor-selectionBackground:#3e4451;
+    --review-surface:#2c313a; --review-subtle:#21252b; --review-accent:#61afef;
+    --review-added:#98c379; --review-removed:#e06c75; --review-shadow:0 4px 16px #0006;
+  }
+  body:is(.vscode-light,.vscode-dark) {
+    --vscode-foreground:var(--vscode-editor-foreground);
+    --vscode-input-foreground:var(--vscode-editor-foreground);
+    --vscode-button-foreground:#fff; --vscode-button-border:transparent;
+    --vscode-button-secondaryBackground:var(--vscode-list-hoverBackground);
+    --vscode-button-secondaryForeground:var(--vscode-foreground);
+    --vscode-button-secondaryHoverBackground:var(--vscode-toolbar-hoverBackground);
+    --vscode-textBlockQuote-background:var(--review-subtle);
+    --vscode-errorForeground:var(--review-removed);
+    --vscode-list-activeSelectionBackground:var(--vscode-list-inactiveSelectionBackground);
+    --vscode-list-activeSelectionForeground:var(--vscode-editor-foreground);
+    background:var(--vscode-editor-background);
+    color:var(--vscode-editor-foreground);
+  }
+}
