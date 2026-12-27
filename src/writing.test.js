@@ -221,6 +221,9 @@ test('task materials retain multiple source selections and code point evidence o
     text='前😀,42\n';editor={document:{uri:{scheme:'file',fsPath:'/paper/results.csv'},getText:()=>text,offsetAt:x=>x},selections:[{start:4,end:6,isEmpty:false}]};
     await handlers.get('localLatex.addTaskMaterial')();
     const entries=writing.projectMaterials('/paper'), request=writing.materialRequest('/paper');
+    const shared=writing.manageMcpMaterial(vscode,'/paper',{method:'list'}).materials;
+    assert(shared.every(item=>typeof item.id==='string' && item.id));
+    assert.equal(new Set(shared.map(item=>item.id)).size,3);
     assert.equal(entries.length,3);assert.equal(request.scopes[0].quote,'前😀');assert.equal(request.evidence_scopes[0].quote,'42');
     assert.equal(request.evidence_scopes[0].start,3);assert.deepEqual(request.ids,[]);
     assert.throws(()=>writing.selectedMaterial(editor,folder,{start:2,end:3,isEmpty:false}),/Unicode/);
@@ -234,12 +237,17 @@ test('task materials retain multiple source selections and code point evidence o
 test('MCP task materials use the current editor version and remain in-memory',()=>{
     const writing=require('./writing'),path=require('node:path'),root=path.join(testRoot,'mcp-material-project');
     require('node:fs').mkdirSync(root,{recursive:true});const file=path.join(root,'main.tex');require('node:fs').writeFileSync(file,'fixture');
-    const text='Before. Selected text. After.',version=7,hash=require('node:crypto').createHash('sha256').update(text).digest('hex'),start=Array.from(text.slice(0,text.indexOf('Selected'))).length,end=Array.from(text.slice(0,text.indexOf('Selected')+'Selected text'.length)).length;
+    const text='Before 😀. Selected text. After.',version=7,hash=require('node:crypto').createHash('sha256').update(text).digest('hex'),start=Array.from(text.slice(0,text.indexOf('Selected'))).length,end=Array.from(text.slice(0,text.indexOf('Selected')+'Selected text'.length)).length;
     const doc={uri:{scheme:'file',fsPath:file},languageId:'latex',version,isDirty:false,isClosed:false,getText:()=>text,positionAt(offset){return {offset};},offsetAt(position){return position.offset;}};
     const vscode={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:root}}],textDocuments:[doc],getWorkspaceFolder:()=>({uri:{fsPath:root}})},Range:class{constructor(start,end){this.start=start;this.end=end;}}};
     assert.deepEqual(writing.manageMcpMaterial(vscode,root,{method:'list'}).materials,[]);
     assert.throws(()=>writing.manageMcpMaterial(vscode,root,{method:'add',file:'main.tex',expected_editor_version:version-1,expected_editor_sha256:hash,start,end}),/已变化/);
-    const added=writing.manageMcpMaterial(vscode,root,{method:'add',file:'main.tex',expected_editor_version:version,expected_editor_sha256:hash,start,end});
+    const hostRoot=process.platform==='win32'?root.toLowerCase():root;
+    const add={method:'add',file:'main.tex',expected_editor_version:version,expected_editor_sha256:hash,start,end};
+    assert.throws(()=>writing.manageMcpMaterial(vscode,hostRoot,{...add,end:Array.from(text).length+1}),/范围超出/);
+    const added=writing.manageMcpMaterial(vscode,hostRoot,add);
+    assert.equal(added.material.position,1);
+    assert.deepEqual(writing.manageMcpMaterial(vscode,hostRoot,{method:'list'}).materials,[added.material]);
     assert.equal(added.status,'completed');assert.equal(added.persisted,false);assert.equal(added.material.quote,'Selected text');
     const id=added.material.id;assert.equal(writing.manageMcpMaterial(vscode,root,{method:'move',id,direction:'up'}).materials[0].id,id);
     assert.equal(writing.projectMaterials(root).length,1);

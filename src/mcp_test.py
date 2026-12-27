@@ -105,6 +105,29 @@ class MCP(unittest.TestCase):
         self.assertEqual(constructor.call_args.kwargs,{'reserve':False})
         self.assertEqual(seen,[{'action':'request_plugin_update','version':'99.1.2'}])
 
+    def test_offline_host_reports_how_to_connect_without_exposing_endpoint(self):
+        server = self.server()
+        request = {'id': 1, 'method': 'tools/call', 'params': {'name': 'read_paper_background',
+                   'arguments': {'project': str(self.root), 'state': '.codex-review/state.json'}}}
+        # Load the real transport instead of the backend suite's in-process editor.
+        with patch.dict(sys.modules):
+            sys.modules.pop('review_host_client', None)
+            import review_host_client as client
+            connect = 'review_host_client.open' if os.name == 'nt' else 'socket.socket.connect'
+            for failure in (FileNotFoundError, ConnectionRefusedError):
+                with self.subTest(failure=failure), patch(connect, side_effect=failure('fixture-endpoint')) as attempt:
+                    result = server.message(request)['result']
+                    attempt.assert_called_once()
+                    self.assertTrue(result['isError'])
+                    detail = result['structuredContent']
+                    self.assertRegex(detail['message'], 'VS Code.*受信任.*等待.*激活')
+                    self.assertNotIn('fixture-endpoint', str(result))
+                    self.assertFalse(detail['recovery']['automatic_retry'])
+            with patch(connect, side_effect=PermissionError('denied')):
+                with self.assertRaises(PermissionError):
+                    with client.HostSession(self.root):
+                        self.fail('unexpected host connection')
+
     def test_management_uses_control_connection_without_source_reservation(self):
         from contextlib import nullcontext
         from types import SimpleNamespace

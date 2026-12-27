@@ -40,8 +40,10 @@ class HostSession:
             if self.reserve:
                 self.exchange('reserve-review-transaction', root=self.root)
             return self
-        except BaseException:
+        except BaseException as error:
             self.__exit__(None, None, None)
+            if self.stream is None and isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+                raise HostError('未连接到审核宿主。请在 VS Code 中打开对应的受信任项目，等待 TeXScholar 激活后核对操作状态。') from error
             raise
 
     def __exit__(self, *_):

@@ -44,7 +44,15 @@ function materialRequest(project, entries=projectMaterials(project)) {
     for (const item of entries) {const list=item.kind==='evidence'?evidence_scopes:scopes;list.push(item.value);material_order.push({kind:item.kind==='evidence'?'evidence_scopes':'scopes',index:list.length});}
     return {project,ids:[],...(scopes.length ? {scopes} : {}),...(evidence_scopes.length ? {evidence_scopes} : {}),material_order};
 }
-function projectMaterials(project) {return materials.filter(item=>item.project===project);}
+function projectMaterials(project) {
+    const {samePath}=require('./tools');
+    return materials.filter(item=>samePath(item.project,project));
+}
+function addMaterial(item) {
+    const saved={...item,id:String(nextMaterialId++)};
+    materials.push(saved);
+    return saved;
+}
 function consumeMaterials(entries) {for (const entry of entries) {const index=materials.indexOf(entry);if(index>=0) materials.splice(index,1);}}
 function manageMcpMaterial(vscode, root, operation) {
     const current=projectMaterials(root);
@@ -63,12 +71,14 @@ function manageMcpMaterial(vscode, root, operation) {
         if(doc.version!==operation.expected_editor_version||hash!==operation.expected_editor_sha256)throw new Error('材料缓冲区已变化，请重新读取后再选择。');
         const folder=(vscode.workspace.workspaceFolders||[]).find(item=>item.uri.scheme==='file'&&require('./tools').samePath(item.uri.fsPath,root));
         if(!folder)throw new Error('材料项目不属于当前宿主。');
-        if(!Number.isSafeInteger(operation.start)||!Number.isSafeInteger(operation.end)||operation.start<0||operation.end<operation.start)throw new Error('材料范围无效。');
-        const full=doc.getText(),start=Array.from(full).slice(0,operation.start).join('').length,end=Array.from(full).slice(0,operation.end).join('').length;
-        if(start>end||Array.from(full).slice(0,start).join('').length!==operation.start||Array.from(full).slice(0,end).join('').length!==operation.end)throw new Error('材料范围超出当前文件。');
+        if(operation.start<0||operation.end<=operation.start)throw new Error('材料范围无效。');
+        const points=Array.from(doc.getText());
+        if(operation.end>points.length)throw new Error('材料范围超出当前文件。');
+        const start=points.slice(0,operation.start).join('').length;
+        const end=start+points.slice(operation.start,operation.end).join('').length;
         const range=new vscode.Range(doc.positionAt(start),doc.positionAt(end));
         const item=selectedMaterial({document:doc,selection:range,uri:doc.uri},folder,range);
-        const saved={...item,id:String(nextMaterialId++)};materials.push(saved);
+        const saved=addMaterial(item);
         return {status:'completed',material:{id:saved.id,position:projectMaterials(root).length,kind:saved.kind,...saved.value},source_version:doc.version,source_sha256:hash,persisted:false};
     }
     if(operation.method==='remove'||operation.method==='move'){
@@ -131,7 +141,7 @@ function activate(context, vscode = require('vscode'), registrationReady) {
             if (!folder) throw new Error('材料不在已打开的论文项目中。');
             const selections=editor.selections || [editor.selection];
             const added=selections.map(selection=>selectedMaterial(editor,folder,selection));
-            materials.push(...added);
+            added.forEach(addMaterial);
             vscode.window.showInformationMessage(`已加入 ${added.length} 条任务材料；可继续选择其他文件，再从 AI 论文助手使用清单。`);
         } catch(error) {vscode.window.showErrorMessage(error.message);}
     }));
