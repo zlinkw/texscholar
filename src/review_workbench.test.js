@@ -229,7 +229,7 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const services={session:()=> 's',read:async()=>structuredClone(data),style:()=>require('./review_style').defaults,selection:()=> 'A',pdfStatus:()=>'',autoTranslate:()=>false,directory:()=>[],questions:()=>[]};
     const view=createWorkbench(vscode,{subscriptions:[],workspaceState:state},services);view.setRecords(records);await view.show(c);await receive({type:'ready',instance:'page'});
     const accept={dataset:{action:'accept'},hasAttribute:()=>true,disabled:false}, reject={dataset:{action:'reject'},hasAttribute:()=>true,disabled:false};
-    const elements={note:{value:''},blockSource:{},acceptChoice:accept,choiceStatus:{},operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
+    const elements={note:{value:''},blockSource:{},acceptChoice:accept,choiceStatus:{},previewState:{},operationStatus:{},stashChoice:{value:''},notePurpose:{value:''}};
     const client={data:structuredClone(data),draft:{A:'unsaved'},keepReading:f=>f(),renderNotes(){},renderQuestions(){},renderFeedbackManager(){},
         phaseOnly:false,waiting:false,coordinating:false,unavailable:false,conflict:false,actionNames:{accept:'接收',reject:'拒绝'},passiveActions:new Set(),coordinatedWrites:new Set(),sideBusy:new Set(),
         choice:'A',transactionBlocked:false,options:[{label:'A'}],stashes:[],editingNote:null,selectionStale:false,current:c,selectedCount(){},hasDraft:()=>false,$:id=>elements[id],
@@ -240,6 +240,7 @@ test('same version readiness refresh reaches client without replacing drafts', a
     const consume=vm.runInNewContext('(message)=>{'+source.slice(start,end)+'}',client);
     for(const ready of [false,true]) {records.get('a').data.response_readiness={ready,reason:'waiting',blockers:['1']};view.sync(records,c);const message=messages.findLast(m=>m.type==='notes');consume(message);assert.equal(client.data.response_readiness.ready,ready);assert.equal(accept.disabled,false);assert.equal(reject.disabled,false);assert.equal(client.draft.A,'unsaved');}
     records.get('a').data.edit.freshness='needs-recheck';records.get('a').data.edit.deps=['1'];view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));
+    assert.equal(elements.previewState.textContent,'已选 A');
     assert.match(elements.operationStatus.textContent,/依赖已变化，需复核.*1/);assert.equal(accept.disabled,false);assert.equal(client.draft.A,'unsaved');
     delete records.get('a').data.edit.freshness;view.sync(records,c);consume(messages.findLast(m=>m.type==='notes'));assert.doesNotMatch(elements.operationStatus.textContent,/需复核/);
 });

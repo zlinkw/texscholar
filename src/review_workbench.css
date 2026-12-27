@@ -4,15 +4,28 @@ button,.more>summary,.more>.menu button,#directoryResults button,#staleSelection
 .more>summary{display:flex;align-items:center;justify-content:center}
 header{display:block;padding:6px 12px;z-index:5}
 .primaryBar,.toolbarControls,.ribbonRow{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-.primaryBar{gap:6px}
-.primaryBar .modeActions{margin-left:auto}
-#primaryNavigation{display:flex;gap:4px}
-#primaryNavigation button,main #acceptChoice{font-size:var(--primary-button-font,14px);min-height:var(--primary-button-height,34px);padding:4px var(--primary-button-padding,14px);font-weight:600}
+.primaryBar{gap:10px}
+.modeActions,.segments{display:inline-flex;align-items:center;gap:2px;background:var(--review-subtle,var(--vscode-sideBar-background));border:1px solid var(--vscode-panel-border);padding:2px;border-radius:6px}
+.modeActions button:not([aria-pressed=true]),.segments button:not([aria-pressed=true]){background:transparent}
+.modeActions button[aria-pressed=true],.segments button[aria-pressed=true]{border-color:var(--vscode-panel-border);background:var(--review-surface,var(--vscode-editor-background));color:var(--review-accent,var(--vscode-focusBorder));font-weight:600}
+.primaryBar svg,.compareBar svg,.reviewHeading svg,.noteShortcut svg{vertical-align:middle;pointer-events:none}
+.customizeToolbar svg,.noteShortcut svg,.segments svg{margin-right:4px}
+#primaryNavigation{display:flex;align-items:center;gap:2px;border-left:1px solid var(--vscode-panel-border);padding-left:8px}
+#primaryNavigation button{padding:3px 6px;font-variant-numeric:tabular-nums}
+#primaryNavigation button:not(:hover),.toolbarControls :is(.iconButton,.customizeToolbar,summary):not(:hover),#toolbarCustom button:not(:hover){background:transparent;color:inherit}
+#primaryNavigation button:enabled:hover,#toolbarCustom button:enabled:hover{color:inherit;background:var(--vscode-toolbar-hoverBackground)}
+main #acceptChoice{font-size:var(--primary-button-font,14px);min-height:var(--primary-button-height,34px);padding:4px var(--primary-button-padding,14px);font-weight:600}
 #progress{max-width:24em;font-size:var(--control-font-size,13px)}
-.toolbarControls{gap:4px}
+.toolbarControls{gap:3px;margin-left:auto}
+.toolbarControls .more>summary,.toolbarControls .iconButton{padding:3px 6px;min-width:28px}
+#mainMenu{width:min(19em,calc(100vw - 20px))}
+#mainMenu button{width:100%;text-align:left}
+#mainMenu button:not(:hover){background:transparent;color:inherit}
 .toolbarControls button{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);padding:3px 10px}
-.ribbonRow{padding-top:5px;gap:4px}
-.ribbonRow>.more{margin-left:auto}
+.ribbonRow{min-width:0;max-width:100%;margin-left:auto}
+#toolbarCustom:not(:empty){border-inline:1px solid var(--vscode-panel-border);padding:0 6px}
+#toolbarCustom button{white-space:normal}
+.ribbonRow:not([hidden])+.toolbarControls{margin-left:0}
 #toolbarSearch{width:100%;padding:6px 8px}
 #toolbarChoices label{overflow-wrap:anywhere}
 #toolbarChoices input{accent-color:var(--vscode-focusBorder)}
@@ -22,9 +35,17 @@ header button,header .more>summary{font-size:var(--tool-button-font,12px);min-he
 #toolbarEditor{margin-top:5px;padding:5px 7px;background:var(--vscode-textBlockQuote-background,var(--vscode-sideBar-background));font-size:12px;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 #toolbarEditor span{flex:1}
 body.toolbar-editing [data-toolbar-id]{outline:1px dashed var(--vscode-focusBorder);cursor:grab}
-body.toolbar-editing [data-toolbar-id]::before{content:'⠿ ';color:var(--vscode-descriptionForeground)}
+body.toolbar-editing header [data-toolbar-id]::before{content:'⠿ ';color:var(--vscode-descriptionForeground)}
 [data-toolbar-id].dragTarget{outline:2px solid var(--vscode-focusBorder)!important}
-#toolbarChoices>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:3px;margin:3px 0;font-size:12px}
+#toolbarChoices>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px;margin:2px 0;padding:4px 5px;font-size:13px;align-items:center}
+#toolbarChoices label{display:flex;align-items:center;gap:6px;cursor:pointer}
+#toolbarChoices>div:has(:checked){background:var(--review-subtle,var(--vscode-sideBar-background));border-radius:4px}
+#toolbarChoices>div:has(:checked):not(:has(+div :checked)){margin-bottom:10px}
+#toolbarDialog[open]{display:flex;flex-direction:column;gap:8px;height:100%;overflow:hidden}
+#toolbarDialog p{font-size:12px;color:var(--vscode-descriptionForeground);margin:0}
+#toolbarChoices{min-height:0;flex:1;overflow:auto;padding:2px}
+#toolbarChoices>div:not(:has(:checked)) button{visibility:hidden}
+.toolbarSaveRow{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;border-top:1px solid var(--vscode-panel-border);padding-top:10px}
 #toolbarChoices button{padding:2px 5px}
 .settingsPane{position:fixed;inset:0 0 0 auto;margin:0;width:var(--settings-width);min-width:0;max-width:45vw;max-height:100vh;border-radius:0;border-left:1px solid var(--vscode-panel-border);box-shadow:-3px 0 12px #0002;z-index:8;padding:12px}
 body.settings-open{margin-right:min(var(--settings-width),45vw)}
@@ -37,26 +58,55 @@ body.settings-open{margin-right:min(var(--settings-width),45vw)}
 .settingsPane .buttonFields label{font-size:11px;display:flex;flex-direction:column;gap:3px}
 .settingsPane .buttonFields input{width:100%;padding:3px}
 .settingsPane small{font-size:11px}
-main{padding:8px 12px}
-.reviewHeading{gap:4px;margin-bottom:4px}
+main{padding:16px clamp(12px,2.2vw,36px) 0}
+#review{min-height:calc(100vh - var(--toolbar-height) - 44px);display:flex;flex-direction:column}
+#review>*{min-width:0}
+.reviewTitle{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#title{font-size:1.2em;font-weight:600;margin:0}
+#locationPath{color:var(--vscode-descriptionForeground);font-size:13px;overflow-wrap:anywhere;margin-top:4px;white-space:pre-wrap}
+#reviewState,.badge{font-size:12px;border-radius:4px;padding:2px 7px;background:color-mix(in srgb,currentColor 10%,transparent)}
+#reviewState{color:var(--review-accent,var(--vscode-focusBorder))}
+.readingTools>summary{gap:5px}
+.readingTools label{display:flex;align-items:center;justify-content:space-between}
+#requirementsSection .question{border:1px solid var(--vscode-panel-border);border-radius:6px;margin:0 0 12px;padding:8px 12px;background:var(--review-surface,var(--vscode-editor-background))}
+#questions summary{cursor:pointer;line-height:1.5}
+#questions summary strong{font-size:13px;font-weight:400}
+#questions summary span{font-weight:600;color:var(--review-accent,var(--vscode-focusBorder));margin-right:10px}
+#questionStage{margin:0 0 10px}
+#questionStage:has(>button[hidden]){display:none}
+#questionStage button{font-size:12px}
+#blockEditor{font-size:13px}
+#blockEditor summary{cursor:pointer;color:var(--vscode-descriptionForeground);padding-top:6px}
+.reviewHeading{gap:8px;margin-bottom:12px}
 h3{font-size:14px}h4{font-size:13px}
-.reviewHeading .optionActions{font-size:12px}
-#options,.questionOptions{gap:8px;align-items:stretch}
+#options,.questionOptions{gap:12px;align-items:stretch}
 #options>article:only-child{grid-column:1/-1}
 @media(min-width:761px){#options:where(:has(>article:nth-child(2):last-child)){grid-template-columns:repeat(2,minmax(0,1fr))}}
-article,.questionOption{border:1px solid var(--vscode-panel-border);border-radius:6px;box-shadow:none;padding:10px 12px;background:var(--review-surface,var(--vscode-editor-background))}
+article,.questionOption{border:1px solid var(--vscode-panel-border);border-radius:6px;box-shadow:none;padding:14px 16px;background:var(--review-surface,var(--vscode-editor-background))}
 article.selected,.questionOption.selected{border-color:var(--vscode-focusBorder);box-shadow:inset 0 0 0 1px var(--vscode-focusBorder);outline:none}
-article.selected .optionHeading,.questionOption.selected .optionHeading{border-color:var(--vscode-focusBorder)}
-.optionActions button:enabled:hover,#primaryNavigation button:enabled:hover,#acceptChoice:enabled:hover{background:var(--vscode-button-hoverBackground);color:var(--vscode-button-foreground)}
+#options>article.selected{background:color-mix(in srgb,var(--vscode-focusBorder) 6%,var(--review-surface,var(--vscode-editor-background)))}
+.optionActions button:enabled:hover,#acceptChoice:enabled:hover{background:var(--vscode-button-hoverBackground);color:var(--vscode-button-foreground)}
 .optionActions button.secondary:enabled:hover,.more>summary:hover{background:var(--vscode-button-secondaryHoverBackground);color:var(--vscode-button-secondaryForeground)}
 textarea:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:1px}
-#options .optionHeading{flex-direction:row;align-items:center;gap:4px;padding-bottom:4px;border-bottom:1px solid var(--vscode-panel-border);margin-bottom:6px}
+#options .optionHeading{flex-direction:row;align-items:center;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+#options h4{display:flex;align-items:center;gap:8px}
+.letter{display:grid;place-items:center;width:28px;height:28px;border-radius:5px;background:var(--review-subtle,var(--vscode-sideBar-background));border:1px solid var(--vscode-panel-border)}
+.selected .letter{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:transparent}
+.badge{color:var(--review-added,var(--vscode-foreground))}
+.badge:empty{display:none}
+#options [data-action=choose]{border-color:var(--vscode-panel-border);font-weight:600;font-size:var(--control-font-size,13px);padding:4px 10px}
+#options [data-action=choose][aria-pressed=true]{border-color:var(--vscode-focusBorder)}
+#options .more>summary{background:transparent;font-size:15px}
+#options .reason summary{font-size:13px}
+#options .draftLabel:empty{display:none}
 #options .optionActions{margin-left:auto;gap:3px}
 main button,main .more>summary{font-size:var(--card-button-font,11px);min-height:var(--card-button-height,24px);padding:2px var(--card-button-padding,6px)}
 .optionHeading h4{font-size:15px}
-.reference,.questionReference{padding:10px 12px;border-radius:6px;border:1px solid var(--vscode-panel-border)}
+.reference,.questionReference{padding:14px 16px;border-radius:6px;border:1px solid var(--vscode-panel-border)}
 .reference>h4{display:flex;align-items:center;gap:8px;margin:0 0 6px}
-.reference>h4 button{margin-left:auto}
+.reference>h4 .noteShortcut{margin-left:auto}
+.reference>h4{flex-wrap:wrap;font-size:15px}
+#originalTarget,#previewState{color:var(--vscode-descriptionForeground);font-size:13px;font-weight:400}
 button,select,input,textarea,.more>summary{border-radius:4px}
 button:enabled:hover{background:var(--vscode-button-hoverBackground)}
 button.secondary:enabled:hover,.toolbarControls button:enabled:hover,.more>summary:hover{background:var(--vscode-button-secondaryHoverBackground);color:var(--vscode-button-secondaryForeground)}
@@ -69,13 +119,16 @@ dialog{background:var(--review-surface,var(--vscode-editor-background));color:va
 .more>.menu{background:var(--vscode-sideBar-background);gap:4px}
 #toolbarDialog,#appearanceDialog{background:var(--vscode-editor-background);border-radius:0}
 #decisionBar,.noteBar,.compareBar{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
-.compareBar{margin:8px 0}
-.compareBar h4{margin:0 auto 0 0}
+.compareBar{margin:15px 0 10px;gap:8px}
+.compareBar h4{margin:0;font-size:16px}
+#previewState{margin-right:auto}
+.noteBar{margin:12px 0}
+.noteBar button{background:transparent;border:1px solid var(--vscode-panel-border);font-size:12px}
 #options.stacked{grid-template-columns:minmax(0,1fr)}
-@media(max-width:760px){[data-action=stackOptions]{display:none}}
+@media(max-width:760px){.compareBar .segments{display:none}}
 #options .optionHeading .menu{min-width:min(13em,calc(100vw - 32px))}
 html{scroll-padding-bottom:58px}
-#decisionBar{position:sticky;bottom:0;z-index:1;border-top:1px solid var(--vscode-panel-border);background:var(--vscode-editor-background);padding:8px 0}
+#decisionBar{margin-top:auto;position:sticky;bottom:0;z-index:1;border-top:1px solid var(--vscode-panel-border);background:var(--vscode-editor-background);padding:10px 0;gap:8px}
 #choiceStatus{margin-left:auto;font-size:var(--control-font-size,13px);color:var(--vscode-descriptionForeground);padding:0 6px}
 #decisionBar [data-action=reject]{color:var(--review-removed,var(--vscode-errorForeground))}
 #confirmChoice{width:min(46em,calc(100vw - 16px));padding:16px}
@@ -83,7 +136,7 @@ html{scroll-padding-bottom:58px}
 #confirmChoice [data-action=confirmAccept]{float:right}
 #intentPanel,#previousFeedback,.reason{font-size:var(--control-font-size,13px);color:var(--vscode-descriptionForeground)}
 #intentPanel summary,#previousFeedback summary,.reason summary{cursor:pointer}
-#options .reason{margin:8px 0 0;border-top:1px solid var(--vscode-panel-border);padding-top:6px}
+#options .reason{margin:12px 0 0;border-top:1px solid var(--vscode-panel-border);padding-top:9px}
 #options .reason .review-text{margin-top:4px;color:var(--vscode-editor-foreground)}
 body.comfortable #options{gap:12px}
 body.comfortable #options>article,body.comfortable .reference{padding:16px}
@@ -107,8 +160,8 @@ body.translation-parallel .reference>h4,body.translation-parallel .reference>det
 #phaseQuestions details{border-bottom:1px solid var(--vscode-panel-border);padding:5px 0}
 #phaseQuestions pre{font-size:var(--review-font-size,16px)}
 #phaseView .phaseMessage{color:var(--vscode-descriptionForeground);font-size:13px}
-@media(max-width:760px){#options{grid-template-columns:1fr}.primaryBar .modeActions{margin-left:0}.settingsPane{--settings-width:270px;padding:8px}.settingsPane .appearanceFields,.settingsPane .buttonFields{grid-template-columns:1fr}.toolbarControls button{padding:3px 6px}#progress{max-width:14em}}
-@media(max-width:480px){body.settings-open{margin-right:0;margin-bottom:42vh}.settingsPane{inset:auto 0 0;max-width:none;width:100%;height:40vh}.settingsPane .buttonFields{grid-template-columns:1fr 1fr 1fr}body.translation-parallel #options .detail:has(>.zh:not([hidden]):not(:empty)),body.translation-parallel .reference:has(>#originalZh:not([hidden]):not(:empty)){display:block}body.translation-parallel .zh{border-left:0;border-top:1px solid var(--vscode-panel-border);padding:6px 0 0;margin-top:6px}}
+@media(max-width:760px){#options{grid-template-columns:1fr}.primaryBar{gap:5px}.ribbonRow{order:3;margin-left:0}.ribbonRow:not([hidden])+.toolbarControls{margin-left:auto}main{padding:10px}.settingsPane{--settings-width:270px;padding:8px}.settingsPane .appearanceFields,.settingsPane .buttonFields{grid-template-columns:1fr}.toolbarControls button{padding:3px 6px}#progress{max-width:14em}}
+@media(max-width:480px){body.settings-open{margin-right:0;margin-bottom:42vh}#toolbarDialog[open]{height:48vh}.settingsPane{inset:auto 0 0;max-width:none;width:100%;height:40vh}.settingsPane .buttonFields{grid-template-columns:1fr 1fr 1fr}body.translation-parallel #options .detail:has(>.zh:not([hidden]):not(:empty)),body.translation-parallel .reference:has(>#originalZh:not([hidden]):not(:empty)){display:block}body.translation-parallel .zh{border-left:0;border-top:1px solid var(--vscode-panel-border);padding:6px 0 0;margin-top:6px}}
 
 .settingsPane [data-action="followFont"]{align-self:end;font-size:11px;padding:5px}
 #queueLine,#syncLine{font-size:12px;padding:2px 10px}

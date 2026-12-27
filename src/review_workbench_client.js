@@ -60,15 +60,19 @@ function fitToolbar() {
 }
 function applyToolbar(value, draft=false) {
     if (!draft) toolbar = value;
+    for (const button of $('primaryNavigation').querySelectorAll('[data-toolbar-id]')) button.remove();
     $('toolbarCustom').replaceChildren();
     for (const id of value.order) {
         const primary=['previous','next'].includes(id) && value.visible.includes(id);
         const shown=!['previous','next'].includes(id) && value.visible.includes(id);
         if (!shown && Object.hasOwn(projectActions,id)) continue;
-        (primary ? $('primaryNavigation') : shown ? $('toolbarCustom') : $('overflowActions')).appendChild(toolbarNodes[id]);
+        if (primary && !$('primaryNavigation').querySelector('[data-toolbar-id]')) $('progress').before(toolbarNodes[id]);
+        else if (primary) $('primaryNavigation').appendChild(toolbarNodes[id]);
+        else (shown ? $('toolbarCustom') : $('overflowActions')).appendChild(toolbarNodes[id]);
         toolbarNodes[id].draggable=!!toolbarDraft;
         toolbarNodes[id].setAttribute('aria-label',toolbarLabels[id]+(toolbarDraft ? '，拖动或 Alt 加左右键排序' : ''));
     }
+    for (const id of ['previous','next']) toolbarNodes[id].querySelector('span').hidden=value.visible.includes(id);
     $('toolbarCount').textContent=value.visible.length;
     fitToolbar();
 }
@@ -89,6 +93,11 @@ for (const pane of document.querySelectorAll('.settingsPane')) {
     });
     pane.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();pane.close();}});
 }
+function adjacentTool(id,delta) {
+    const navigation=key=>key==='previous'||key==='next';
+    const group=toolbarDraft.order.filter(key=>toolbarDraft.visible.includes(key) && navigation(key)===navigation(id));
+    return group.includes(id) ? group[group.indexOf(id)+delta] : undefined;
+}
 function moveToolbar(id,target) {
     if (!toolbarDraft || id===target) return;
     const order=toolbarDraft.order, from=order.indexOf(id), to=order.indexOf(target);
@@ -106,20 +115,27 @@ function filterToolbar() {
 $('toolbarSearch').addEventListener('input',filterToolbar);
 function renderToolbarChoices() {
     const root = $('toolbarChoices'); root.replaceChildren();
-    toolbarDraft.order.forEach((id, index) => {
+    const ordered=[...toolbarDraft.order.filter(id=>toolbarDraft.visible.includes(id)),...toolbarDraft.order.filter(id=>!toolbarDraft.visible.includes(id))];
+    for (const id of ordered) {
         const row=document.createElement('div'), label=document.createElement('label'), input=document.createElement('input');
         row.dataset.toolbarId=id;row.draggable=true;
         input.type='checkbox'; input.checked=toolbarDraft.visible.includes(id);
-        input.addEventListener('change', () => {toolbarDraft.visible = input.checked ? [...toolbarDraft.visible,id] : toolbarDraft.visible.filter(value => value!==id);applyToolbar(toolbarDraft,true);});
+        input.addEventListener('change', () => {
+            toolbarDraft.visible = input.checked ? [...toolbarDraft.visible,id] : toolbarDraft.visible.filter(value => value!==id);
+            applyToolbar(toolbarDraft,true);
+            renderToolbarChoices();
+            root.querySelector('[data-toolbar-id="'+id+'"] input').focus();
+        });
         label.append(input, document.createTextNode((Object.hasOwn(projectActions,id) ? ' 项目 · ' : ' ') + toolbarLabels[id])); row.appendChild(label);
         for (const [delta,text] of [[-1,'↑'],[1,'↓']]) {
             const button=document.createElement('button'); button.className='secondary'; button.textContent=text;button.setAttribute('aria-label',toolbarLabels[id]+(delta<0?' 上移':' 下移'));
-            button.disabled=index+delta<0 || index+delta>=toolbarDraft.order.length;
-            button.addEventListener('click', () => {moveToolbar(id,toolbarDraft.order[index+delta]);root.querySelector('[data-toolbar-id="'+id+'"] button:not(:disabled)')?.focus();});
+            const target=adjacentTool(id,delta);
+            button.disabled=!target;
+            button.addEventListener('click', () => {moveToolbar(id,target);root.querySelector('[data-toolbar-id="'+id+'"] button:not(:disabled)')?.focus();});
             row.appendChild(button);
         }
         root.appendChild(row);
-    });
+    }
     filterToolbar();
 }
 document.addEventListener('dragstart',event=>{const node=event.target.closest('[data-toolbar-id]');if(!toolbarDraft||!node)return;draggingToolbar=node.dataset.toolbarId;event.dataTransfer.setData('text/plain',draggingToolbar);event.dataTransfer.effectAllowed='move';});
@@ -130,12 +146,12 @@ document.addEventListener('keydown',event=>{
     const node=event.target.closest('header [data-toolbar-id]');
     if (!toolbarDraft || !node || !event.altKey || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
     event.preventDefault();event.stopImmediatePropagation();
-    const id=node.dataset.toolbarId,index=toolbarDraft.order.indexOf(id),target=toolbarDraft.order[index+(event.key==='ArrowLeft'?-1:1)];
+    const id=node.dataset.toolbarId,target=adjacentTool(id,event.key==='ArrowLeft'?-1:1);
     if(target){moveToolbar(id,target);toolbarNodes[id].focus();}
 },true);
 document.addEventListener('click',event=>{if(toolbarDraft && event.target.closest('header [data-toolbar-id]')){event.preventDefault();event.stopImmediatePropagation();}},true);
-new ResizeObserver(fitToolbar).observe(document.documentElement);
-new ResizeObserver(fitToolbar).observe(document.querySelector('header'));
+window.addEventListener('resize',fitToolbar);
+new ResizeObserver(()=>requestAnimationFrame(fitToolbar)).observe(document.querySelector('header'));
 document.fonts.ready.then(fitToolbar);
 function pdfStatus(message) {
     const node = $('pdfStatus'); node.title = message || '';
@@ -365,6 +381,7 @@ function buttons() {
     accept.disabled ||= !picked || hasDraft(picked) || transactionBlocked;
     accept.textContent=picked ? '接收方案 '+choice+'…' : '接收方案…';
     $('choiceStatus').textContent=!picked ? '请选择一个方案' : hasDraft(picked) ? '请先保存修改或使用保存并接收' : '已选 '+choice;
+    $('previewState').textContent=picked ? '已选 '+choice : '仅预览，尚未选择';
     const noteWarning='接收本项时仅暂留的批注保留，其余当前及上一轮批注将精简。';
     for (const button of document.querySelectorAll('[data-action="accept"],[data-action="saveAccept"]')) button.title=noteWarning;
     if (!picked) accept.title='请先选择要接收的方案';
@@ -481,7 +498,11 @@ function toggleMathMode() {
     // Draft editors, note text, selected source coordinates and version stay intact.
 }
 function renderTitle() {
-    $('title').textContent = current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + (data.edit.scope_policy === 'group' ? ' · 整组审核' : '') + ' · ' + (data.edit.location || data.edit.file) + ' · 候选 v' + (data.edit.generation ?? data.edit.versions.length);
+    const {edit,intent}=data;
+    const kind=edit.kind==='response' ? '回复信' : '正文';
+    $('title').textContent=intent?.goal || kind+'审核 · '+(edit.scope_policy==='group' ? '整组审核' : '多案总览');
+    $('locationPath').textContent=[edit.file,edit.location!==edit.file && edit.location,
+        '审核项 '+current.id+' · v'+(edit.generation ?? edit.versions.length)].filter(Boolean).join('  ›  ');
 }
 let titleObserver;
 function observeTitles() {
@@ -505,7 +526,9 @@ function renderDirectory(items) {
     const postponed = items.some(item => item.id === current?.id && item.postponed);
     $('postpone').hidden = postponed; $('restorePostponed').hidden = !postponed;
     const pending = items.filter(i => ['pending', 'rework'].includes(i.status));
-    $('progress').textContent = current ? current.id + ' · ' + (data.edit.kind === 'response' ? '回复信' : '正文') + ' · v' + (data.edit.generation ?? data.edit.versions.length)
+    const index=items.findIndex(item=>item.id===current?.id);
+    $('reviewState').textContent=postponed ? '暂缓' : items[index]?.status==='rework' ? '返修' : '待审';
+    $('progress').textContent = current ? (index<0 ? current.id : (index+1)+' / '+items.length)
         + (navigationFilter.query || navigationFilter.kind || navigationFilter.notes ? ' · 已筛选' : '') : '审核项';
     $('progress').title = '本批可操作 ' + items.length + ' 项 · 待处理 ' + pending.length + ' · 暂缓 ' + items.filter(i => i.postponed).length + ' · 定位冲突 ' + items.filter(i => i.source_match === false).length + '；点击搜索编号、位置或关联问题';
     if ($('directoryDialog').open) filterDirectory();
@@ -998,13 +1021,13 @@ function renderOption(o) {
     if (!article) {article = document.createElement('article'); article.id = 'option-' + o.label; $('options').appendChild(article);}
     article.dataset.reviewId = current.id; article.dataset.reviewVersion = current.version;
     article.className = [choice === o.label ? 'selected' : '', focused === o.label ? 'focused' : focused ? 'folded' : ''].join(' ');
-    if (!article.children.length) article.innerHTML = '<div class="optionHeading"><h4>' + o.label + (o.label === 'A' ? ' · 推荐' : '') + '</h4>'
+    if (!article.children.length) article.innerHTML = '<div class="optionHeading"><h4><span class="letter"></span><span class="badge"></span></h4>'
         + '<div class="optionActions"><button data-action="preview" data-option="' + o.label + '" class="secondary" title="预览本方案的审核 PDF">预览</button><button data-action="focus" data-option="' + o.label + '" class="secondary">' + (focused === o.label ? '返回比较' : '展开') + '</button><button data-action="translateCard" data-option="' + o.label + '" class="secondary">翻译／收起</button><button data-action="choose" class="secondary" aria-pressed="false" data-option="' + o.label + '">选择 ' + o.label + '</button><details class="more"><summary title="更多方案操作" aria-label="更多方案操作">⋯</summary><div class="menu"><button data-action="editToggle" data-option="' + o.label + '">编辑候选</button><button data-action="optionNote" data-option="' + o.label + '">针对 ' + o.label + ' 写返修要求</button></div></details></div></div><small class="draftLabel"></small>'
         + '<div class="detail"><div class="review-text" id="text-' + o.label + '" data-side="candidate" data-option="' + o.label + '"></div><div class="evidenceLinks"></div><div class="zh" id="zh-' + o.label + '" ' + (chinese ? '' : 'hidden') + '></div>'
         + '<div id="editor-' + o.label + '" hidden><textarea class="edit" id="edit-' + o.label + '" data-option="' + o.label + '" spellcheck="false"></textarea><button data-action="previewColorMarks" class="secondary" data-option="' + o.label + '">预览合并修订标记</button><p id="colorMarkWarning-' + o.label + '" role="alert" hidden></p><button data-action="save" title="保存此候选（Ctrl/Cmd+Enter）" data-write data-option="' + o.label + '">保存 ' + o.label + '（不接收）</button><button data-action="saveAccept" data-write data-option="' + o.label + '">保存并接收 ' + o.label + '</button><small>“保存”只更新待审版本；“保存并接收”替换正文并进入下一项。</small></div><details class="reason"><summary>修改说明</summary><div class="review-text"></div></details></div>';
     const menu=article.querySelector('.optionActions .menu');
-    for (const action of ['preview','editToggle','optionNote']) menu.appendChild(article.querySelector('[data-action="'+action+'"]'));
-    article.querySelector('[data-action="translateCard"]').textContent='译文';
+    for (const action of ['focus','translateCard','preview','editToggle','optionNote']) menu.appendChild(article.querySelector('[data-action="'+action+'"]'));
+    article.querySelector('[data-action="translateCard"]').textContent='翻译／收起译文';
     const reason=article.querySelector('.reason');
     reason.hidden=!o.reason;
     reason.open=false;
@@ -1046,8 +1069,9 @@ function renderReadings() {
         const pick=article.querySelector('[data-action="choose"]'), isChosen=choice===o.label;
         article.classList.toggle('selected',isChosen);
         pick.setAttribute('aria-pressed',String(isChosen));
-        pick.textContent=(isChosen ? '已选 ' : '选择 ')+o.label;
-        article.querySelector('h4').textContent = o.label + (paired ? o === left ? ' · 基准' : o === right ? ' · 比较' : '' : o.label === 'A' && !manual ? ' · 推荐' : '');
+        pick.textContent=(isChosen ? '✓ 已选 ' : '选择 ')+o.label;
+        article.querySelector('.letter').textContent=o.label;
+        article.querySelector('.badge').textContent=paired ? o===left ? '基准' : o===right ? '比较' : '' : o.label==='A' && !manual ? '推荐' : '';
         article.querySelector('.draftLabel').textContent = draft ? '未保存预览；译文保存后更新。'
             : o.manually_edited ? '作者已手动调整。' : '';
         $('zh-' + o.label).hidden = !chinese || draft;
@@ -1086,7 +1110,8 @@ function renderQuestions(questions) {
             node = document.createElement('div'); node.className = 'question'; node.dataset.key = key;
             node.innerHTML = '<details><summary><strong></strong></summary><div class="questionHeading"><div><button class="secondary" data-action="question" title="跳转到原始审稿意见文件位置">原始位置</button><button class="secondary" data-action="questionFocus">进入问题审核</button><button class="secondary" data-action="related" title="查看本问题关联的全部改动">全部改动</button></div></div><div class="review-text"></div><div class="zh"></div></details>';
             const summary=Array.from(q.quote.replace(/\s+/g, ' '));
-            node.querySelector('strong').textContent = q.id + ' · ' + summary.slice(0,100).join('') + (summary.length > 100 ? '…' : '');
+            const tag=document.createElement('span');tag.textContent=q.id;
+            node.querySelector('strong').append(tag,summary.slice(0,100).join('') + (summary.length > 100 ? '…' : ''));
         }
         if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
         node.dataset.index = String(index);
@@ -1643,8 +1668,11 @@ document.addEventListener('click', event => {
         if (editingNote && !$('notes').hidden) {$('note').focus();return;}
         $('notes').hidden=!$('notes').hidden;updateNotesTitle();return;
     }
-    if (type === 'stackOptions') {
-        button.setAttribute('aria-pressed',String($('options').classList.toggle('stacked')));
+    if (type === 'stackOptions' || type === 'columns') {
+        const stacked=type==='stackOptions' && !$('options').classList.contains('stacked');
+        $('options').classList.toggle('stacked',stacked);
+        document.querySelector('[data-action="stackOptions"]').setAttribute('aria-pressed',String(stacked));
+        document.querySelector('[data-action="columns"]').setAttribute('aria-pressed',String(!stacked));
         return;
     }
     if (type === 'toggleDiff') {button.setAttribute('aria-pressed',String(!document.body.classList.toggle('plainText')));return;}
