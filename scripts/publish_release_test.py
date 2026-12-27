@@ -18,15 +18,14 @@ import update_check
 
 
 class Publish(unittest.TestCase):
-    def test_legacy_profile_and_candidate_runtime_dependencies_are_packaged(self):
+    def test_runtime_dependencies_are_packaged(self):
         src = Path(__file__).resolve().parent.parent / 'src'
-        for consumer, dependency in (('source_review.py', 'review_option_migration.py'),
+        for consumer, dependency in (('source_review.py', 'review_host_client.py'),
                                      ('main.js', 'library_review.js'),
                                      ('mcp_server.py', 'writing_tasks.py'),
                                      ('writing_tasks.py', 'writing_store.py'),
                                      ('writing_tasks.py', 'draft_engine.py'),
-                                     ('review_host_legacy.js', 'profile_transition_check.py'),
-                                     ('profile_transition_check.py', 'review_header_migration.py'),
+                                     ('review_host_bridge.js', 'review_host_transaction.js'),
                                      ('mcp_setup.js', 'mcp_launcher.py'),
                                      ('mcp_setup.js', 'mcp_session.py'),
                                      ('mcp_setup.js', 'review_state_io.py'),

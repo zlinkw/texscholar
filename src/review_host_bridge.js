@@ -2,9 +2,7 @@
 const vscode = require('vscode');
 const path = require('node:path');
 const {openRegistry} = require('./review_host_registry');
-const {applyTransaction} = require('./review_host_transaction');
-const {applyLegacy} = require('./review_host_legacy');
-const {applyMigration} = require('./review_host_migration');
+const {applyTransaction, checkRoles} = require('./review_host_transaction');
 
 async function activate(context, open = () => openRegistry(undefined, undefined,
     vscode.workspace.getConfiguration('localLatex').get('pythonPath','python'))) {
@@ -50,10 +48,9 @@ async function activate(context, open = () => openRegistry(undefined, undefined,
         if(['read_source','save_build','open_pdf','locate_question','paper_background','task_materials','reset_project','show_plugin_view','confirm_roles'].includes(operation.action))return operation;
         throw new Error('未知编辑器命令。');
     });
-    registry.onTransaction(async message => message.management ? manage(message) : message.command ? require('./plugin_control').executeCommand(vscode,context,message.root,message.operation,()=>{const state=registry.state(message.root);return state?.eligible===true && state.generation===message.generation;},()=>registry.prepareProjectReset(message.root,message.request)) : message.plugin ? require('./plugin_control').execute(vscode, context, message.root, message.operation, () => {const state=registry.state(message.root);return state?.eligible && state.generation===message.generation;}) : message.role ? applyLegacy(vscode, message.resetRole ? {
-        state:root=>{const state=registry.state(root);return state && {...state,eligible:state.resetting && state.generation===message.generation};},
+    registry.onTransaction(async message => message.management ? manage(message) : message.command ? require('./plugin_control').executeCommand(vscode,context,message.root,message.operation,()=>{const state=registry.state(message.root);return state?.eligible===true && state.generation===message.generation;},()=>registry.prepareProjectReset(message.root,message.request)) : message.plugin ? require('./plugin_control').execute(vscode, context, message.root, message.operation, () => {const state=registry.state(message.root);return state?.eligible && state.generation===message.generation;}) : message.role ? checkRoles(vscode, message.resetRole ? {
         check:root=>registry.checkProjectReset(root)
-    } : registry, message.root, message.generation, null, message.role_plan, context) : message.migration ? applyMigration(vscode, registry, message.root, message.generation, message.commit, message.recover) : message.legacy ? applyLegacy(vscode, registry, message.root, message.generation, message.commit) :
+    } : registry, message.root, message.generation, message.role_plan) :
         applyTransaction(vscode, registry, message.root, message.generation, message.state_sha, message.commit, message.recover));
     try {await update();}
     catch (error) {await registry.close(); throw error;}
@@ -69,7 +66,7 @@ async function activate(context, open = () => openRegistry(undefined, undefined,
             return result;
         } catch(error) {vscode.window.showErrorMessage(error.message);return {status:'failed',error:error.message};}
     }));
-    return {close: () => registry.close(), onHeaderSettled: callback => registry.onHeaderSettled(callback),
+    return {close: () => registry.close(),
         prepareProjectReset: root => registry.prepareProjectReset(root),completeProjectReset:root=>registry.completeProjectReset(root)};
 }
 

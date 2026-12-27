@@ -45,7 +45,7 @@ class MCP(unittest.TestCase):
         from mcp_server import VERSION
         from review_host_client import HostError
         server=self.server()
-        args={'project':str(self.root),'state':'reply.tex','expected_plugin_version':VERSION}
+        args={'project':str(self.root),'state':'.codex-review/state.json','expected_plugin_version':VERSION}
         with patch('review_host_client.HostSession') as host:
             operation=host.return_value.__enter__.return_value.plugin_operation
             ctx=server.call('read_context',args)
@@ -241,7 +241,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(first['terms'],[term])
         term['scope']='method and response'
         file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
-        current=server.call('read_context',{**args,'state':'reply.tex'})['terminology']
+        current=server.call('read_context',{**args,'state':'.codex-review/state.json'})['terminology']
         self.assertEqual(current['terms'],[term])
         self.assertNotEqual(current['sha256'],first['sha256'])
         self.assertEqual(list(directory.glob('terminology*')),[file])
@@ -250,14 +250,15 @@ class MCP(unittest.TestCase):
             server.call('read_terminology',args)
 
     def test_author_terminology_checks_candidate_before_persist_and_final_review_reports_both_roles(self):
+        block = self.register_block('The model is strong and fast.')
         server=self.server(); file=self.root/'.codex-review'/'terminology.json'
         file.parent.mkdir(exist_ok=True)
         term={'preferred':'network','variants':['old name'],
               'author_rule':{'enforced':True,'roles':['manuscript'],'forbidden':['old name'],'exceptions':['Official old name']}}
         file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
-        base={'project':str(self.root),'state':'reply.tex','expected_sha256':digest(self.review().raw)}
+        base={'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':digest(self.review().raw)}
         options=[{'label':'A','after':'Official old name and old name work.','reason':'test'}]
-        spec={'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
+        spec={'file':'main.tex','kind':'manuscript','block_id':block, 'before':'The model is strong and fast.',
               'options':options,'fewer_options_reason':'one focused test'}
         original=self.review().raw
         with self.assertRaises(ToolConflict) as failure:
@@ -268,14 +269,14 @@ class MCP(unittest.TestCase):
         spec['options'][0]['after']='Official old name works.'
         result=server.call('propose_options',{**base,'spec':spec})
         self.assertTrue(result['applied'])
-        rework={'project':str(self.root),'state':'reply.tex','expected_sha256':result['sha256'],
+        rework={'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':result['sha256'],
                 'id':result['id'],'version':result['version'],
                 'spec':{'options':[{'label':'A','after':'The old name works.','reason':'test'}],
                         'fewer_options_reason':'one focused test'}}
         with self.assertRaises(ToolConflict) as failure:
             server.call('rework_options',rework)
         self.assertEqual(failure.exception.code,'terminology_conflict')
-        batch=server.call('submit_options',{'project':str(self.root),'state':'reply.tex','expected_sha256':result['sha256'],
+        batch=server.call('submit_options',{'project':str(self.root),'state':'.codex-review/state.json','expected_sha256':result['sha256'],
               'operations':[{'operation':'rework_options','id':result['id'],'version':result['version'],'spec':rework['spec']}]})
         self.assertFalse(batch['complete']);self.assertEqual(batch['error']['code'],'terminology_conflict')
         main=self.root/'main.tex'; reply=self.root/'reply.tex'
@@ -285,13 +286,14 @@ class MCP(unittest.TestCase):
         self.assertEqual({row['file'] for row in clues},{'main.tex','reply.tex'})
 
     def test_mixed_review_response_file_returns_terminology_clue_without_guessing(self):
+        block = self.register_block('Thank you.', 'reply.tex')
         server=self.server(); file=self.root/'.codex-review'/'terminology.json';file.parent.mkdir(exist_ok=True)
         term={'preferred':'network','author_rule':{'enforced':True,'roles':['response'],'forbidden':['old name']}}
         file.write_text(json.dumps({'terms':[term]}),encoding='utf-8')
-        spec={'file':'reply.tex','kind':'response','before':'Thank you.',
+        spec={'file':'reply.tex','kind':'response','block_id':block, 'before':'Thank you.',
               'options':[{'label':'A','after':'Thank you for the old name.','reason':'test'}],
               'fewer_options_reason':'one focused test'}
-        result=server.call('propose_options',{'project':str(self.root),'state':'reply.tex',
+        result=server.call('propose_options',{'project':str(self.root),'state':'.codex-review/state.json',
                            'expected_sha256':digest(self.review().raw),'spec':spec})
         self.assertTrue(result['applied']);self.assertFalse(result['terminology_warnings'][0]['certain'])
 
@@ -385,7 +387,7 @@ class MCP(unittest.TestCase):
         from contextlib import contextmanager
         from types import SimpleNamespace
         from source_review import Review,WriterBusy
-        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json'}
         options=[{'label':k,'after':'Candidate '+k+'.','reason':k} for k in 'ABC']
         ids=[self.apply('propose_options',{'file':'main.tex','kind':'manuscript','before':text,'options':options})['id']
              for text in ('The model is strong and fast.','Unchanged context after.')]
@@ -411,7 +413,7 @@ class MCP(unittest.TestCase):
         from contextlib import contextmanager
         from types import SimpleNamespace
         from source_review import Review,WriterBusy
-        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json'}
         options=[{'label':k,'after':'Candidate '+k+'.','reason':k} for k in 'ABC']
         id_=self.apply('propose_options',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','options':options})['id']
         version=self.review().state['edits'][id_]['versions'][-1];before=self.review().raw;source=(self.root/'main.tex').read_bytes()
@@ -459,13 +461,13 @@ class MCP(unittest.TestCase):
         self.assertIn('一条完整审稿回复', server.call('get_instructions', {'modules':['writing']})['protocol'])
         self.assertFalse((root / '.codex-review' / 'state.json').exists())
         (self.root / 'review.txt').write_text('Context before.\nSelected review.\nContext after.\n', encoding='utf-8')
-        packet = server.call('read_context', {'project':str(self.root), 'state':'reply.tex',
+        packet = server.call('read_context', {'project':str(self.root), 'state':'.codex-review/state.json',
             'scopes':[{'file':'review.txt', 'quote':'Selected review.'}]})
         self.assertIn('Selected review.', packet['context']['sources']['review.txt'][0]['text'])
         with self.assertRaises(ValueError):
-            server.call('read_context', {'project':str(self.root), 'state':'reply.tex', 'files':['review.txt']})
+            server.call('read_context', {'project':str(self.root), 'state':'.codex-review/state.json', 'files':['review.txt']})
         with self.assertRaises(ValueError):
-            server.call('read_context', {'project':str(self.root), 'state':'reply.tex',
+            server.call('read_context', {'project':str(self.root), 'state':'.codex-review/state.json',
                 'scopes':[{'file':'../review.txt', 'quote':'Selected review.'}]})
 
     def test_selected_review_records_delete_atomically_without_reusing_ids(self):
@@ -676,7 +678,7 @@ class MCP(unittest.TestCase):
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         (self.root/'section.tex').write_text('Section.\r\n',encoding='utf-8',newline='')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         def apply(method,*args):
             r=review(); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw)); return result
@@ -718,7 +720,7 @@ class MCP(unittest.TestCase):
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         (self.root/'section.tex').write_text('Section context.\n',encoding='utf-8')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         def apply(method,*args):
             r=review(); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw)); return result
@@ -763,7 +765,7 @@ class MCP(unittest.TestCase):
     def test_unready_replies_can_be_rejected_without_accepting_or_changing_sources(self):
         (self.root/'review.txt').write_text('Explain this.\n', encoding='utf-8')
         q={'id':'Q1','file':'review.txt','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         def apply(method,*args):
             r=review(); updated,result=getattr(r,method)(*args); r.persist(updated,digest(r.raw)); return result
@@ -794,7 +796,7 @@ class MCP(unittest.TestCase):
     def test_begin_review_clears_prior_batch_dependency_identity(self):
         (self.root/'review.txt').write_text('Explain this.\n',encoding='utf-8')
         question={'id':'Q1','file':'review.txt','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
         changed,block=r.prepare_block({'file':'reply.tex','kind':'question','start':start,'end':end,'source_revision':r.source_digest(text),'questions':[question]});r.persist(changed,digest(r.raw))
@@ -808,7 +810,7 @@ class MCP(unittest.TestCase):
         (self.root/'review.tex').write_text('Explain this.\nExplain that.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}
         q2={'id':'Q2','file':'review.tex','quote':'Explain that.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         blocks={}
         for name,needle in [('main.tex','The model is strong and fast.'),('reply.tex','Thank you.')]:
@@ -842,7 +844,7 @@ class MCP(unittest.TestCase):
     def test_implicit_single_acceptance_survives_both_checkpoint_paths(self):
         from review_checkpoint import compact, compact_automatic
         (self.root/'review.tex').write_text('Question one.\nQuestion two.\n',encoding='utf-8')
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         for number, original in enumerate(('The model is strong and fast.','Unchanged context after.'),1):
             q={'id':f'Q{number}','file':'review.tex','quote':f'Question {"one" if number == 1 else "two"}.'}
@@ -873,7 +875,7 @@ class MCP(unittest.TestCase):
     def test_completed_links_are_removed_and_later_manuscript_does_not_reopen_old_reply(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         blocks={}
         for name,needle in [('main.tex','The model is strong and fast.'),('reply.tex','Thank you.')]:
@@ -898,7 +900,7 @@ class MCP(unittest.TestCase):
     def test_compacted_reply_does_not_relocate_history_or_hide_unrelated_pending_cards(self):
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         r=review();text=r.read('reply.tex');start=text.index('Thank you.');end=text.index('\n',start)+1
         changed,block=r.prepare_block({'file':'reply.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text),'questions':[q]});r.persist(changed,digest(r.raw))
@@ -919,7 +921,7 @@ class MCP(unittest.TestCase):
         from review_checkpoint import compact
         (self.root/'review.tex').write_text('Explain this.\n',encoding='utf-8')
         q={'id':'Q','file':'review.tex','quote':'Explain this.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         r=review();text=r.read('main.tex');start=text.index('The model');end=text.index('\n',start)+1
         updated,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(text)});r.persist(updated,digest(r.raw))
@@ -935,7 +937,7 @@ class MCP(unittest.TestCase):
         path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8').replace('The model is strong and fast.', 'First old sentence. Second old sentence.'),encoding='utf-8')
         (self.root/'review.txt').write_text('Clarify both sentences.\n',encoding='utf-8')
         question={'id':'Q','file':'review.txt','quote':'Clarify both sentences.'}
-        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3,option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self,dict(self.review().state,schema=3))
         def review(): return fixtures.Review(self.root,'.codex-review/state.json','missing-git')
         r=review();source=r.read('main.tex');start=source.index('First old sentence.');end=source.index('\n',start)+1
         changed,block=r.prepare_block({'file':'main.tex','kind':'paragraph','start':start,'end':end,'source_revision':r.source_digest(source)})
@@ -954,7 +956,7 @@ class MCP(unittest.TestCase):
     def test_existing_response_and_manuscript_can_be_accepted_together(self):
         (self.root/'review.txt').write_text('Reviewer question.\n', encoding='utf-8')
         question = {'id':'R1-Q1', 'file':'review.txt', 'quote':'Reviewer question.'}
-        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
         def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
         blocks = {}
         for file, text in [('main.tex','The model is strong and fast.'), ('reply.tex','Thank you.')]:
@@ -992,7 +994,7 @@ class MCP(unittest.TestCase):
         question = {'id':'R1-Q1', 'file':'review.txt', 'quote':'Reviewer asks about evidence.'}
         shared = {'id':'R1-Q2', 'file':'review.txt', 'quote':'Reviewer also asks about scope.'}
         registered = {'id':'R1-Q3', 'file':'review.txt', 'quote':'Reviewer asks about data.'}
-        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
         def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
         blocks = {}
         for file, text in [('main.tex','The model is strong and fast.'), ('main.tex','Unchanged context after.'), ('reply.tex','Thank you.')]:
@@ -1037,67 +1039,11 @@ class MCP(unittest.TestCase):
         self.assertEqual(r.state['edits'][saved['id']]['status'],'accepted')
         self.assertIn('Response A.', (self.root/'reply.tex').read_text(encoding='utf-8'))
 
-    def test_sidecar_migrated_candidate_and_clean_rework_preserve_original_proof(self):
-        from review_option_migration import prepare
-        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
-        def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
-        r = review(); text = r.read('main.tex'); start = text.index('The model'); end = text.index('\n', start)+1
-        changed, block = r.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
-            'source_revision':r.source_digest(text)})
-        r.persist(changed, digest(r.raw))
-        r = review(); changed, row = r.propose({'file':'main.tex', 'kind':'manuscript', 'block_id':block['block_id'],
-            'before':'The model is strong and fast.', 'after':'The model is reliable.'})
-        r.persist(changed, digest(r.raw)); id_ = row['id']
-        r = review(); edit = r.state['edits'][id_]; payload = r.payload(edit)
-        raw = '% CODEX-PARAGRAPH-PLAN-BEGIN\n% original fixture intent\n% CODEX-PARAGRAPH-PLAN-END\nThe model is reliable.'
-        payload['after'] = raw
-        if 'options' in payload: payload['options'][0]['after'] = raw
-        version = r.snapshot({'original.tex':payload['before'].encode('utf-8'), 'candidate.tex':raw.encode('utf-8'),
-                              'span.json':json.dumps(payload, ensure_ascii=False).encode('utf-8')}, 'fixture migrated candidate')
-        proof = {**prepare(raw), 'rule_source':f"candidate:{r.state['session']}:{id_}:{version}:A"}
-        edit['versions'] = [version]; edit['migration_item_id'] = id_; edit['option_migration'] = {version:{'A':proof}}
-        r.state['option_migration_manifest'] = {id_:{version:['A']}}
-        r.persist({}, digest(r.raw))
-        server = self.server(); args = {'project':str(self.root), 'state':'.codex-review/state.json', 'ids':[id_]}
-        context = server.call('read_context', args)['context']
-        self.assertEqual(context['items'][id_]['options'][0]['after'], 'The model is reliable.')
-        r = review(); r.state['edits'][id_].update(status='accepted', accepted_option='A'); r.persist({}, digest(r.raw))
-        accepted = server.call('read_context', args)['context']['items'][id_]
-        self.assertEqual(accepted['accepted_option'], 'A')
-        self.assertEqual(accepted['options'][0]['after'], 'The model is reliable.')
-        self.assertNotIn('historical_candidate_unavailable', accepted)
-        r = review(); r.state['edits'][id_]['status'] = 'pending'; r.state['edits'][id_].pop('accepted_option'); r.persist({}, digest(r.raw))
-        context = server.call('read_context', args)['context']
-        before = (self.root/'main.tex').read_bytes()
-        saved = server.call('rework_options', {'project':str(self.root), 'state':args['state'], 'id':id_, 'version':version,
-            'expected_sha256':context['sha256'], 'spec':{'options':[{'label':'A', 'after':'The model is reliable here.',
-            'reason':'fixture'}], 'fewer_options_reason':'fixture'}})
-        latest = server.call('read_context', args)['context']['items'][id_]
-        self.assertEqual(latest['version'], saved['version'])
-        self.assertEqual(latest['options'][0]['after'], 'The model is reliable here.')
-        self.assertEqual(review().state['edits'][id_]['option_migration'][version]['A'], proof)
-        self.assertEqual((self.root/'main.tex').read_bytes(), before)
-        r = review(); edit = r.state['edits'][id_]; payload = r.payload(edit)
-        choices = [{'label':label, 'after':raw.replace('reliable.', f'reliable {label}.'), 'reason':label} for label in 'ABC']
-        payload.update(after=choices[0]['after'], options=choices)
-        current = r.snapshot({'original.tex':payload['before'].encode('utf-8'),
-            'candidate.tex':payload['after'].encode('utf-8'),
-            'span.json':json.dumps(payload, ensure_ascii=False).encode('utf-8')}, 'fixture mapped options')
-        edit['versions'].append(current); edit['status'] = 'accepted'; edit['accepted_option'] = 'B'
-        edit['option_migration'][current] = {o['label']:{**prepare(o['after']),
-            'rule_source':f"candidate:{r.state['session']}:{id_}:{current}:{o['label']}"} for o in choices}
-        r.state['option_migration_manifest'][id_][current] = ['A','B','C']
-        r.persist({}, digest(r.raw))
-        selected = server.call('read_context', args)['context']['items'][id_]
-        self.assertEqual(selected['accepted_option'], 'B')
-        self.assertEqual([o['after'] for o in selected['options']], [f'The model is reliable {label}.' for label in 'ABC'])
-        self.assertNotIn('historical_candidate_unavailable', selected)
-
     def test_sidecar_related_questions_keep_exact_dependencies_and_unselected_work(self):
         path = self.root / 'reply.tex'
         path.write_text(path.read_text(encoding='utf-8').replace('Thank you.\n',
             'Thank you.\n\nReviewer second point.\n'), encoding='utf-8')
-        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
         def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
         blocks = {}
         for file, text in [('main.tex','The model is strong and fast.'), ('main.tex','Unchanged context after.'),
@@ -1135,125 +1081,6 @@ class MCP(unittest.TestCase):
         self.assertEqual(after['items'][ids[0]]['deps'], [rows[0]])
         self.assertEqual(review().state['edits'][ids[1]], other)
         self.assertEqual({name:(self.root/name).read_bytes() for name in before}, before)
-
-    def test_context_with_unmapped_decided_legacy_dependency(self):
-        legacy = '% CODEX-PARAGRAPH-PLAN-BEGIN\n% old intent\n% CODEX-PARAGRAPH-PLAN-END\nAccepted text.'
-        first = self.apply('propose', {'file':'main.tex', 'kind':'manuscript',
-            'before':'The model is strong and fast.', 'options':[
-                {'label':label, 'after':legacy + label, 'reason':label} for label in 'ABC']})['id']
-        review = self.review()
-        review.state['edits'][first].update(status='accepted', accepted_option='A')
-        review.state['option_migration_complete'] = True
-        fixtures.NativeReview.install_sidecar(self, dict(review.state, schema=3))
-        def sidecar(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
-        review = sidecar(); text = review.read('reply.tex')
-        start = text.index('Thank you.'); end = text.index('\n', start) + 1
-        updated, block = review.prepare_block({'file':'reply.tex', 'kind':'paragraph', 'start':start, 'end':end,
-            'source_revision':review.source_digest(text)})
-        review.persist(updated, digest(review.raw))
-        review = sidecar()
-        updated, row = review.propose({'file':'reply.tex', 'kind':'response', 'block_id':block['block_id'],
-            'before':'Thank you.', 'after':'Thank you for the suggestion.', 'deps':[first]})
-        review.persist(updated, digest(review.raw)); second = row['id']
-        review = sidecar(); version = review.state['edits'][second]['versions'][-1]
-        updated, note = review.feedback({'id':second, 'version':version, 'side':'original',
-            'start':0, 'end':5, 'quote':'Thank', 'text':'Preserve this requirement.'})
-        review.persist(updated, digest(review.raw))
-        result = self.server().call('read_context', {'project':str(self.root),
-            'state':'.codex-review/state.json', 'ids':[second]})['context']
-        self.assertEqual(result['items'][first]['status'], 'accepted')
-        self.assertEqual(result['items'][first]['accepted_option'], 'A')
-        self.assertEqual(result['items'][first]['version'], sidecar().state['edits'][first]['versions'][-1])
-        self.assertTrue(result['items'][first]['historical_candidate_unavailable'])
-        self.assertNotIn('options', result['items'][first])
-        self.assertEqual(result['items'][second]['options'][0]['after'], 'Thank you for the suggestion.')
-        self.assertTrue(result['items'][second]['source_match'])
-        self.assertEqual(result['items'][second]['deps'], [first])
-        self.assertEqual(result['items'][second]['requests'][0]['text'], 'Preserve this requirement.')
-        server = self.server()
-        args = {'project':str(self.root), 'state':'.codex-review/state.json'}
-        before = (self.root / 'reply.tex').read_bytes()
-        saved = server.call('rework_options', {**args, 'id':second, 'version':result['items'][second]['version'],
-            'expected_sha256':result['sha256'], 'spec':{'options':[{'label':'A', 'after':'Updated reply.', 'reason':'fixture'}],
-            'fewer_options_reason':'fixture'}})
-        refreshed = server.call('read_context', {**args, 'ids':[second]})['context']
-        self.assertEqual(refreshed['items'][second]['id'], second)
-        self.assertEqual(refreshed['items'][second]['version'], saved['version'])
-        self.assertEqual(refreshed['items'][second]['options'][0]['after'], 'Updated reply.')
-        feedback = server.call('read_feedback', {**args, 'ids':[second]})['items']
-        self.assertEqual(feedback[0]['version'], version)
-        self.assertEqual(feedback[0]['requests'][0]['text'], 'Preserve this requirement.')
-        self.assertEqual((self.root / 'reply.tex').read_bytes(), before)
-        command = [sys.executable, '-B', '-X', 'utf8', str(Path(__file__).with_name('mcp_server.py')),
-                   '--registrations', str(server.registrations)]
-        request = {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
-                   'params':{'name':'read_context', 'arguments':{**args, 'ids':[second]}}}
-        self.assertTrue(self.root.resolve().is_relative_to(fixtures.ROOT.resolve()))
-        child = subprocess.run(command, cwd=self.root, env=os.environ.copy(),
-            input=(json.dumps(request, ensure_ascii=False)+'\n').encode('utf-8'), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        (self.root/'ah-mcp-stdout.log').write_bytes(child.stdout)
-        (self.root/'ah-mcp-stderr.log').write_bytes(child.stderr)
-        (self.root/'ah-mcp-run.json').write_text(json.dumps({'argv':command, 'cwd':str(self.root),
-            'env':{k:os.environ[k] for k in ('PYTHONPATH','SOURCE_REVIEW_FIXTURES') if k in os.environ},
-            'request':request, 'exit':child.returncode}, ensure_ascii=False), encoding='utf-8')
-        self.assertEqual(child.returncode, 0, child.stderr.decode('utf-8', errors='replace'))
-        response = json.loads(child.stdout.decode('utf-8').splitlines()[-1])['result']
-        self.assertFalse(response.get('isError'), response)
-        self.assertEqual(response['structuredContent']['context']['items'][second]['version'], saved['version'])
-        with self.assertRaisesRegex(Conflict, '文件 main.tex.*方案 A'):
-            server.call('read_context', {**args, 'ids':[first]})
-        with self.assertRaisesRegex(Conflict, '已经外置.*不能修复候选旧注释'):
-            server.call('migrate_state', args)
-        state_path = self.root / '.codex-review' / 'state.json'
-        original = state_path.read_bytes()
-        state = json.loads(original)
-        old = state['edits'][first]
-        for label in ('B', 'C'):
-            old['accepted_option'] = label
-            state_path.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-            data = server.call('read_context', {**args, 'ids':[second]})['context']
-            self.assertEqual(data['items'][first]['accepted_option'], label)
-            self.assertTrue(data['items'][first]['historical_candidate_unavailable'])
-        old['accepted_option'] = 'D'
-        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        with self.assertRaisesRegex(Conflict, 'Unknown candidate option'):
-            server.call('read_context', {**args, 'ids':[second]})
-        old['accepted_option'] = 'A'
-        for status in ('accepted', 'rejected'):
-            old['status'] = status
-            state_path.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-            data = server.call('read_context', {**args, 'ids':[second]})['context']
-            self.assertEqual(data['items'][first]['status'], status)
-            self.assertTrue(data['items'][first]['historical_candidate_unavailable'])
-        old['status'] = 'pending'
-        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        with self.assertRaisesRegex(Conflict, '精确迁移资料'):
-            server.call('read_context', {**args, 'ids':[second]})
-        old['status'] = 'accepted'
-        old['previous_feedback'] = {'version':old['versions'][-1], 'requests':[
-            {'id':'held-fixture', 'version':old['versions'][-1], 'status':'open', 'held':True}]}
-        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        with self.assertRaisesRegex(Conflict, '精确迁移资料'):
-            server.call('read_context', {**args, 'ids':[second]})
-        with self.assertRaisesRegex(Conflict, '精确迁移资料'):
-            server.call('read_feedback', {**args, 'ids':[first]})
-        old.pop('previous_feedback')
-        old['migration_item_id'] = first
-        state['option_migration_manifest'] = {first:{old['versions'][-1]:['A']}}
-        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        with self.assertRaisesRegex(Conflict, '迁移清单不完整'):
-            server.call('read_context', {**args, 'ids':[second]})
-        state_path.write_bytes(original)
-        review = sidecar(); text = review.read('main.tex')
-        start = text.index('Unchanged context after.'); end = text.index('\n', start) + 1
-        updated, block = review.prepare_block({'file':'main.tex', 'kind':'paragraph', 'start':start, 'end':end,
-            'source_revision':review.source_digest(text)})
-        review.persist(updated, digest(review.raw))
-        review = sidecar(); before = review.raw
-        with self.assertRaisesRegex(Conflict, '新候选含未迁移的旧版机器注释'):
-            review.propose({'file':'main.tex', 'kind':'manuscript', 'block_id':block['block_id'],
-                            'before':'Unchanged context after.', 'after':legacy})
-        self.assertEqual(sidecar().raw, before)
 
     def test_group_excerpt_uses_existing_support_and_keeps_logical_kind(self):
         fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
@@ -1408,32 +1235,11 @@ class MCP(unittest.TestCase):
         self.apply('propose', {'after':'The model remains reliable.', 'discard_annotations':True}, id_)
         review = self.review(); original = review.state['edits'][id_]['previous_feedback']['requests'][0].copy()
         review.state['edits'][id_]['status'] = 'rejected'; review.persist({}, digest(review.raw))
-        packet = self.server().call('read_feedback', {'project':str(self.root), 'state':'reply.tex', 'ids':[id_]})
+        packet = self.server().call('read_feedback', {'project':str(self.root), 'state':'.codex-review/state.json', 'ids':[id_]})
         self.assertEqual(packet['items'], [])
 
-    def test_migration_conflict_rejects_mcp_apply_without_host_or_state_change(self):
-        self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'The model is strong and fast.',
-                               'after':'The model is reliable.'})
-        source = self.root / 'main.tex'
-        source.write_text(source.read_text(encoding='utf-8').replace('The model is strong and fast.',
-                                                                      'The author changed the sentence.'), encoding='utf-8')
-        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
-        packet = server.call('migrate_state', base)['preview']
-        self.assertTrue(packet['conflicts'])
-        paths = [source, self.root / 'reply.tex']
-        before = {path:path.read_bytes() for path in paths}
-        objects = {path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}
-        with patch('review_host_client.HostSession', side_effect=AssertionError('host must not be contacted')):
-            with self.assertRaisesRegex(Conflict, '未解决冲突'):
-                server.call('migrate_state', {**base, 'apply':True, 'approved':packet})
-        self.assertEqual({path:path.read_bytes() for path in paths}, before)
-        self.assertEqual({path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}, objects)
-        self.assertFalse((self.root / '.codex-review' / 'state.json').exists())
-
     def test_ai_confirms_structured_roles_without_source_injection(self):
-        from document_roles import without_block
         owner = self.root / 'main.tex'
-        owner.write_text(without_block(owner.read_text(encoding='utf-8')), encoding='utf-8')
         server = self.server(); base = {'project':str(self.root)}
         data = server.call('read_file_roles', base)
         self.assertEqual(data['status'], 'unconfirmed')
@@ -1456,7 +1262,7 @@ class MCP(unittest.TestCase):
     def test_response_and_intent_guidance_reaches_both_mcp_entries(self):
         server = self.server()
         instructions = server.call('get_instructions', {'modules':['response']})
-        context = server.call('read_context', {'project':str(self.root), 'state':'reply.tex', 'modules':['response']})
+        context = server.call('read_context', {'project':str(self.root), 'state':'.codex-review/state.json', 'modules':['response']})
         for packet in (instructions, context):
             text = packet['protocol']
             self.assertIn('回复候选在作者接收前不视为正式回复', text)
@@ -1468,7 +1274,7 @@ class MCP(unittest.TestCase):
     def test_writing_skill_guidance_is_available_without_modules_or_local_skill_dependency(self):
         server = self.server()
         initialized = server.message({'jsonrpc':'2.0','id':1,'method':'initialize','params':{}})['result']
-        result = server.call('read_context', {'project':str(self.root), 'state':'reply.tex'})
+        result = server.call('read_context', {'project':str(self.root), 'state':'.codex-review/state.json'})
         guidance = result['writing_guidance']
         self.assertIn(guidance, initialized['instructions'])
         for requirement in ('sci-paper-writing', 'when available', 'draft, check against the applicable skill, correct, then submit',
@@ -1491,30 +1297,30 @@ class MCP(unittest.TestCase):
         from paper_background import read, write, read_roles, write_roles
         storage = self.server().registrations.parent
         entry = {'kind':'constraints', 'text':'只用于本论文', 'evidence':'author', 'source':'作者'}
-        write(storage, self.root, 'reply.tex', 0, [entry])
+        write(storage, self.root, '.codex-review/state.json', 0, [entry])
         record = {'owner':'main.tex', 'files':[{'file':'main.tex','roles':['manuscript'],'root':None}], 'structure':[]}
-        saved = write_roles(storage, self.root, 'reply.tex', 0, record)
+        saved = write_roles(storage, self.root, '.codex-review/state.json', 0, record)
         self.assertEqual(saved, {'revision':1, 'record':record})
-        self.assertEqual(read(storage, self.root, 'reply.tex')['entries'], [entry])
-        write(storage, self.root, 'reply.tex', 1, [{**entry,'text':'更新的约定'}])
+        self.assertEqual(read(storage, self.root, '.codex-review/state.json')['entries'], [entry])
+        write(storage, self.root, '.codex-review/state.json', 1, [{**entry,'text':'更新的约定'}])
         self.assertEqual(read_roles(storage, self.root), saved)
         self.assertEqual(read_roles(storage.parent / 'other-profile', self.root), {'revision':0, 'record':None})
         different = self.root / 'other' / self.root.name
         different.mkdir(parents=True)
         self.assertEqual(read_roles(storage, different), {'revision':0, 'record':None})
         with self.assertRaisesRegex(ValueError, '角色已变化'):
-            write_roles(storage, self.root, 'reply.tex', 0, record)
+            write_roles(storage, self.root, '.codex-review/state.json', 0, record)
         with self.assertRaisesRegex(ValueError, '保留原拥有文件'):
-            write_roles(storage, self.root, 'reply.tex', 1, {**record, 'owner':'reply.tex'})
+            write_roles(storage, self.root, '.codex-review/state.json', 1, {**record, 'owner':'reply.tex'})
         self.assertEqual(read_roles(storage, self.root), saved)
         with self.assertRaisesRegex(ValueError, '未明确关联'):
-            read(storage, self.root, '.codex-review/state.json')
+            read(storage, self.root, 'reply.tex')
         with self.assertRaisesRegex(ValueError, '未明确关联'):
-            write_roles(storage, self.root, '.codex-review/state.json', 1, record)
+            write_roles(storage, self.root, 'reply.tex', 1, record)
 
     def test_personal_prompts_are_shared_across_papers_and_revision_protected(self):
         server = self.server()
-        base = {'project':str(self.root), 'state':'reply.tex'}
+        base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         empty = server.call('read_personal_prompts', {})
         self.assertEqual(empty['entries'], [])
         first = {'category':'response','text':'先给可用文本','enabled':True}
@@ -1554,7 +1360,7 @@ class MCP(unittest.TestCase):
 
     def test_paper_background_is_scoped_and_rejects_old_revision(self):
         server = self.server()
-        base = {'project':str(self.root), 'state':'reply.tex'}
+        base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         empty = server.call('read_paper_background', base)
         self.assertEqual(empty['revision'], 0)
         entry = {'kind':'method','text':'本论文术语甲','evidence':'author','source':'作者说明','scope':'main.tex 第 2 节'}
@@ -1570,15 +1376,14 @@ class MCP(unittest.TestCase):
             server.call('read_paper_background', {**base,'state':'../outside.tex'})
 
     def test_paper_background_filtered_reads_keep_history_and_allow_new_requirements(self):
-        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
-        from paper_background import candidate_entry_digest
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         old = {'kind':'constraints','text':'旧注释原文','evidence':'source','source':'legacy:1','scope':'main.tex'}
         history = {**old,'kind':'other','scope':'历史迁移原注释，非当前作者要求；原范围：'+old['scope']}
         proof = {'kind':'other','text':'待审方案意图','evidence':'source','source':'candidate:1'}
         server.call('write_paper_background', {**base,'revision':0,'entries':[old,proof]})
         before = server.call('read_paper_background',base)
         server.call('write_paper_background', {**base,'revision':before['revision'],'entries':[history,proof]})
-        self.assertEqual(candidate_entry_digest(proof), candidate_entry_digest(server.call('read_paper_background',base)['entries'][1]))
+        self.assertEqual(proof, server.call('read_paper_background',base)['entries'][1])
         current = server.call('read_paper_background', {**base,'kinds':['constraints']})
         self.assertEqual(current['entries'], []); self.assertTrue(current['partial'])
         self.assertIsNone(current['revision'])
@@ -1601,9 +1406,9 @@ class MCP(unittest.TestCase):
         (server.registrations / 'two-papers.json').write_text(json.dumps({'roots':[str(root) for root in roots]}), encoding='utf-8')
         entries = [{'kind':'method','text':term,'evidence':'unconfirmed','source':''} for term in ('术语甲','术语乙')]
         for root, entry in zip(roots, entries):
-            server.call('write_paper_background', {'project':str(root),'state':'reply.tex','revision':0,'entries':[entry]})
+            server.call('write_paper_background', {'project':str(root),'state':'.codex-review/state.json','revision':0,'entries':[entry]})
         for root, entry in zip(roots, entries):
-            again=Server(server.registrations).call('read_paper_background', {'project':str(root),'state':'reply.tex'})
+            again=Server(server.registrations).call('read_paper_background', {'project':str(root),'state':'.codex-review/state.json'})
             self.assertEqual(again['entries'], [entry])
 
     def test_link_after_roles_keeps_local_roles_and_existing_background(self):
@@ -1640,12 +1445,12 @@ class MCP(unittest.TestCase):
         server = self.server(); storage = server.registrations.parent
         old = self.root / 'old-position'; old.mkdir()
         entry = {'kind':'background','text':'保留原论文背景','evidence':'author','source':''}
-        source = write(storage, old, 'reply.tex', 0, [entry])
+        source = write(storage, old, '.codex-review/state.json', 0, [entry])
         record = {'owner':'main.tex','files':[{'file':'main.tex','roles':['manuscript'],'root':None}],'structure':[]}
-        write_roles(storage, self.root, 'reply.tex', 0, record)
-        link(storage, self.root, 'reply.tex', {'project':source['project'],'state':source['state']}, source['revision'])
+        write_roles(storage, self.root, '.codex-review/state.json', 0, record)
+        link(storage, self.root, '.codex-review/state.json', {'project':source['project'],'state':source['state']}, source['revision'])
         with patch('review_host_client.HostSession', lambda root, **kwargs: FakeHostSession(root, storage=storage)):
-            result = server.call('read_paper_background', {'project':str(self.root),'state':'reply.tex'})
+            result = server.call('read_paper_background', {'project':str(self.root),'state':'.codex-review/state.json'})
         self.assertEqual(result['entries'], [entry])
 
     def test_explicit_background_link_shares_one_revision_without_overwriting_target(self):
@@ -1653,13 +1458,13 @@ class MCP(unittest.TestCase):
         server=self.server(); storage=server.registrations.parent
         other=self.root/'moved'; other.mkdir()
         entry={'kind':'constraints','text':'本稿术语','evidence':'author','source':'作者'}
-        saved=write(storage,self.root,'reply.tex',0,[entry])
-        linked=link(storage,other,'reply.tex',{'project':saved['project'],'state':saved['state']},saved['revision'])
+        saved=write(storage,self.root,'.codex-review/state.json',0,[entry])
+        linked=link(storage,other,'.codex-review/state.json',{'project':saved['project'],'state':saved['state']},saved['revision'])
         self.assertEqual(linked['entries'],[entry])
-        updated=write(storage,other,'reply.tex',1,[{**entry,'text':'新术语'}])
-        self.assertEqual(read(storage,self.root,'reply.tex')['revision'],updated['revision'])
+        updated=write(storage,other,'.codex-review/state.json',1,[{**entry,'text':'新术语'}])
+        self.assertEqual(read(storage,self.root,'.codex-review/state.json')['revision'],updated['revision'])
         with self.assertRaisesRegex(ValueError,'已有背景'):
-            link(storage,other,'reply.tex',{'project':saved['project'],'state':saved['state']},1)
+            link(storage,other,'.codex-review/state.json',{'project':saved['project'],'state':saved['state']},1)
 
     def test_sidecar_sync_preview_apply_and_unchanged_receipt(self):
         from source_review import Review
@@ -1760,28 +1565,21 @@ class MCP(unittest.TestCase):
         journal.write_text(json.dumps({'session': state['session'], 'status': {'status': 'failed', 'message': 'old failure'},
             'done': 'legacy-snapshot', 'saved_status': {'status': 'done', 'commit': 'new-commit', 'message': '已备份'},
             'saved_done': {'commit': 'new-commit', 'files': {}}}), encoding='utf-8')
-        context = self.server().call('read_context', {'project': str(self.root), 'state': 'reply.tex'})['context']
+        context = self.server().call('read_context', {'project': str(self.root), 'state': '.codex-review/state.json'})['context']
         self.assertEqual(context['auto_backup']['status'], 'done')
         self.assertEqual(context['auto_backup']['commit'], 'new-commit')
         self.assertEqual(context['auto_backup_done'], 'legacy-snapshot')
         self.assertEqual(context['saved_backup_done']['commit'], 'new-commit')
         self.assertEqual(json.loads(journal.read_text(encoding='utf-8'))['status']['message'], 'old failure')
 
-    def test_exact_relocation_and_safe_rejection_keep_versions_and_delayed_notes(self):
+    def test_safe_rejection_keep_versions_and_delayed_notes(self):
         id_ = self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'The model is strong and fast.', 'after':'The model is reliable.'})['id']
         r = self.review()
         version = r.state['edits'][id_]['versions'][-1]
         self.apply('feedback', {'id':id_, 'version':version, 'side':'original', 'start':0, 'end':0, 'quote':'', 'text':'Keep until later.'})
         old = self.review().state['edits'][id_]
-        source = self.review().read('main.tex')
-        (self.root/'main.tex').write_text(source + source,encoding='utf-8',newline='')
-        r = self.review()
         server = self.server()
-        base = {'project':str(self.root),'state':'reply.tex','id':id_,'version':version}
-        point = source.index('The model')
-        result = server.call('relocate_options', {**base,'expected_sha256':digest(r.raw),'spec':{
-            'before':'The model is strong and fast.', 'left':source[:point], 'right':(source+source)[point+len('The model is strong and fast.'):]}})
-        self.assertEqual(result['version'],version)
+        base = {'project':str(self.root),'state':'.codex-review/state.json','id':id_,'version':version}
         self.assertEqual(self.review().state['edits'][id_]['requests'],old['requests'])
         (self.root/'main.tex').write_text('Author replaced source.',encoding='utf-8')
         raw=(self.root/'main.tex').read_bytes()
@@ -1874,7 +1672,7 @@ class MCP(unittest.TestCase):
         receipts = attachment['known_feedback']
         self.assertEqual(len(receipts), 1)
         server = self.server()
-        args = {'project': str(self.root), 'state': 'reply.tex', 'ids': [id_], 'known_feedback': receipts}
+        args = {'project': str(self.root), 'state': '.codex-review/state.json', 'ids': [id_], 'known_feedback': receipts}
         before = self.review().raw
         response = server.call('read_context', args)
         self.assertNotIn('feedback_skill_protocol', response)
@@ -1898,16 +1696,16 @@ class MCP(unittest.TestCase):
         self.assertFalse(changed['source_match'], 'reusing an attachment cannot hide real source changes')
         with self.assertRaises(ValueError): server.call('read_context', {**args, 'known_feedback': ['bad']})
 
-    def test_rework_defaults_to_disposable_notes_only_after_success(self):
+    def test_rework_discards_notes_explicitly_only_after_success(self):
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         options = [{'label': k, 'after': 'Candidate ' + k + '.', 'reason': k} for k in 'ABC']
         id_ = self.apply('propose_options', {'file': 'main.tex', 'kind': 'manuscript',
             'before': 'The model is strong and fast.', 'options': options})['id']
         version = self.review().state['edits'][id_]['versions'][-1]
         self.apply('feedback', {'id': id_, 'version': version, 'side': 'original', 'start': 0, 'end': 0, 'quote': '', 'text': '重写即可'})
         before, source = self.review().raw, (self.root / 'main.tex').read_bytes()
-        args = {**base, 'id': id_, 'version': version, 'expected_sha256': digest(before), 'spec': {'options': options}}
+        args = {**base, 'id': id_, 'version': version, 'expected_sha256': digest(before), 'spec': {'options': options, 'discard_annotations':True}}
         with self.assertRaisesRegex(ValueError, 'No content change'): server.call('rework_options', args)
         self.assertEqual(self.review().raw, before)
         args['spec']['options'] = [{**o, 'after': o['after'].replace('.', ' revised.')} for o in options]
@@ -1950,7 +1748,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(review().raw,before)
 
     def test_crlf_rework_maps_multiline_fulfillment_through_mcp(self):
-        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3, option_migration_complete=True))
+        fixtures.NativeReview.install_sidecar(self, dict(self.review().state, schema=3))
         path = self.root / 'main.tex'
         path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
         def review(): return fixtures.Review(self.root, '.codex-review/state.json', 'missing-git')
@@ -1983,7 +1781,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(review().state['edits'][id_]['versions'][-1], saved['version'])
 
     def test_rework_fulfillment_validates_request_and_exact_option_range(self):
-        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         options = [{'label':k, 'after':'Candidate ' + k + '.', 'reason':k} for k in 'ABC']
         id_ = self.apply('propose_options', {'file':'main.tex', 'kind':'manuscript', 'before':'The model is strong and fast.', 'options':options})['id']
         version = self.review().state['edits'][id_]['versions'][-1]
@@ -2021,7 +1819,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(self.review().inspect(id_)['fulfillment'], [])
 
     def test_previous_only_feedback_can_receive_a_precise_fulfillment(self):
-        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         options = [{'label':k, 'after':'Candidate ' + k + '.', 'reason':k} for k in 'ABC']
         id_ = self.apply('propose_options', {'file':'main.tex', 'kind':'manuscript', 'before':'The model is strong and fast.', 'options':options})['id']
         version = self.review().state['edits'][id_]['versions'][-1]
@@ -2041,11 +1839,12 @@ class MCP(unittest.TestCase):
         self.assertEqual(result['edit']['previous_feedback']['requests'][0]['version'], version)
 
     def test_fact_hints_use_explicit_terms_and_actual_candidate(self):
-        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
+        block = self.register_block('The model is strong and fast.')
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         options = [{'label':k, 'after':'The model is ' + word + ' and fast.', 'reason':k}
                    for k, word in zip('ABC', ('reliable', 'compact', 'efficient'))]
         result = server.call('propose_options', {**base, 'expected_sha256':digest(self.review().raw),
-            'spec':{'file':'main.tex', 'kind':'manuscript', 'before':'The model is strong and fast.',
+            'spec':{'file':'main.tex', 'kind':'manuscript', 'block_id':block, 'before':'The model is strong and fast.',
                     'options':options, 'protected_terms':['strong']}})
         packet = self.review().inspect(result['id'])
         self.assertEqual(packet['options'][0]['fact_changes'][0]['kind'], 'term')
@@ -2056,7 +1855,8 @@ class MCP(unittest.TestCase):
         self.assertEqual(self.review().inspect(result['id'])['options'][0]['fact_changes'][0]['kind'], 'term')
 
     def test_fact_evidence_is_bound_to_exact_change_and_fresh_source(self):
-        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        block = self.register_block('The model is strong and fast.')
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json'}
         evidence=self.root/'experiments'/'results.csv';evidence.parent.mkdir();evidence.write_text('count,score\n42,0.91\n',encoding='utf-8')
         start=evidence.read_bytes().decode('utf-8').index('42,0.91')
         read=server.call('read_context',{**base,'ids':[],'evidence_scopes':[{'file':'experiments/results.csv','start':start,'end':start+7}]})['evidence_scopes'][0]
@@ -2065,7 +1865,7 @@ class MCP(unittest.TestCase):
         from review_facts import changes
         change=changes('The model is strong and fast.',options[0]['after'])[0]
         mapping={'option':'A','change_index':0,'kind':'number','change_old':[list(v) for v in change['old']], 'change_new':[list(v) for v in change['new']],**read}
-        args={**base,'expected_sha256':digest(self.review().raw),'spec':{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','options':options}}
+        args={**base,'expected_sha256':digest(self.review().raw),'spec':{'file':'main.tex','kind':'manuscript','block_id':block, 'before':'The model is strong and fast.','options':options}}
         before=self.review().raw
         for invalid in ({**mapping,'file':'../outside.csv'}, {**mapping,'quote':'wrong'}, {**mapping,'source_revision':'old'},
                         {**mapping,'end':999}, {**mapping,'change_index':99}, {**mapping,'kind':'math'}, {**mapping,'change_new':[['43',14,16]]}):
@@ -2086,7 +1886,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(self.review().inspect(saved['id'])['fact_evidence'],[])
 
     def test_evidence_scopes_exclude_runtime_paths_and_embedded_review_state(self):
-        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json'}
         from source_review import BEGIN, END
         text='Source 42.\n'+BEGIN+'\n% private annotation\n'+END+'\nTail.\n'
         (self.root/'evidence.tex').write_text(text,encoding='utf-8',newline='')
@@ -2097,6 +1897,7 @@ class MCP(unittest.TestCase):
         with self.assertRaises(ValueError): read('.CODEX-REVIEW/objects/secret.json',0,1)
 
     def test_evidence_change_between_preparation_and_persist_stops_write(self):
+        block = self.register_block('The model is strong and fast.')
         from source_review import Conflict
         evidence=self.root/'basis.txt';evidence.write_text('42 cases',encoding='utf-8');raw=evidence.read_bytes()
         options=[{'label':k,'after':'The model has 42 '+word+'.','reason':k} for k,word in zip('ABC',('cases','results','records'))]
@@ -2105,16 +1906,17 @@ class MCP(unittest.TestCase):
         mapping={'option':'A','change_index':0,'kind':'number','change_old':[list(v) for v in change['old']], 'change_new':[list(v) for v in change['new']],
                  'file':'basis.txt','start':0,'end':8,'quote':'42 cases','source_revision':digest(raw)}
         r=self.review();before=r.raw
-        updated,_=r.propose_options({'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','options':options,'fact_evidence':[mapping]})
+        updated,_=r.propose_options({'file':'main.tex','kind':'manuscript','block_id':block, 'before':'The model is strong and fast.','options':options,'fact_evidence':[mapping]})
         evidence.write_text('43 cases',encoding='utf-8')
         with self.assertRaisesRegex(Conflict,'Evidence source changed'):r.persist(updated,digest(before))
         self.assertEqual(self.review().raw,before)
 
     def test_existing_candidate_can_add_evidence_without_changing_options(self):
-        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        block = self.register_block('The model is strong and fast.')
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json'}
         source=self.root/'basis.txt';source.write_bytes(b'42 cases')
         options=[{'label':k,'after':'The model has 42 '+word+'.','reason':k} for k,word in zip('ABC',('cases','results','records'))]
-        saved=server.call('propose_options',{**base,'expected_sha256':digest(self.review().raw),'spec':{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','options':options}})
+        saved=server.call('propose_options',{**base,'expected_sha256':digest(self.review().raw),'spec':{'file':'main.tex','kind':'manuscript','block_id':block, 'before':'The model is strong and fast.','options':options}})
         context=server.call('read_context',{**base,'ids':[saved['id']],'evidence_scopes':[{'file':'basis.txt','start':0,'end':8}]})
         change=context['context']['items'][saved['id']]['fact_changes']['A'][0]
         mapping={**context['evidence_scopes'][0],'option':'A','change_index':0,'kind':change['kind'],
@@ -2214,13 +2016,14 @@ class MCP(unittest.TestCase):
         self.assertIn('## 每批成果', details['protocol'])
 
     def test_shared_question_pool_and_batched_metadata_keep_other_fields(self):
+        blocks = {s:self.register_block(s) for s in ['Unchanged context before.', 'The model is strong and fast.']}
         import copy
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         options = [{'label': k, 'after': 'Candidate ' + k + '.', 'reason': k} for k in 'ABC']
         question = {'id': 'R1-Q1', 'file': 'reply.tex', 'quote': 'Thank you.'}
         created = server.call('submit_options', {**base, 'expected_sha256': digest(self.review().raw), 'question_pool': {'q': question},
-            'operations': [{'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript', 'before': original,
+            'operations': [{'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript', 'block_id':blocks[original], 'before': original,
                 'options': options, 'question_refs': ['q']}} for original in ['Unchanged context before.', 'The model is strong and fast.']]})
         self.assertTrue(created['complete'])
         old = copy.deepcopy(self.review().state)
@@ -2249,7 +2052,7 @@ class MCP(unittest.TestCase):
     def test_batch_candidate_question_locations_preview_save_and_readback(self):
         import copy
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         q1 = {'id': 'R1-Q1', 'file': 'reply.tex', 'quote': 'Thank you.'}
         q2 = {'id': 'R2-Q1', 'file': 'main.tex', 'quote': 'Unchanged context before.'}
         q3 = {'id': 'R3-Q1', 'file': 'main.tex', 'quote': 'Unchanged context after.'}
@@ -2265,7 +2068,7 @@ class MCP(unittest.TestCase):
         for i, (inside, outside, expected) in enumerate(cases):
             with self.subTest(case=i):
                 options = [{'label': label, 'after': 'Candidate %d %s.' % (i, label), 'reason': label} for label in 'ABC']
-                spec = {'file': 'main.tex', 'kind': 'manuscript', 'before': 'Batch target %d.' % i, 'options': options, **inside}
+                spec = {'file': 'main.tex', 'kind': 'manuscript', 'block_id':self.register_block('Batch target %d.' % i), 'before': 'Batch target %d.' % i, 'options': options, **inside}
                 operation = {'operation': 'propose_options', 'spec': spec, **outside}
                 sha = digest(self.review().raw)
                 preview_args = {**base, **outside, 'spec': spec, 'question_pool': pool, 'expected_sha256': sha, 'apply': False}
@@ -2297,7 +2100,7 @@ class MCP(unittest.TestCase):
 
     def test_batch_candidate_question_errors_stop_without_saving_failed_item(self):
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         q = {'id': 'R1-Q1', 'file': 'reply.tex', 'quote': 'Thank you.'}
         bad = {**q, 'quote': 'This quote is not in the original review.'}
         cases = [({}, {'question_refs': ['unknown']}, 'invalid_field'),
@@ -2305,8 +2108,9 @@ class MCP(unittest.TestCase):
                  ({'questions': [q]}, {'questions': [bad]}, 'question_quote_invalid'),
                  ({'questions': [bad]}, {'questions': [q]}, 'question_quote_invalid')]
         options = [{'label': label, 'after': 'Candidate ' + label + '.', 'reason': label} for label in 'ABC']
+        blocks = {value:self.register_block(value) for value in ['Unchanged context before.', 'The model is strong and fast.', 'Unchanged context after.']}
         def operation(before, **links):
-            return {'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript', 'before': before, 'options': options}, **links}
+            return {'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript', 'block_id':blocks[before], 'before': before, 'options': options}, **links}
         for i, (inside, outside, code) in enumerate(cases):
             with self.subTest(case=i):
                 self.apply('begin', 'links-' + str(i), ['main.tex', 'reply.tex'])
@@ -2340,16 +2144,17 @@ class MCP(unittest.TestCase):
                 self.assertEqual(self.review().state['edits']['1'], pending)
 
     def test_host_save_failure_is_distinct_from_question_validation_and_not_retried(self):
+        block = self.register_block('The model is strong and fast.')
         server = self.server()
         q = {'id': 'R1-Q1', 'file': 'reply.tex', 'quote': 'Thank you.'}
         options = [{'label': label, 'after': 'Candidate ' + label + '.', 'reason': label} for label in 'ABC']
         raw = self.review().raw
-        args = {'project': str(self.root), 'state': 'reply.tex', 'expected_sha256': digest(raw),
+        args = {'project': str(self.root), 'state': '.codex-review/state.json', 'expected_sha256': digest(raw),
             'operations': [{'operation': 'propose_options', 'questions': [q], 'spec': {
-                'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.', 'options': options}}]}
+                'file': 'main.tex', 'kind': 'manuscript', 'block_id':block, 'before': 'The model is strong and fast.', 'options': options}}]}
         denied = PermissionError(5, '[WinError 5] Access is denied')
         denied.winerror = 5
-        with patch('review_host_test_support.FakeHostSession.write', side_effect=denied) as replace:
+        with patch('source_review.Review.write', side_effect=denied) as replace:
             failed = server.call('submit_options', args)
         self.assertFalse(failed['complete'])
         self.assertEqual(failed['results'], [])
@@ -2375,11 +2180,12 @@ class MCP(unittest.TestCase):
         self.assertEqual(temporary[0].read_bytes(), b'{"probe":true}')
 
     def test_field_errors_identify_option_without_requiring_context_reread(self):
+        block = self.register_block('The model is strong and fast.')
         server = self.server()
         options = [{'label': k, 'after': 'Candidate ' + k + '.', 'reason': k} for k in 'ABC']
         options[1]['reason'] = ''
-        args = {'project': str(self.root), 'state': 'reply.tex', 'expected_sha256': digest(self.review().raw),
-            'spec': {'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.', 'options': options}}
+        args = {'project': str(self.root), 'state': '.codex-review/state.json', 'expected_sha256': digest(self.review().raw),
+            'spec': {'file': 'main.tex', 'kind': 'manuscript', 'block_id':block, 'before': 'The model is strong and fast.', 'options': options}}
         raw = self.review().raw
         error = server.message({'id': 1, 'method': 'tools/call', 'params': {'name': 'propose_options', 'arguments': args}})['result']['structuredContent']
         self.assertEqual(error['field'], 'spec.options[1].reason')
@@ -2395,7 +2201,7 @@ class MCP(unittest.TestCase):
         id_ = self.apply('propose_options', {'file': 'main.tex', 'kind': 'manuscript',
             'before': 'The model is strong and fast.', 'options': options})['id']
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         before = self.review().raw
         for scope in [{'quote': 'strong'}, {'quote': '', 'left': 'The model is ', 'right': 'strong and fast.'}]:
             data = server.call('read_context', {**base, 'scopes': [{'file': 'main.tex', **scope}]})['context']
@@ -2403,7 +2209,7 @@ class MCP(unittest.TestCase):
             self.assertEqual(data['items'][id_]['options'], options)
             self.assertEqual(data['selections'][0]['file'], 'main.tex')
         args = {**base, 'expected_sha256': digest(before), 'spec': {'file': 'main.tex', 'kind': 'manuscript',
-            'before': 'The model is strong and fast.', 'options': options}}
+            'block_id':self.review().state['edits'][id_]['block_id'], 'before': 'The model is strong and fast.', 'options': options}}
         failure = server.message({'id': 1, 'method': 'tools/call', 'params': {'name': 'propose_options', 'arguments': args}})['result']
         self.assertTrue(failure['isError'])
         detail = failure['structuredContent']
@@ -2508,7 +2314,7 @@ class MCP(unittest.TestCase):
             extra_evidence.append({'file':filename,'start':position,'end':position+len(quote),'quote':quote})
         (self.root/'opinion.md').write_text('意见：😀补充实验',encoding='utf-8',newline='')
         opinion={'file':'opinion.md','quote':'😀补充实验','left':'意见：','right':''}
-        args={'project':str(self.root),'state':'reply.tex','ids':[],'scopes':[scope,opinion], 'evidence_scopes':[evidence_scope,*extra_evidence]}
+        args={'project':str(self.root),'state':'.codex-review/state.json','ids':[],'scopes':[scope,opinion], 'evidence_scopes':[evidence_scope,*extra_evidence]}
         result=self.server().call('read_context',args)
         selection=result['context']['selections'][0]
         self.assertEqual(text[selection['start']:selection['end']],r'\section{Same}'+'\nSecond.\n')
@@ -2524,14 +2330,14 @@ class MCP(unittest.TestCase):
     def test_interrupted_context_reports_actual_owner_without_guessing_or_recovery(self):
         review = self.review()
         review.state['transaction'] = {'commit': 'fixture-intent', 'files': [], 'owner': False}
-        raw = review.encode(review.embedded())
+        raw = review.state_bytes()
         review.state_path.write_bytes(raw)
         reply = self.server().message({'id': 8, 'method': 'tools/call', 'params': {
             'name': 'read_context', 'arguments': {'project': str(self.root)}}})['result']
         self.assertTrue(reply['isError'])
         error = reply['structuredContent']
         self.assertEqual(error['code'], 'interrupted_transaction')
-        self.assertEqual(error['recovery']['state'], 'reply.tex')
+        self.assertEqual(error['recovery']['state'], '.codex-review/state.json')
         self.assertFalse(error['recovery']['automatic_retry'])
         self.assertEqual(review.state_path.read_bytes(), raw)
 
@@ -2584,11 +2390,15 @@ class MCP(unittest.TestCase):
 
     def setUp(self):
         fixtures.NativeReview.setUp(self)
-        data = scan_roles(self.root)
-        save_roles(self.root, {'owner': 'main.tex', 'previous_owner': None, 'previous_files': [],
+        if self._testMethodName in ('test_ai_confirms_structured_roles_without_source_injection',
+                                    'test_paper_roles_share_identity_without_overwriting_background',
+                                    'test_mcp_reads_explicitly_linked_background_after_role_confirmation'):
+            return
+        data = scan_roles(self.root, self.root)
+        save_roles(self.root, {'revision':0,'owner': 'main.tex', 'previous_owner': None, 'previous_files': [],
             'owner_sha256': digest((self.root / 'main.tex').read_bytes()), 'structure': data['structure'], 'files': [
                 {'file': 'main.tex', 'roles': ['manuscript'], 'root': 'main.tex'},
-                {'file': 'reply.tex', 'roles': ['response', 'review'], 'root': 'reply.tex'}]})
+                {'file': 'reply.tex', 'roles': ['response', 'review'], 'root': 'reply.tex'}]},self.root)
     apply = fixtures.NativeReview.apply
     review = fixtures.NativeReview.review
 
@@ -2598,17 +2408,25 @@ class MCP(unittest.TestCase):
         (directory / 'fixture.json').write_text(json.dumps({'roots': [str(self.root)]}), encoding='utf-8')
         return Server(directory)
 
+    def register_block(self, before, file='main.tex'):
+        from review_host_test_support import fixture_block
+        review = self.review()
+        key, _, _ = fixture_block(review, {'file':file,'before':before})
+        review.persist({}, digest(review.raw))
+        return key
+
     def test_write_results_chain_without_context_rereads_and_keep_conflict_guards(self):
+        block = self.register_block('The model is strong and fast.')
         VERSION = json.loads((Path(__file__).parent.parent / 'package.json').read_text(encoding='utf-8'))['version']
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         source = (self.root / 'main.tex').read_bytes()
         context = server.call('read_context', {**base, 'expected_plugin_version': VERSION})
         self.assertEqual(context['plugin_version'], VERSION)
         options = [{'label': label, 'after': 'The model is ' + word + '.', 'reason': word}
                    for label, word in zip('ABC', ['reliable', 'compact', 'efficient'])]
         args = {**base, 'expected_sha256': context['context']['sha256'], 'spec': {
-            'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.', 'options': options}}
+            'file': 'main.tex', 'kind': 'manuscript', 'block_id':block, 'before': 'The model is strong and fast.', 'options': options}}
         with patch('mcp_server.Review.cards', side_effect=AssertionError('Writes must not require a full context')):
             preview = server.call('propose_options', {**args, 'apply': False})
             self.assertEqual(preview['sha256'], args['expected_sha256'])
@@ -2650,19 +2468,20 @@ class MCP(unittest.TestCase):
             self.assertEqual(server.call('get_instructions', {})['version'], 'running-fixture')
 
     def test_first_message_instructions_ranked_write_feedback_and_stale_failures(self):
+        block = self.register_block('The model is strong and fast.')
         server = self.server()
         init = server.message({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}})['result']
         self.assertIn('A/B/C', init['instructions'])
         self.assertIn('No global SKILL', init['instructions'])
         self.assertNotIn('accept', [tool[0] for tool in TOOLS])
         context = server.call('read_context', {'project': str(self.root)})
-        self.assertEqual(context['owner'], 'reply.tex')
+        self.assertEqual(context['owner'], '.codex-review/state.json')
         self.assertNotIn('protocol', context)
         self.assertIn('propose-options', server.call('get_instructions', {})['protocol'])
         source = (self.root / 'main.tex').read_bytes()
-        args = {'project': str(self.root), 'state': 'reply.tex', 'expected_sha256': context['context']['sha256'], 'spec': {
+        args = {'project': str(self.root), 'state': '.codex-review/state.json', 'expected_sha256': context['context']['sha256'], 'spec': {
             'intent': {'goal': '限定模型描述', 'preserve': '保留已知事实'},
-            'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.', 'options': [
+            'file': 'main.tex', 'kind': 'manuscript', 'block_id':block, 'before': 'The model is strong and fast.', 'options': [
                 {'label': label, 'after': 'The model is ' + word + '.', 'reason': label, 'summary': '突出 ' + word} for label, word in zip('ABC', ['reliable', 'compact', 'efficient'])]}}
         self.assertFalse(server.call('propose_options', {**args, 'apply': False})['applied'])
         self.assertEqual(self.review().state['edits'], {})
@@ -2677,7 +2496,7 @@ class MCP(unittest.TestCase):
         self.assertTrue(stale['result']['isError'])
         self.assertIn('State changed', stale['result']['content'][0]['text'])
         self.apply('feedback', {'id': '1', 'version': data['version'], 'side': 'candidate', 'option': 'B', 'start': 13, 'end': 20, 'quote': 'compact', 'text': '改得更明确。'})
-        notes = server.call('read_feedback', {'project': str(self.root), 'state': 'reply.tex'})['items']
+        notes = server.call('read_feedback', {'project': str(self.root), 'state': '.codex-review/state.json'})['items']
         self.assertEqual(notes[0]['requests'][0]['option'], 'B')
         args.update(id='1', version=data['version'], expected_sha256=digest(self.review().raw))
         args['spec']['options'][1]['after'] = 'The model is compact in this setting.'
@@ -2899,7 +2718,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         for instance in report['instances']:
             self.assertEqual(set(instance), {'version', 'pid', 'server'}, 'runtime identities never include paper data')
         for command in ('propose', 'rework'):
-            retired = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')), '--project', str(self.root), '--state', 'reply.tex', command], capture_output=True)
+            retired = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')), '--project', str(self.root), '--state', '.codex-review/state.json', command], capture_output=True)
             self.assertNotEqual(retired.returncode, 0)
             self.assertIn('invalid choice', retired.stderr.decode('utf-8'))
 
@@ -2937,7 +2756,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         self.assertEqual(context['owner'], 'main.tex')
         spec = {'file': 'main.tex', 'kind': 'response', 'before': 'The model is strong and fast.', 'options': [
             {'label': label, 'after': 'The model is ' + word + '.', 'reason': label} for label, word in zip('ABC', ['reliable', 'compact', 'efficient'])]}
-        args = {'project': str(self.root), 'state': 'reply.tex', 'expected_sha256': digest(self.review().raw), 'spec': spec}
+        args = {'project': str(self.root), 'state': '.codex-review/state.json', 'expected_sha256': digest(self.review().raw), 'spec': spec}
         original, state = (self.root / 'main.tex').read_bytes(), self.review().raw
         with self.assertRaisesRegex(ValueError, '文件角色不符'):
             server.call('propose_options', args)
@@ -2968,7 +2787,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
             'start': 0, 'end': 0, 'quote': '', 'text': '保留这个限定。'})
         before = {f: (self.root / f).read_bytes() for f in ['main.tex', 'reply.tex']}
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         with patch('source_review.word_changes', side_effect=AssertionError('No UI diff in AI reads')), patch('source_review.change_scope', side_effect=AssertionError('No UI counts')):
             context = server.call('read_context', {**base, 'ids': [first]})['context']
             self.assertEqual(context['targets'], [first])
@@ -3039,7 +2858,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         main.write_bytes(text.replace('\n', '\r\n').encode('utf-8'))
         id_ = self.propose_fixture()
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex', 'ids': [id_]}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json', 'ids': [id_]}
         data = server.call('read_context', base)['context']
         span = data['sources']['main.tex'][0]
         self.assertEqual(span['text'], 'Extra earlier paragraph.\r\n\r\nThe model is strong and fast.\r\n\r\nExtra later paragraph.')
@@ -3066,7 +2885,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         id_ = self.propose_fixture()
         server = self.server()
         raw = self.review().raw
-        args = {'project': str(self.root), 'state': 'reply.tex', 'id': id_,
+        args = {'project': str(self.root), 'state': '.codex-review/state.json', 'id': id_,
                 'version': self.review().state['edits'][id_]['versions'][-1], 'expected_sha256': digest(raw),
                 'questions': [{'id': 'R1-Q1', 'file': 'reply.tex', 'quote': 'Not a real quote.'}]}
         result = server.message({'id': 1, 'method': 'tools/call', 'params': {'name': 'link_questions', 'arguments': args}})['result']
@@ -3092,7 +2911,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         self.apply('feedback', {'id': id_, 'version': new_version, 'side': 'candidate', 'option': 'C',
             'start': 0, 'end': 3, 'quote': 'The', 'text': '新要求'})
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         packet = server.call('read_feedback', {**base, 'ids': [id_]})
         self.assertNotIn('feedback_skill_protocol', packet)
         self.assertNotIn('personal_prompts', packet)
@@ -3126,7 +2945,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
     def test_verbatim_lines_are_not_author_comments(self):
         source='\\documentclass{article}\n\\begin{document}\n\\begin{verbatim}\n% Example only.\n\\end{verbatim}\n% Actual author note.\nPassage.\n\\end{document}\n'
         (self.root/'examples.tex').write_text(source,encoding='utf-8')
-        packet=self.server().call('read_context',{'project':str(self.root),'state':'reply.tex','scopes':[{'file':'examples.tex','quote':'Passage.'}]})
+        packet=self.server().call('read_context',{'project':str(self.root),'state':'.codex-review/state.json','scopes':[{'file':'examples.tex','quote':'Passage.'}]})
         comments=json.dumps(packet['context']['author_comments'],ensure_ascii=False)
         self.assertIn('Actual author note.',comments);self.assertNotIn('Example only.',comments)
 
@@ -3213,7 +3032,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         path.write_text(path.read_text(encoding='utf-8')+'\n% CODEX-QUESTION {"quote":"Thank you."}\n',encoding='utf-8')
         id_=self.apply('propose_options',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
             'options':[{'label':x,'after':'Candidate '+x+'.','reason':x} for x in 'ABC'],'questions':[question]})['id']
-        base={'project':str(self.root),'state':'reply.tex'}
+        base={'project':str(self.root),'state':'.codex-review/state.json'}
         scope={'file':'reply.tex','quote':'Thank you.','question_id':'Q1'}
         first=self.server().call('read_context',{**base,'ids':[id_],'scopes':[scope]})['context']['selections'][0]
         single=self.server().call('read_review_question',{**base,'question':question})['context']['selections'][0]
@@ -3231,7 +3050,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         path=self.root/'main.tex';path.write_text(path.read_text(encoding='utf-8')+'\n\\section{Repeat}\nFirst.\n\\section{Repeat}\nSecond.\n\\subsection{Child}\nChild text.\n',encoding='utf-8')
         (self.root/'one.csv').write_text('First evidence',encoding='utf-8')
         (self.root/'two.bib').write_text('@article{key, title={Test}}',encoding='utf-8')
-        server=self.server();base={'project':str(self.root),'state':'reply.tex'}
+        server=self.server();base={'project':str(self.root),'state':'.codex-review/state.json'}
         choices=server.call('list_sections',{**base,'file':'main.tex'})['sections']
         matches=[item for item in choices if item['section']==r'\section{Repeat}'];self.assertEqual(len(matches),2)
         scope={**matches[1]['selector'], 'include_subsections':False}
@@ -3248,7 +3067,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         id_ = self.apply('propose_options', {'file':'main.tex', 'kind':'manuscript',
             'before':'The model is strong and fast.', 'options':options, 'questions':[question]})['id']
         version = self.review().state['edits'][id_]['versions'][-1]
-        server = self.server(); base = {'project':str(self.root), 'state':'reply.tex'}
+        server = self.server(); base = {'project':str(self.root), 'state':'.codex-review/state.json'}
         before = self.review().raw
         row = next(x for x in server.call('list_review_questions', base)['questions'] if x['question'] == question)
         self.assertEqual(row['entries'][0]['id'], id_)
@@ -3262,11 +3081,12 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
 
     def test_batch_saves_ordered_successes_stops_on_failure_and_resumes_remaining_only(self):
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         options = [{'label': label, 'after': 'The model is ' + word + '.', 'reason': word}
                    for label, word in zip('ABC', ['reliable', 'compact', 'efficient'])]
+        blocks = {value:self.register_block(value) for value in ['Unchanged context before.', 'The model is strong and fast.', 'Unchanged context after.']}
         def operation(before):
-            return {'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript', 'before': before, 'options': options}}
+            return {'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript', 'block_id':blocks.get(before,blocks['The model is strong and fast.']), 'before': before, 'options': options}}
         source = (self.root / 'main.tex').read_bytes()
         operations = [operation('Unchanged context before.'), operation('Missing source.'), operation('Unchanged context after.')]
         reply = server.message({'id': 1, 'method': 'tools/call', 'params': {'name': 'submit_options',
@@ -3293,11 +3113,11 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
 
     def test_batch_keeps_concurrent_write_guard_and_returns_scoped_recovery(self):
         server = self.server()
-        base = {'project': str(self.root), 'state': 'reply.tex'}
+        base = {'project': str(self.root), 'state': '.codex-review/state.json'}
         options = [{'label': label, 'after': 'The model is ' + word + '.', 'reason': word}
                    for label, word in zip('ABC', ['reliable', 'compact', 'efficient'])]
         operations = [{'operation': 'propose_options', 'spec': {'file': 'main.tex', 'kind': 'manuscript',
-            'before': before, 'options': options}} for before in ['Unchanged context before.', 'Unchanged context after.']]
+            'block_id':self.register_block(before), 'before': before, 'options': options}} for before in ['Unchanged context before.', 'Unchanged context after.']]
         original_call = server.call
         def concurrent(name, args):
             value = original_call(name, args)

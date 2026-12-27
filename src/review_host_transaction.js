@@ -202,4 +202,36 @@ function replaceStateFile(statePath, finalRaw, python = 'python') {
     return {sha256:sha(finalRaw)};
 }
 
-module.exports = {applyTransaction, finishTransaction, replaceStateFile, regular, decode, utf8, sha};
+async function checkRoles(vscode, registry, root, generation, plan) {
+    if (!vscode.workspace.isTrusted) throw new Error('请先信任论文工作区。');
+    root = fs.realpathSync(root);
+    const {samePath} = require('./tools');
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
+    if (!folder || !samePath(fs.realpathSync(folder.uri.fsPath), root)) throw new Error('事务不属于当前受信任论文工作区。');
+    if (plan.kind !== 'profile-check' || !Array.isArray(plan.checks) || plan.owner_intent !== null ||
+        !Array.isArray(plan.files) || plan.files.length || plan.owner_before !== plan.owner_after)
+        throw new Error('文件角色核验不能修改源文件。');
+    const seen = new Set();
+    const files = [{file:plan.owner,before:plan.owner_before}, ...plan.checks].map(item => {
+        const file = regular(root, item.file, '.tex'), before = decode(item.before);
+        const key = process.platform === 'win32' ? file.toLowerCase() : file;
+        if (seen.has(key)) throw new Error('审核核对文件重复。');
+        seen.add(key);
+        if (!fs.readFileSync(file).equals(before)) throw new Error('审核文件已变化：' + item.file);
+        if (vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && samePath(doc.uri.fsPath,file) && doc.isDirty))
+            throw new Error('审核文件存在未保存编辑：' + item.file);
+        return {file, before, text:utf8(before)};
+    });
+    for (const item of files) {
+        item.document = await vscode.workspace.openTextDocument(vscode.Uri.file(item.file));
+        item.version = item.document.version;
+    }
+    await registry.check(root, generation);
+    for (const {file,before,text,document,version} of files) {
+        if (document.isClosed || document.isDirty || document.version !== version || document.getText() !== text || !fs.readFileSync(file).equals(before))
+            throw new Error('核验期间审核文件已变化：' + file);
+    }
+    return {owner:plan.owner,files:[]};
+}
+
+module.exports = {applyTransaction, checkRoles, finishTransaction, replaceStateFile, regular, decode, utf8, sha};

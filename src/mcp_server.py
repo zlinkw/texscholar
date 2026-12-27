@@ -1,13 +1,12 @@
 """Local STDIO MCP adapter. UI and AI share Review's lock and transactions."""
 from pathlib import Path
-from contextlib import nullcontext
 import argparse
 import json
 import os
 import re
 import sys
 import time
-from source_review import Review, Conflict, FieldConflict, OverlapConflict, WriterBusy, PENDING, body, digest, locate, feedback_notes, question_source
+from source_review import Review, Conflict, FieldConflict, OverlapConflict, WriterBusy, EMBEDDED_REVIEW, PENDING, body, digest, feedback_notes, question_source
 from document_roles import scan as scan_roles, relative_file
 from ai_context import paragraph_context, source_scope, comment_context, SectionSelectionConflict
 
@@ -42,7 +41,7 @@ INSTRUCTIONS = (
     'Acceptance, ending a round, Git checkpoint and scientific closure are separate. ' + ACCEPTANCE_GUIDANCE +
     'Scope reads with ids/scopes/files; get_instructions core covers stable blocks and insertion boundaries; request relevant modules and reuse rules_receipt as known_rules. Do not reread CLI help or run setup for ordinary revisions. '
     'Writes validate and save by default; chain returned sha256/version, rereading only on conflicts or new input. '
-    'Use plugin tools, not retired single-candidate CLI interfaces. Unrelated code/Typst tasks are outside this server. ' + WRITING_GUIDANCE
+    'Use plugin tools for candidate groups. Unrelated code/Typst tasks are outside this server. ' + WRITING_GUIDANCE
 )
 
 def schema(properties, required=()):
@@ -198,19 +197,13 @@ TOOLS = [
      schema({**WRITE, 'apply':{'type':'boolean','default':False}, 'spec':schema({'block_id':STRING, 'file':STRING, 'source_revision':STRING, 'restore':{'type':'boolean'},
                                     'start':{'type':'integer'}, 'end':{'type':'integer'}}, ['block_id','file','source_revision'])},
             ['project','state','expected_sha256','spec']), False),
-    ('migrate_state', 'Preview migration of embedded review state to external state. This does not repair legacy candidate comments. Apply only after explicit author confirmation of the exact preview.',
-     schema({**BASE, 'apply': {'type':'boolean', 'default':False}, 'approved': {'type':'object'}}, ['project','state']), False),
-    ('recover_migration', 'Preview an interrupted migration and resume only after explicit author confirmation of that exact preview.',
-     schema({**BASE, 'apply': {'type':'boolean', 'default':False}, 'approved': {'type':'object'}}, ['project','state']), False),
     ('sync_block', 'Preview reconciliation of an author-edited block. Apply only on explicit author request with the same source revision and candidate version; conflicts never replace source.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'source_revision': STRING},
             ['project', 'state', 'expected_sha256', 'id', 'version', 'source_revision']), False),
     ('propose_options', 'Before saving, follow read_context.writing_guidance for every option. For a whole registered block, provide block_id and the source_revision read for drafting to omit before; otherwise provide exact before. Validate and save ONE location with ranked A/B/C in one call. apply defaults true; no mandatory preview call. Chain returned sha256 for the next write. Formal prose unchanged.',
      schema({**WRITE, 'spec': schema(SPEC, ['file', 'kind', 'options'])}, ['project', 'state', 'expected_sha256', 'spec']), False),
-    ('rework_options', 'Before saving, follow read_context.writing_guidance for every option. Replace pending A/B/C under SAME ID/version. External-state reviews preserve notes unless explicitly discarded; older embedded-state reviews retain their existing default. resolve_requests supports selective handling. Failure preserves state. No acceptance. Chain returned sha256/version.',
+    ('rework_options', 'Before saving, follow read_context.writing_guidance for every option. Replace pending A/B/C under SAME ID/version. Preserve notes unless explicitly discarded. resolve_requests supports selective handling. Failure preserves state. No acceptance. Chain returned sha256/version.',
      schema({**WRITE, 'id': STRING, 'version': STRING, 'spec': schema(SPEC, ['options'])}, ['project', 'state', 'expected_sha256', 'id', 'version', 'spec']), False),
-    ('relocate_options', 'Repair exact pending location only. Preserve ID/version/options/notes/decisions. Inspect with read_context first; before must equal the immutable live excerpt.',
-     schema({**WRITE, 'id': STRING, 'version': STRING, 'spec': schema({'before': STRING, 'left': STRING, 'right': STRING}, ['before'])}, ['project', 'state', 'expected_sha256', 'id', 'version', 'spec']), False),
     ('reject_options', 'Only on explicit author request: reject one pending item without replacing deferred source. No acceptance or scientific issue closure.',
      schema({**WRITE, 'id': STRING, 'version': STRING}, ['project', 'state', 'expected_sha256', 'id', 'version']), False),
     ('link_questions', 'Append/deduplicate exact verified original reviewer quotes or explicit question_pool references. Explicit replace only. No other changes; never auto-pair.',
@@ -359,14 +352,8 @@ def feedback_packet(review, ids=None, selections=None):
                 options = payload.get('options', [{'label': 'A', 'after': payload['after'], 'reason': '已有单方案'}])
                 groups[key] = {'id': id_, 'file': edit['file'], 'version': version, 'current_version': edit['versions'][-1],
                     'original': review.contents(version, 'original.tex'),
-                    'options': [review.option_view(edit,payload,version,option) for option in options], 'requests': []}
+                    'options': options, 'requests': []}
             groups[key]['requests'].append({**note, 'purpose': note.get('purpose', 'revision')})
-            label = note.get('option')
-            if label and edit.get('option_migration', {}).get(version, {}).get(label):
-                payload = json.loads(review.contents(version, 'span.json'))
-                groups[key].setdefault('immutable_candidates_for_notes', {})[label] = {
-                    'text':review.option(payload, label)['after'],
-                    'scope':'仅用于核对批注原版选区；其中旧机器注释不是当前正文或已批准规则。'}
     if selections is not None and found != wanted:
         raise Conflict('Selected feedback changed or is unavailable; choose it again')
     verify_read(review)
@@ -510,17 +497,16 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
     result = {'sha256': digest(review.raw), 'session': review.state.get('session'), 'next': review.state['next'],
               'targets': targets, 'items': {}, 'sources': {}, 'questions': {}, 'selections': selections,
               **review.backup_packet(),
-              'source_scope': ('Explicit files are complete; ids/scopes include surrounding paragraphs. Offsets refer to the actual source including retained comments.'
-                               if review.sidecar else 'Explicit files are complete; ids/scopes include surrounding paragraphs. Offsets refer to source without the runtime state block.')}
+              'source_scope': ('Explicit files are complete; ids/scopes include surrounding paragraphs. Offsets refer to the actual source including retained comments.')}
     # Inspect rules without sending every unrelated comment to the model.
-    for file in dict.fromkeys(([] if review.sidecar else [review.state_rel]) + [entry['file'] for entry in roles['structure']]):
+    for file in dict.fromkeys(entry['file'] for entry in roles['structure']):
         read(file)
     question_keys = {}
     for id_ in edits:
         if id_ not in included:
             continue
         edit = edits[id_]
-        item = {key: value for key, value in edit.items() if key not in ('versions', 'requests', 'questions', 'previous_feedback', 'option_migration')}
+        item = {key: value for key, value in edit.items() if key not in ('versions', 'requests', 'questions', 'previous_feedback')}
         item.update(id=id_, requests=[{**note, 'purpose':note.get('purpose', 'revision')} for note in edit.get('requests', []) if note['status'] == 'open'])
         if not include_feedback:
             item.pop('requests')
@@ -553,21 +539,6 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
                     item.update(source_match=False, conflict=str(error))
             continue
         version = edit['versions'][-1]
-        # Decided legacy prerequisites may predate the candidate migration.  Their
-        # identity and decision are useful, but their unproved candidates cannot
-        # safely be projected as current text or rules.
-        if (review.sidecar and edit['status'] in ('accepted', 'rejected') and id_ not in targets
-                and review.state.get('option_migration_complete') and not edit.get('option_migration')
-                and edit.get('migration_item_id') is None
-                and not any(version in versions for versions in review.state.get('option_migration_manifest', {}).values())
-                and not any(n.get('held') or n.get('status') in ('open', 'addressed-pending-review') for n in feedback_notes(edit))):
-            stored = json.loads(review.contents(version, 'span.json'))
-            options = stored.get('options', [{'label': 'A', 'after': stored['after'], 'reason': '已有单方案'}])
-            if edit.get('accepted_option'):
-                review.option(stored, edit['accepted_option'])
-            if any(re.search(r'(?m)^\s*%\s*CODEX-', o['after']) for o in options):
-                item.update(version=version, historical_candidate_unavailable='已处理的旧依赖缺少候选迁移资料；保留原身份和决定，不能将旧候选作为当前正文或规则。需要现稿时请按范围读取该文件的当前保存正文。')
-                continue
         payload = review.payload(edit)
         if 'draft_origin' in payload:
             origin = payload['draft_origin']
@@ -577,12 +548,10 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         if edit.get('accepted_option') and 'options' not in payload:
             stored = json.loads(review.contents(version, 'span.json'))
             options = [{'label': 'A', 'after': stored['after'], 'reason': '已有单方案'}]
-            option_payload = stored
         else:
             options = payload.get('options', [{'label': 'A', 'after': payload['after'], 'reason': '已有单方案'}])
-            option_payload = payload
         item.update(version=edit['versions'][-1], original=payload['before'],
-                    options=[review.option_view(edit,option_payload,edit['versions'][-1],option) for option in options],
+                    options=options,
                     intent=payload.get('intent'), protected_terms=payload.get('protected_terms', []),
                     fact_evidence=review.evidence_status(payload.get('fact_evidence', [])), fewer_options_reason=payload.get('fewer_options_reason', ''),
                     left=payload['left'], right=payload['right'])
@@ -600,8 +569,7 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
         try:
             start, end = review.locate_edit(text, edit, payload)
             item['source_match'] = True
-            if review.sidecar:
-                item['source_range'] = {'start': start, 'end': end, 'source_revision': review.source_digest(text)}
+            item['source_range'] = {'start': start, 'end': end, 'source_revision': review.source_digest(text)}
         except Conflict as error:
             item.update(source_match=False, conflict=str(error))
             continue
@@ -619,97 +587,95 @@ def ai_context(review, roles, ids=None, files=None, scopes=None, known_feedback=
             else:
                 merged.append((start, end))
         result['sources'][file] = [{'start': start, 'end': end, 'text': read(file)[start:end]} for start, end in merged]
-    if review.sidecar:
-        from review_blocks import index, kind_matches
-        from review_excerpts import references, resolve
-        result['source_revisions'] = {file: review.source_digest(text) for file, text in texts.items()}
-        result['blocks'], result['block_conflicts'] = {}, {}
-        for file, text in texts.items():
-            try:
-                rows = {row['id']: row for row in index(text).values()}
-            except ValueError as error:
-                rows = {}
-                result['block_conflicts'][file] = str(error)
-            for identity, registered in review.state.get('blocks', {}).items():
-                if registered.get('file') != file:
-                    continue
-                try:
-                    row = review.block_row(text, file, identity)
-                    if not kind_matches(registered.get('kind'), row['kind']):
-                        raise Conflict('审核块类型不一致：' + identity)
-                    row = {**row, 'kind': registered['kind']}
-                    if registered.get('mode') == 'draft':
-                        row['mode'] = 'draft'
-                    origin = registered.get('draft_origin', {})
-                    if 'selection' in origin and not origin.get('revised'):
-                        row['draft_path'] = [{k:s[k] for k in ('slot','variant')} for s in origin['selection']['sentences']]
-                    if 'questions' in registered:
-                        row['questions'] = review.question_links(registered['questions'])
-                    if 'response_dependencies' in registered:
-                        deps = registered['response_dependencies']
-                        if not isinstance(deps, list) or any(not isinstance(dep, str) or dep not in edits for dep in deps):
-                            raise Conflict('回复依赖项无效：' + identity)
-                        row['response_dependencies'] = deps
-                    rows[identity] = row
-                except (ValueError, Conflict) as error:
-                    result['block_conflicts'][identity] = str(error)
-            result['blocks'][file] = list(rows.values())
-        selected_blocks, selected_ranges = set(), {}
-        for id_ in targets:
-            edit = edits[id_]
-            if edit.get('block_id'):
-                selected_blocks.add((edit['file'], edit['block_id']))
-                try:
-                    row = review.block_row(read(edit['file']), edit['file'], edit['block_id'])
-                    selected_ranges.setdefault(edit['file'], []).append((row['start'], row['end']))
-                except Conflict as error:
-                    result['block_conflicts'][edit['file']] = str(error)
-        for selection in selections:
-            selected_ranges.setdefault(selection['file'], []).append((selection['start'], selection['end']))
-            try:
-                for row in result['blocks'].get(selection['file'], []):
-                    if max(row['start'], selection['start']) < min(row['end'], selection['end']) or selection['start'] == selection['end'] and row['start'] <= selection['start'] <= row['end']:
-                        selected_blocks.add((selection['file'], row['id']))
-            except ValueError as error:
-                result['block_conflicts'][selection['file']] = str(error)
-        result['excerpt_links'], result['excerpt_conflicts'] = [], {}
-        for entry in roles.get('files', []):
-            if 'response' not in entry.get('roles', []) or 'template' in entry.get('roles', []):
+    from review_blocks import index, kind_matches
+    from review_excerpts import references, resolve
+    result['source_revisions'] = {file: review.source_digest(text) for file, text in texts.items()}
+    result['blocks'], result['block_conflicts'] = {}, {}
+    for file, text in texts.items():
+        try:
+            rows = {row['id']: row for row in index(text).values()}
+        except ValueError as error:
+            rows = {}
+            result['block_conflicts'][file] = str(error)
+        for identity, registered in review.state.get('blocks', {}).items():
+            if registered.get('file') != file:
                 continue
-            reply = entry['file']
             try:
-                for ref in references(read(reply)):
-                    relevant_reply = reply in full_files or any(max(a, ref['start']) < min(b, ref['end']) or a == b and ref['start'] <= a <= ref['end'] for a, b in selected_ranges.get(reply, []))
-                    if not (relevant_reply or ref['file'] in full_files or (ref['file'], ref['block_id']) in selected_blocks):
-                        continue
-                    link = {'reply': reply, 'start': ref['start'], 'end': ref['end'], 'file': ref['file'], 'block_id': ref['block_id']}
-                    try:
-                        def locate_excerpt(file, source, block_id):
-                            block = review.state.get('blocks', {}).get(block_id)
-                            if not block or not block.get('external'):
-                                return None
-                            try:
-                                row = review.block_row(source, file, block_id)
-                            except Conflict:
-                                return False
-                            return {**row, 'content': source[row['start']:row['end']]}
-                        resolve(ref['reference'], read, locate_excerpt)
-                        link['status'] = 'current'
-                    except ValueError as error:
-                        link.update(status='conflict', error=str(error))
-                    result['excerpt_links'].append(link)
-            except ValueError as error:
-                result['excerpt_conflicts'][reply] = str(error)
-        result['source_revisions'] = {file: review.source_digest(text) for file, text in texts.items()}
+                row = review.block_row(text, file, identity)
+                if not kind_matches(registered.get('kind'), row['kind']):
+                    raise Conflict('审核块类型不一致：' + identity)
+                row = {**row, 'kind': registered['kind']}
+                if registered.get('mode') == 'draft':
+                    row['mode'] = 'draft'
+                origin = registered.get('draft_origin', {})
+                if 'selection' in origin and not origin.get('revised'):
+                    row['draft_path'] = [{k:s[k] for k in ('slot','variant')} for s in origin['selection']['sentences']]
+                if 'questions' in registered:
+                    row['questions'] = review.question_links(registered['questions'])
+                if 'response_dependencies' in registered:
+                    deps = registered['response_dependencies']
+                    if not isinstance(deps, list) or any(not isinstance(dep, str) or dep not in edits for dep in deps):
+                        raise Conflict('回复依赖项无效：' + identity)
+                    row['response_dependencies'] = deps
+                rows[identity] = row
+            except (ValueError, Conflict) as error:
+                result['block_conflicts'][identity] = str(error)
+        result['blocks'][file] = list(rows.values())
+    selected_blocks, selected_ranges = set(), {}
+    for id_ in targets:
+        edit = edits[id_]
+        if edit.get('block_id'):
+            selected_blocks.add((edit['file'], edit['block_id']))
+            try:
+                row = review.block_row(read(edit['file']), edit['file'], edit['block_id'])
+                selected_ranges.setdefault(edit['file'], []).append((row['start'], row['end']))
+            except Conflict as error:
+                result['block_conflicts'][edit['file']] = str(error)
+    for selection in selections:
+        selected_ranges.setdefault(selection['file'], []).append((selection['start'], selection['end']))
+        try:
+            for row in result['blocks'].get(selection['file'], []):
+                if max(row['start'], selection['start']) < min(row['end'], selection['end']) or selection['start'] == selection['end'] and row['start'] <= selection['start'] <= row['end']:
+                    selected_blocks.add((selection['file'], row['id']))
+        except ValueError as error:
+            result['block_conflicts'][selection['file']] = str(error)
+    result['excerpt_links'], result['excerpt_conflicts'] = [], {}
+    for entry in roles.get('files', []):
+        if 'response' not in entry.get('roles', []) or 'template' in entry.get('roles', []):
+            continue
+        reply = entry['file']
+        try:
+            for ref in references(read(reply)):
+                relevant_reply = reply in full_files or any(max(a, ref['start']) < min(b, ref['end']) or a == b and ref['start'] <= a <= ref['end'] for a, b in selected_ranges.get(reply, []))
+                if not (relevant_reply or ref['file'] in full_files or (ref['file'], ref['block_id']) in selected_blocks):
+                    continue
+                link = {'reply': reply, 'start': ref['start'], 'end': ref['end'], 'file': ref['file'], 'block_id': ref['block_id']}
+                try:
+                    def locate_excerpt(file, source, block_id):
+                        block = review.state.get('blocks', {}).get(block_id)
+                        if not block or not block.get('external'):
+                            return None
+                        try:
+                            row = review.block_row(source, file, block_id)
+                        except Conflict:
+                            return False
+                        return {**row, 'content': source[row['start']:row['end']]}
+                    resolve(ref['reference'], read, locate_excerpt)
+                    link['status'] = 'current'
+                except ValueError as error:
+                    link.update(status='conflict', error=str(error))
+                result['excerpt_links'].append(link)
+        except ValueError as error:
+            result['excerpt_conflicts'][reply] = str(error)
+    result['source_revisions'] = {file: review.source_digest(text) for file, text in texts.items()}
     result['author_comments'] = comment_context(texts, spans, roles)
     result['author_comments']['global'] = {file: value for file, value in result['author_comments']['global'].items() if file in full_files}
     verify_read(review)
     return result
 
 class Server:
-    def __init__(self, registrations, migration_record=None):
+    def __init__(self, registrations):
         self.registrations = Path(registrations)
-        self.migration_record = migration_record
         self.pid, self.parent_pid = os.getpid(), os.getppid()
 
     def project(self, requested):
@@ -1003,21 +969,6 @@ class Server:
                     return {**host.plugin_operation({'action':'paper_background','method':'write','state':state,'revision':args.get('revision'),'entries':args.get('entries')}),'plugin_version':VERSION}
             except HostError as error:
                 raise Conflict(str(error)) from error
-        if name in ('migrate_state', 'recover_migration'):
-            from review_migration import preview as migration_preview, apply as migration_apply, recovery_preview, recover as migration_recover
-            from source_review import writer_lock_at
-            apply = args.get('apply') is True
-            approved = args.get('approved')
-            if apply and not isinstance(approved, dict):
-                raise Conflict('请先预览并提供作者确认的完整迁移预览。')
-            with writer_lock_at(root / '.codex-review') if apply else nullcontext():
-                if name == 'migrate_state':
-                    review = Review(root, args['state'], git)
-                    result = migration_apply(review, approved) if apply else migration_preview(review)
-                else:
-                    owner = None if args['state'].replace('\\', '/') == '.codex-review/state.json' else args['state']
-                    result = migration_recover(root, approved) if apply else recovery_preview(root, owner)
-            return {**result, 'applied':True} if apply else {'preview':result, 'applied':False}
         if name == 'read_context':
             if 'include_feedback' in args and type(args['include_feedback']) is not bool:
                 raise Conflict('include_feedback must be a boolean')
@@ -1039,10 +990,10 @@ class Server:
                     raise Conflict('TXT and Markdown context requires an explicit nonempty text selection')
                 if any(Path(s['file']).suffix.lower() in ('.txt', '.md') and any(part.lower() in ('.git', '.codex-review') for part in Path(s['file']).parts) for s in args['scopes']):
                     raise Conflict('Review state and Git metadata are not text selection sources')
-        roles = scan_roles(root, self.registrations.parent, self.migration_record) if name == 'read_context' else None
+        roles = scan_roles(root, self.registrations.parent) if name == 'read_context' else None
         state = args.get('state')
         if name == 'read_context' and not state:
-            owners, sources = [], []
+            sources = []
             for directory, folders, files in os.walk(root, followlinks=False):
                 folders[:] = [f for f in folders if f not in {'.git', '.codex-review', '.latex-build', 'node_modules', 'clean_dir'} and not Path(directory, f).is_symlink() and not Path(directory, f).is_junction()]
                 for file in files:
@@ -1051,21 +1002,10 @@ class Server:
                         continue
                     text = path.read_text(encoding='utf-8-sig')
                     sources.append(path.relative_to(root).as_posix())
-                    if '% CODEX-REVIEW-STATE-BEGIN' in text and '% CODEX-REVIEW-STATE-END' in text:
-                        owners.append(path.relative_to(root).as_posix())
-            sidecar = root / '.codex-review' / 'state.json'
-            if sidecar.exists():
-                try:
-                    pending = json.loads(sidecar.read_bytes())
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    raise Conflict('外置状态损坏或迁移未完成；请显式预览迁移恢复。')
-                if isinstance(pending, dict) and isinstance(pending.get('transaction'), dict) and pending['transaction'].get('kind') == 'migration':
-                    raise ToolConflict('迁移事务未完成；请显式预览并恢复迁移。', 'interrupted_transaction',
-                                       {'action':'preview_migration_recovery', 'project':str(root), 'state':'.codex-review/state.json'})
-                if any(re.search(r'(?m)^% CODEX-REVIEW-DATA ', (root / owner).read_text(encoding='utf-8-sig')) for owner in owners):
-                    raise Conflict('Both embedded and external review states are active; reconcile before reading')
-                state = '.codex-review/state.json'
-            elif not owners:
+                    if EMBEDDED_REVIEW.search(text):
+                        raise Conflict('不支持内嵌审核状态，请使用新项目。')
+            state = '.codex-review/state.json'
+            if not (root / state).exists():
                 context = initial_source_context(root, roles, args)
                 context.update(Review(root, '.codex-review/state.json', git, initialize=True).backup_packet())
                 references = self.references(root, args)
@@ -1077,10 +1017,6 @@ class Server:
                         'next': 'Read actual author files. During authorized paper work use begin_review with this absent-state receipt. Do not initialize merely for tool installation.'}
                 from writing_tasks import project_context
                 return project_context(self, root, args, packet)
-            elif len(owners) != 1:
-                raise Conflict('Reconcile multiple state owners; do not guess')
-            else:
-                state = owners[0]
         initialize = name == 'begin_review' and state == '.codex-review/state.json'
         review = Review(root, state, git, initialize=initialize)
         if review.interrupted:
@@ -1111,7 +1047,7 @@ class Server:
             if row is None:
                 raise Conflict('This exact question is not registered in the current review')
             ids = [entry['id'] for entry in row['entries']]
-            roles = scan_roles(root, self.registrations.parent, self.migration_record)
+            roles = scan_roles(root, self.registrations.parent)
             context = ai_context(review, roles, ids=ids, scopes=[{'file':question['file'], 'quote':question['quote'], 'question_id':question['id']}])
             verify_read(review)
             return {'question':row, 'pending_ids':[entry['id'] for entry in row['entries'] if entry['status'] in PENDING],
@@ -1131,9 +1067,9 @@ class Server:
             return {'id':id_, 'version':version, 'current_version':edit['versions'][-1], 'retained':True,
                     'original':result['original'], 'options':result['options'], 'generation':edit.get('generation'),
                     'plugin_version':VERSION}
-        if name not in {'begin_review', 'prepare_block', 'prepare_excerpt', 'reassociate_block', 'sync_block', 'propose_options', 'rework_options', 'link_questions', 'relocate_options', 'reject_options'}:
+        if name not in {'begin_review', 'prepare_block', 'prepare_excerpt', 'reassociate_block', 'sync_block', 'propose_options', 'rework_options', 'link_questions', 'reject_options'}:
             raise Conflict('Unknown or unavailable AI tool; decisions remain author actions')
-        for key in ['expected_sha256', *(['id', 'version'] if name in ('rework_options', 'link_questions', 'relocate_options', 'reject_options', 'sync_block') else []),
+        for key in ['expected_sha256', *(['id', 'version'] if name in ('rework_options', 'link_questions', 'reject_options', 'sync_block') else []),
                     *(['source_revision'] if name == 'sync_block' else [])]:
             if not isinstance(args.get(key), str) or not args[key]:
                 raise FieldConflict(key, 'Provide the current nonempty value for ' + key)
@@ -1160,7 +1096,7 @@ class Server:
             if args['expected_sha256'] != digest(r.raw):
                 raise ToolConflict('State changed; reread the affected scope before writing', 'state_changed',
                                    {'action': 'read_context', **({'ids': [args['id']]} if 'id' in args else {'files': [args['spec']['file']]} if 'spec' in args else {}), 'automatic_retry': False})
-            if name in {'rework_options', 'link_questions', 'relocate_options', 'reject_options', 'sync_block'}:
+            if name in {'rework_options', 'link_questions', 'reject_options', 'sync_block'}:
                 edit = r.state['edits'].get(args['id']) if r.state else None
                 if not edit:
                     raise ToolConflict('Review ID no longer exists in this batch', 'review_item_missing', {'action': 'read_context', 'automatic_retry': False})
@@ -1182,14 +1118,10 @@ class Server:
                 updated, result = r.reassociate_block(args['spec'])
             elif name == 'sync_block':
                 updated, result = r.sync_block(args['id'], args['version'], args['source_revision'])
-            elif name == 'relocate_options':
-                updated, result = r.relocate(args['id'], args['version'], args['spec'])
             elif name == 'reject_options':
                 updated, result = r.decide([], [args['id']], {args['id']: args['version']})
             elif name in {'propose_options', 'rework_options'}:
                 spec = args['spec']
-                if name == 'rework_options' and not r.sidecar and 'discard_annotations' not in spec and not spec.get('resolve_requests'):
-                    spec = {**spec, 'discard_annotations': True}
                 actual_roles = scan_roles(root, self.registrations.parent)
                 if actual_roles['status'] != 'confirmed':
                     raise ToolConflict('请先在 VS Code 执行“识别／确认论文文件角色”；文件映射未确认或结构已变化，不能猜测正文与回复信。',
@@ -1213,14 +1145,8 @@ class Server:
                               if isinstance(q, dict) and q.get('file') == file and isinstance(q.get('quote'), str)]
                 hits = []
                 def check_candidate(rel, actual_kind, text, a, b, before, options, block_kind):
-                    raw = r._raw_sources[rel]
-                    if raw != text:
-                        from source_review import split_state
-                        prefix, state, _ = split_state(raw)
-                        a += len(state) if a >= len(prefix) else 0
-                        b += len(state) if b >= len(prefix) else 0
                     hits.extend({**hit, 'option': option['label'], 'file': rel}
-                                for option in options for hit in candidate_matches(terms, before, option['after'], actual_kind, raw, questions,
+                                for option in options for hit in candidate_matches(terms, before, option['after'], actual_kind, text, questions,
                                     can_confirm=not (actual_kind == 'response' and 'review' in entry['roles']),
                                     location=(a,b), slot=block_kind == 'slot'))
                     violations = [hit for hit in hits if hit['certain']]
@@ -1245,7 +1171,7 @@ class Server:
             if apply and not unchanged:
                 r.persist(updated, args['expected_sha256'])
             receipt = {**result, 'applied': apply, 'plugin_version': VERSION,
-                       'sha256': digest(r.state_bytes() if r.sidecar else r.encode(r.embedded())) if apply and not unchanged else digest(r.raw),
+                       'sha256': digest(r.state_bytes()) if apply and not unchanged else digest(r.raw),
                        'next': 'Saved: use this sha256 for the next write; no full-context reread is required unless new input or a conflict occurs. Acceptance requires separate authorization.' if apply
                        else 'Preview only; nothing saved. Use the unchanged sha256 to apply if desired.'}
             if 'id' in result:

@@ -16,7 +16,7 @@ let batchProblems = [];
 const noteSelection = new Map();
 let feedbackRows = [];
 let adaptingFeedback = false;
-const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'relocate', 'prepareResponse']);
+const coordinatedWrites = new Set(['save', 'saveAccept', 'accept', 'acceptBatch', 'reject', 'note', 'noteHandoff', 'editNote', 'batchNote', 'manageFeedback', 'saveSource', 'manualRebase', 'syncBlock', 'repairBlock', 'prepareResponse']);
 const feedbackTargets = new Map();
 const drafts = new Map(), colorWarnings = new Map(), colorRevisions = new Map(), models = new WeakMap(), translatedText = new Map(), rendered = new WeakMap(), differences = new WeakMap();
 const displayedChanges = new WeakMap();
@@ -834,9 +834,6 @@ function renderQuestionMode() {
                     }
                     node.append(heading,actions,text);
                     (entry.card.fact_evidence || []).forEach((item,index)=>{if(item.option!==option.label)return;const button=document.createElement('button');button.className='secondary';button.dataset.action='evidence';button.dataset.option=option.label;button.dataset.index=index;button.dataset.target=entry.id;button.dataset.targetVersion=entry.version;button.textContent='证据：'+item.file+' · '+item.quote;node.appendChild(button);});
-                    if(option.migration){const details=document.createElement('details'),summary=document.createElement('summary'),plan=document.createElement('pre');
-                        summary.textContent='此方案的旧版局部要求（未接收前仅作候选意图）';
-                        plan.textContent=option.migration.fragments.filter(f=>f.kind==='plan').map(f=>f.text).join('\n');details.append(summary,plan);node.appendChild(details);}
                     comparison.appendChild(node); return {option,node,text};
                 });
                 const updateExcerpt=()=>{
@@ -974,15 +971,12 @@ function renderOption(o) {
     article.className = [preview === o.label ? 'selected' : '', focused === o.label ? 'focused' : focused ? 'folded' : ''].join(' ');
     if (!article.children.length) article.innerHTML = '<div class="optionHeading"><h4>' + o.label + (o.label === 'A' ? ' · 推荐' : '') + '</h4>'
         + '<div class="optionActions"><button data-action="preview" data-option="' + o.label + '" class="secondary" title="预览本方案的审核 PDF">预览</button><button data-action="focus" data-option="' + o.label + '" class="secondary">' + (focused === o.label ? '返回比较' : '展开') + '</button><button data-action="translateCard" data-option="' + o.label + '" class="secondary">翻译／收起</button><button data-action="accept" data-write data-option="' + o.label + '">接收 ' + o.label + '</button><details class="more"><summary title="更多方案操作" aria-label="更多方案操作">⋯</summary><div class="menu"><button data-action="editToggle" data-option="' + o.label + '">编辑候选</button><button data-action="optionNote" data-option="' + o.label + '">针对 ' + o.label + ' 写返修要求</button></div></details></div></div><small class="draftLabel"></small>'
-        + '<details class="migrationIntent"><summary>查看此方案的旧版局部要求</summary><pre></pre></details><div class="detail"><div class="review-text" id="text-' + o.label + '" data-side="candidate" data-option="' + o.label + '"></div><div class="evidenceLinks"></div><div class="zh" id="zh-' + o.label + '" ' + (chinese ? '' : 'hidden') + '></div>'
+        + '<div class="detail"><div class="review-text" id="text-' + o.label + '" data-side="candidate" data-option="' + o.label + '"></div><div class="evidenceLinks"></div><div class="zh" id="zh-' + o.label + '" ' + (chinese ? '' : 'hidden') + '></div>'
         + '<div id="editor-' + o.label + '" hidden><textarea class="edit" id="edit-' + o.label + '" data-option="' + o.label + '" spellcheck="false"></textarea><button data-action="previewColorMarks" class="secondary" data-option="' + o.label + '">预览合并修订标记</button><p id="colorMarkWarning-' + o.label + '" role="alert" hidden></p><button data-action="save" title="保存此候选（Ctrl/Cmd+Enter）" data-write data-option="' + o.label + '">保存 ' + o.label + '（不接收）</button><button data-action="saveAccept" data-write data-option="' + o.label + '">保存并接收 ' + o.label + '</button><small>“保存”只更新待审版本；“保存并接收”替换正文并进入下一项。</small></div></div>';
     const menu=article.querySelector('.optionActions .menu');
     for (const action of ['preview','editToggle','optionNote']) menu.appendChild(article.querySelector('[data-action="'+action+'"]'));
     article.querySelector('[data-action="translateCard"]').textContent='译文';
-    const migration=article.querySelector('.migrationIntent');
     article.querySelector('.evidenceLinks').innerHTML=(data.fact_evidence || []).map((item,index)=>item.option===o.label ? '<button class="secondary" data-action="evidence" data-option="'+esc(o.label)+'" data-index="'+index+'">证据：'+esc(item.file)+' · '+esc(item.quote)+'</button>' : '').join('');
-    migration.hidden=!o.migration;
-    migration.querySelector('pre').textContent=o.migration ? '此方案未接收前仅为候选意图。\n' + o.migration.fragments.filter(f=>f.kind==='plan').map(f=>f.text).join('\n') : '';
     if (translatedText.has(o.label) && translatedText.get(o.label).source !== o.after) {
         translatedText.delete(o.label); $('zh-' + o.label).textContent = ''; rendered.delete($('zh-' + o.label));
     }
@@ -1269,13 +1263,7 @@ function locateNote(id) {
     }
     const candidate = note.side === 'candidate' ? options.find(o => o.label === note.option) : undefined;
     const raw = note.side === 'candidate' ? candidate?.after : data.original;
-    let start=note.start, end=note.end;
-    if (candidate?.migration) {
-        const fragments=candidate.migration.fragments, spans=note.segments || [{start,end}];
-        const map=offset=>{let removed=0;for(const f of fragments){if(f.start<offset && offset<f.end)return undefined;if(f.end<=offset)removed+=f.end-f.start;}return offset-removed;};
-        if (spans.some(span=>fragments.some(f=>Math.max(span.start,f.start)<Math.min(span.end,f.end)))) {status('旧批注选区含迁移前注释；原始快照保留，不能猜测当前范围。',true);return;}
-        start=map(spans[0].start);end=map(spans.at(-1).end);
-    }
+    const {start,end} = note;
     if (raw === undefined || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start
         || Array.from(raw).slice(start, end).join('') !== note.quote) {status('批注摘录与当前准确范围不一致，未猜测位置。', true); return;}
     const label = note.side === 'candidate' ? note.option : undefined;
@@ -1994,7 +1982,6 @@ window.addEventListener('message', ({data: message}) => {
         $('locationConflict').textContent = data.source_match === false ? '正文或审核块需核对：' + data.conflict + '。候选和批注仍保留。' : '';
         $('syncBlock').hidden = !data.block || data.source_match !== false || !!data.excerpt_conflict;
         $('repairBlock').hidden = current.owner !== '.codex-review/state.json' || !data.edit.block_id || data.source_match !== false || !!data.excerpt_conflict;
-        document.querySelector('[data-action="relocate"]').hidden = current.owner === '.codex-review/state.json';
         $('blockEditor').hidden = !data.block && !sourceDraftStale;
         $('blockSource').value = resume?.blockDraft ?? data.block?.text.replace(/\r\n/g, '\n') ?? '';
         $('currentBlockPanel').hidden = !data.block || data.source_match !== false && !candidateDraftStale && !sourceDraftStale && !(oldOriginal && resume?.note?.trim());

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {applyTransaction, finishTransaction} = require('./review_host_transaction');
+const {applyTransaction, checkRoles, finishTransaction} = require('./review_host_transaction');
 const sha = raw => crypto.createHash('sha256').update(raw).digest('hex');
 
 function fixture(names, invalid = -1) {
@@ -200,4 +200,20 @@ test('a changed linked question stops the transaction before opening or writing 
     fs.writeFileSync(path.join(f.root,'.codex-review','state.json'),state);
     await assert.rejects(applyTransaction(f.vscode,f.registry,f.root,1,sha(state),commit),/核对文件已变化：questions.md/);
     assert.equal(fs.readFileSync(path.join(f.root,'paper.tex'),'utf8'),'Old.\n');
+});
+
+test('role checks reject dirty sources and never write text', async () => {
+    const f = fixture(['main.tex','reply.tex']);
+    const before = fs.readFileSync(path.join(f.root,'main.tex')).toString('base64');
+    const plan = {kind:'profile-check',owner:'reply.tex',owner_before:before,owner_after:before,
+        owner_intent:null,files:[],checks:[{file:'main.tex',before}]};
+    const check = () => checkRoles(f.vscode,f.registry,f.root,1,plan);
+    f.vscode.workspace.textDocuments = [{uri:f.vscode.Uri.file(path.join(f.root,'main.tex')),isDirty:true}];
+    await assert.rejects(check(),/未保存编辑/);
+    f.vscode.workspace.textDocuments = [];
+    editorFiles(f, () => assert.fail('read only'));
+    await check();
+    plan.owner_after = '';
+    await assert.rejects(check(),/不能修改/);
+    assert.equal(fs.readFileSync(path.join(f.root,'reply.tex')).toString('base64'),before);
 });

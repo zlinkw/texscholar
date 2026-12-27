@@ -162,7 +162,7 @@ async function savedLocal(f, files, trigger='保存') {
 async function reviewFixture(label, dependency = false, previousFeedback = false, crlf = false) {
     const f = await fixture(label);
     fs.writeFileSync(path.join(f.root,'main.tex'),'% CODEX-RULES-BEGIN\n% 保留写作规则。\n% CODEX-RULES-END\n\\documentclass{article}\n\\begin{document}\nThe model is strong and fast.\n\\end{document}\n','utf8');
-    fs.writeFileSync(path.join(f.root,'reply.tex'),'% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-NEXT manuscript=1 response=a\n% CODEX-REVIEW-STATE-END\n\\documentclass{article}\n\\begin{document}\nThank you.\n\\end{document}\n','utf8');
+    fs.writeFileSync(path.join(f.root,'reply.tex'),'\\documentclass{article}\n\\begin{document}\nThank you.\n\\end{document}\n','utf8');
     fs.writeFileSync(path.join(f.root,'.gitignore'),'.codex-review/\n.latex-build/\nclean_dir/\n','utf8');
     if (crlf) {
         await f.git(['config','core.autocrlf','true']);
@@ -171,10 +171,32 @@ async function reviewFixture(label, dependency = false, previousFeedback = false
     await f.git(['add','--','main.tex','reply.tex','.gitignore']);
     await f.git(['commit','-m','paper sources before local review']); await f.git(['push','origin','master']);
     f.baseline = (await f.git(['rev-parse','HEAD'])).trim();
-    const common = ['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',f.root,'--state','reply.tex','--git',GIT];
+    const common = ['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',f.root,'--state','.codex-review/state.json','--git',GIT];
+    const blocks = new Map();
     const status = async () => JSON.parse(await run(PYTHON,[...common,'status'],f.root));
     const backend = async (args,input) => {
-        const state = await status();
+        let state = args[0] === 'begin' && !fs.existsSync(path.join(f.root,'.codex-review','state.json'))
+            ? {sha256:require('node:crypto').createHash('sha256').digest('hex')} : await status();
+        if (args[0] === 'propose') {
+            const text = fs.readFileSync(path.join(f.root,input.file),'utf8').replace(/^\uFEFF/,'');
+            const at = text.indexOf(input.before);
+            const start = text.lastIndexOf('\n',at-1)+1, end = text.indexOf('\n',at)+1 || text.length;
+            const key = input.file+':'+start;
+            if (!blocks.has(key)) {
+                const spec = {file:input.file,kind:'paragraph',start,end,source_revision:require('node:crypto').createHash('sha256').update(text).digest('hex')};
+                const preview = JSON.parse(await run(PYTHON,[...common,'prepare-block'],f.root,JSON.stringify(spec)));
+                await backend(['prepare-block'],{...spec,block_id:preview.block_id});
+                blocks.set(key,preview.block_id);
+                state = await status();
+            }
+            input = {...input,block_id:blocks.get(key)};
+        }
+        if (args[0] === 'decide' && args.includes('--reject') && args.includes('--accept')) {
+            await backend(args.slice(0,args.indexOf('--reject')));
+            for (const id of args.slice(args.indexOf('--reject')+1)) await backend(['decide','--reject',id]);
+            return status();
+        }
+        if (args[0] === 'decide' && !args.includes('--version')) args = [...args,'--version',state.edits[args[2]].versions.at(-1)];
         // Fixtures exercise the current public group interface, including when
         // only one alternative is needed to isolate a backup boundary.
         if (args[0] === 'propose' || args[0] === 'rework') {
@@ -200,7 +222,7 @@ async function reviewFixture(label, dependency = false, previousFeedback = false
     const options = {git:GIT,gh:'fixture-gh',python:PYTHON,checkpointScript:path.join(SCRIPTS,'review_checkpoint.py')};
     return {...f,status,backend,common,options};
 }
-test('saved backup commits author edits and keeps unrelated staging with legacy review privacy', async () => {
+test('saved backup commits author edits and keeps unrelated staging and review data private', async () => {
     const f = await reviewFixture('saved-private');
     await f.backend(['decide','--accept','1']);
     const main = path.join(f.root,'main.tex'), reply = path.join(f.root,'reply.tex');
@@ -241,20 +263,14 @@ test('saved backup uses the normal path commit without review state and preserve
     assert(result.commit);
 });
 
-test('saved backup restores old inline pending proposals only in the committed copy', async () => {
-    const f = await reviewFixture('saved-inline-legacy');
-    const main = path.join(f.root,'main.tex'), owner = path.join(f.root,'reply.tex');
-    let text = fs.readFileSync(owner,'utf8');
-    text = text.replace(/^(% CODEX-REVIEW-DATA )(.*)$/m, (_,prefix,json) => {
-        const state = JSON.parse(json); state.edits['2'].deferred = false; return prefix + JSON.stringify(state);
-    });
-    fs.writeFileSync(owner,text,'utf8');
-    fs.writeFileSync(main,fs.readFileSync(main,'utf8').replace('fast','compact'),'utf8');
-    const work = fs.readFileSync(main); await savedLocal(f,['main.tex','reply.tex']);
-    assert((await f.git(['show','HEAD:main.tex'])).includes('strong and fast'));
-    assert(!(await f.git(['show','HEAD:main.tex'])).includes('compact'));
-    assert(fs.readFileSync(main).equals(work));
-    assert(!(await f.git(['show','HEAD:reply.tex'])).includes('CODEX-REVIEW-DATA'));
+test('saved backup refuses embedded review data without publishing candidates', async () => {
+    const f = await reviewFixture('embedded-review');
+    const owner = path.join(f.root,'reply.tex');
+    fs.writeFileSync(owner,'\uFEFF% CODEX-REVIEW-DATA private\n'+fs.readFileSync(owner,'utf8'),'utf8');
+    const work = fs.readFileSync(owner);
+    await assert.rejects(savedLocal(f,['main.tex','reply.tex']),/内嵌审核数据/);
+    assert(fs.readFileSync(owner).equals(work));
+    assert.equal((await f.git(['rev-parse','HEAD'])).trim(),f.baseline);
 });
 
 test('saved backup preserves BOM and Git EOL rules in a sanitized review file', async () => {
@@ -370,14 +386,14 @@ test('saved backup restores a pending legacy checkpoint before backing up later 
     const f = await reviewFixture('saved-legacy-resume');
     await f.backend(['decide','--accept','1']);
     const helper = (operation,input) => run(PYTHON,['-X','utf8',path.join(SCRIPTS,'auto_backup.py'),'--project',f.root,
-        '--state','reply.tex','--git',GIT,operation],f.root,input === undefined ? undefined : JSON.stringify(input));
+        '--state','.codex-review/state.json','--git',GIT,operation],f.root,input === undefined ? undefined : JSON.stringify(input));
     await helper('prepare',{parent:f.baseline});
     const before = await f.status();
     const owner = fs.readFileSync(path.join(f.root,'reply.tex'));
     fs.writeFileSync(path.join(f.root,'unrelated.txt'),'staged outside','utf8'); await f.git(['add','--','unrelated.txt']);
     const main = path.join(f.root,'main.tex');
     fs.writeFileSync(main,fs.readFileSync(main,'utf8').replace('The model','The author model'),'utf8');
-    await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
+    await automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},f.execute);
     const history = (await f.git(['log','--format=%s',f.baseline+'..HEAD'])).trim().split('\n');
     assert.equal(history.length,2); assert(history[1].includes('已接收成果')); assert(history[0].includes('自动备份'));
     assert((await f.git(['show','HEAD:main.tex'])).includes('The author model'));
@@ -420,7 +436,7 @@ test('saved backup status supersedes legacy failure without changing legacy hist
     fs.writeFileSync(journal,JSON.stringify({...legacy,saved_done:{commit:'prior-commit',files:{}}}),'utf8');
     assert.equal((await f.status()).auto_backup.commit,'prior-commit','pre-upgrade completed saved jobs remain readable');
     fs.writeFileSync(journal,JSON.stringify(legacy),'utf8');
-    const result = await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
+    const result = await automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},f.execute);
     const after = await f.status();
     assert.equal(after.auto_backup.status,'done'); assert.equal(after.auto_backup.commit,result.commit);
     assert.equal(after.auto_backup_done,'old-source-id'); assert.equal(after.saved_backup_done.commit,result.commit);
@@ -436,7 +452,7 @@ test('saved backup records offline failure and reads saved status without a revi
     fs.writeFileSync(journal,JSON.stringify({status:{status:'failed',message:'older session failure'}}),'utf8');
     fs.writeFileSync(path.join(f.root,'main.tex'),fs.readFileSync(path.join(f.root,'main.tex'),'utf8').replace('The model','Author model'),'utf8');
     const offline = (exe,args,cwd,input) => args[0]==='fetch' ? Promise.reject(new Error('offline status test')) : f.execute(exe,args,cwd,input);
-    await assert.rejects(automaticBackup(f.root,'reply.tex',f.options,()=>{},offline),/offline status test/);
+    await assert.rejects(automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},offline),/offline status test/);
     const result = await f.status();
     assert.equal(result.auto_backup.status,'failed'); assert.match(result.auto_backup.message,/offline status test/);
     assert.equal(result.auto_backup.commit,result.saved_backup_job.commit);
@@ -447,7 +463,7 @@ test('saved backup status is readable before a review batch exists', async () =>
     const f = await fixture('saved-status-uninitialized'); f.edit();
     const result = await automaticBackup(f.root,null,{git:GIT,gh:'fixture-gh',python:PYTHON},()=>{},f.execute);
     fs.writeFileSync(path.join(f.root,'reply.tex'),'% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-NEXT manuscript=1 response=a\n% CODEX-REVIEW-STATE-END\n','utf8');
-    const state = JSON.parse(await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',f.root,'--state','reply.tex','--git',GIT,'status'],f.root));
+    const state = JSON.parse(await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',f.root,'--state','.codex-review/state.json','--git',GIT,'status'],f.root));
     assert.equal(state.initialized,false); assert.equal(state.auto_backup.status,'done'); assert.equal(state.saved_backup_done.commit,result.commit);
 });
 
@@ -481,7 +497,7 @@ test('automatic saved checkpoint preserves delayed notes, manual source and stag
     fs.writeFileSync(path.join(f.root,'main.tex'),source.replace('The model','The author manually edited model'),'utf8');
     const before = await f.status();
     const events = [];
-    const result = await automaticBackup(f.root,'reply.tex',f.options,e=>events.push(e),f.execute);
+    const result = await automaticBackup(f.root,'.codex-review/state.json',f.options,e=>events.push(e),f.execute);
     const committed = await f.git(['show',result.commit+':main.tex']);
     assert(committed.includes('reliable')); assert(committed.includes('strong') === false);
     assert(committed.includes('fast')); assert(committed.includes('manually edited'));
@@ -490,14 +506,17 @@ test('automatic saved checkpoint preserves delayed notes, manual source and stag
     assert.deepEqual(after.edits['2'],before.edits['2']);
     assert.deepEqual(after.edits.a,before.edits.a);
     const ledger = JSON.parse(fs.readFileSync(path.join(f.root,'.codex-review/automatic-backup.json'),'utf8'));
-    assert.equal(ledger.saved_done.review.accepted['1'],before.edits['1'].versions.at(-1));
+    assert.deepEqual(result.compacted_ids,['1']);
+    assert.equal(after.edits['1'].accepted_fact.version,before.edits['1'].versions.at(-1));
+    assert.equal(after.edits['1'].checkpoint,result.commit);
+    assert.deepEqual(ledger.saved_done.review.accepted,{});
     assert.equal(ledger.saved_done.review.accepted_snapshot,before.accepted);
-    assert.equal(after.saved_backup_done.review.accepted['1'],before.edits['1'].versions.at(-1));
+    assert.deepEqual(after.saved_backup_done,ledger.saved_done);
     assert(after.edits['2'].requests[0].text.includes('PRIVATE'));
     assert(fs.readFileSync(path.join(f.root,'reply.tex')).equals(rawOwner), 'background progress never invalidates a foreground state-file receipt');
     assert(events.some(e=>e.status==='local')); assert.equal(events.at(-1).status,'done');
     assert.equal((await f.git(['diff','--cached','--name-only'])).trim(),'');
-    const again = await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
+    const again = await automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},f.execute);
     assert.equal(again.skipped,true);
     await assert.rejects(f.backend(['begin','--round','round-2','--files','main.tex','reply.tex']),/未处理或暂留批注/);
 });
@@ -821,13 +840,13 @@ test('offline automatic push preserves one local commit and retries while later 
     const f = await reviewFixture('auto-offline');
     await f.backend(['decide','--accept','1']);
     const offline = (exe,args,cwd,input) => args[0]==='fetch' ? Promise.reject(new Error('fixture offline credentials')) : f.execute(exe,args,cwd,input);
-    await assert.rejects(automaticBackup(f.root,'reply.tex',f.options,()=>{},offline),/offline credentials/);
+    await assert.rejects(automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},offline),/offline credentials/);
     const local = (await f.git(['rev-parse','HEAD'])).trim();
     const ledger = JSON.parse(fs.readFileSync(path.join(f.root,'.codex-review/automatic-backup.json'),'utf8'));
     assert.equal(ledger.saved_job.commit,local);
     await assert.rejects(f.backend(['begin','--round','blocked','--files','main.tex','reply.tex']),/后台备份尚未结束/);
     await f.backend(['decide','--accept','a']);
-    const next = await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
+    const next = await automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},f.execute);
     assert.notEqual(next.commit,local);
     assert.equal((await f.git(['rev-parse','HEAD^'])).trim(),local,'retry reuses the original commit');
     assert.equal((await f.status()).edits['2'].status,'rework');
@@ -864,7 +883,7 @@ test('automatic backup includes manual ahead commits and staged project files wi
     fs.writeFileSync(path.join(f.root,'unrelated.txt'),'unrelated','utf8');
     await f.git(['add','unrelated.txt']); await f.git(['commit','-m','unrelated local commit']);
     const head = (await f.git(['rev-parse','HEAD'])).trim();
-    await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
+    await automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},f.execute);
     assert.equal((await f.git(['rev-parse','HEAD^'])).trim(),head);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),(await f.git(['rev-parse','origin/master'])).trim());
     await f.backend(['decide','--accept','a']);
@@ -873,7 +892,7 @@ test('automatic backup includes manual ahead commits and staged project files wi
     await g.backend(['decide','--accept','1']);
     fs.writeFileSync(path.join(g.root,'unrelated.txt'),'manual staging','utf8');
     await g.git(['add','unrelated.txt']);
-    await automaticBackup(g.root,'reply.tex',g.options,()=>{},g.execute);
+    await automaticBackup(g.root,'.codex-review/state.json',g.options,()=>{},g.execute);
     assert.equal(await g.git(['show','HEAD:unrelated.txt']),'manual staging');
     assert.equal((await g.git(['diff','--cached','--name-only'])).trim(),'');
     assert(!fs.existsSync(path.join(g.root,'.git/index.lock')));
@@ -957,7 +976,7 @@ test('automatic checkpoint refuses remote advancement and hook rejection with a 
     fs.writeFileSync(path.join(other,'remote.txt'),'Remote advance','utf8');
     await run(GIT,['add','remote.txt'],other); await run(GIT,['commit','-m','remote advance'],other); await run(GIT,['push','origin','master'],other);
     const events = [];
-    await assert.rejects(automaticBackup(f.root,'reply.tex',f.options,value=>events.push(value),f.execute),/远端 master 已推进|本地与远端 master 已分叉/);
+    await assert.rejects(automaticBackup(f.root,'.codex-review/state.json',f.options,value=>events.push(value),f.execute),/远端 master 已推进|本地与远端 master 已分叉/);
     assert.equal(events.at(-1).status,'failed');
     await f.backend(['decide','--accept','a']);
     assert.equal((await f.status()).edits.a.status,'accepted');
@@ -965,7 +984,7 @@ test('automatic checkpoint refuses remote advancement and hook rejection with a 
     await g.backend(['decide','--accept','1']);
     const head = (await g.git(['rev-parse','HEAD'])).trim();
     fs.writeFileSync(path.join(g.root,'.git/hooks/pre-commit'),'#!/bin/sh\necho fixture-hook-denied >&2\nexit 1\n','utf8');
-    await assert.rejects(automaticBackup(g.root,'reply.tex',g.options,()=>{},g.execute),/fixture-hook-denied/);
+    await assert.rejects(automaticBackup(g.root,'.codex-review/state.json',g.options,()=>{},g.execute),/fixture-hook-denied/);
     assert.equal((await g.git(['rev-parse','HEAD'])).trim(),head);
     assert(!fs.existsSync(path.join(g.root,'.git/index.lock')));
 });
@@ -987,13 +1006,13 @@ test('acceptance during a background network wait completes and the queue backs 
         return result;
     };
     const events = [];
-    const queue = enqueueAutomatic(f.root,'reply.tex',f.options,value=>events.push(value),execute);
+    const queue = enqueueAutomatic(f.root,'.codex-review/state.json',f.options,value=>events.push(value),execute);
     await Promise.race([waiting,queue.then(()=>{throw new Error('backup ended before the network gate');})]);
     const before = await f.status();
     assert.equal(before.auto_backup.status,'local'); assert(before.auto_backup.commit);
     await f.backend(['decide','--accept','a']);
     assert.equal((await f.status()).edits.a.status,'accepted','foreground writer is not held by a network wait');
-    enqueueAutomatic(f.root,'reply.tex',f.options,()=>{},execute);
+    enqueueAutomatic(f.root,'.codex-review/state.json',f.options,()=>{},execute);
     await secondQueued; assert.equal((await f.status()).auto_backup.status,'queued');
     release(); await waitingSecondStart;
     assert.equal((await f.status()).auto_backup.status,'queued','an older completed push cannot claim the newer save is backed up');
@@ -1085,7 +1104,7 @@ test('saved-local captures a real review snapshot while the foreground writer is
         return output;
     };
     const finishWriter=reviewWriter(f.root),events=[];
-    const queue=enqueueAutomatic(f.root,'reply.tex',f.options,value=>events.push(value),execute);
+    const queue=enqueueAutomatic(f.root,'.codex-review/state.json',f.options,value=>events.push(value),execute);
     try {
         const result=await Promise.race([snapshot,queue.then(()=>{throw new Error('backup ended before snapshot');})]);
         assert(result.commit);
@@ -1117,7 +1136,7 @@ test('backup projection planning does not hold the review writer and rejects sta
     await f.backend(['decide','--accept','1']);
     const before=await f.status(),version=before.edits['2'].versions.at(-1);
     const parent=(await f.git(['rev-parse','HEAD'])).trim();
-    const code='import sys,json; from unittest.mock import patch; from source_review import Review; import auto_backup\nroot,git,parent=sys.argv[1:4]; original=Review.contents\ndef paused(self,*args):\n print("planning",flush=True); sys.stdin.readline(); return original(self,*args)\nwith patch.object(Review,"contents",paused):\n sys.argv=["auto_backup.py","--project",root,"--state","reply.tex","--git",git,"prepare"]; sys.stdin=__import__("io").StringIO(json.dumps({"parent":parent})); auto_backup.main()';
+    const code='import sys,json; from unittest.mock import patch; from source_review import Review; import auto_backup\nroot,git,parent=sys.argv[1:4]; original=Review.contents\ndef paused(self,*args):\n print("planning",flush=True); sys.stdin.readline(); return original(self,*args)\nwith patch.object(Review,"contents",paused):\n sys.argv=["auto_backup.py","--project",root,"--state",".codex-review/state.json","--git",git,"prepare"]; sys.stdin=__import__("io").StringIO(json.dumps({"parent":parent})); auto_backup.main()';
     // The planning gate uses a separate input stream from the JSON command.
     const script=code.replace('sys.stdin.readline(); return original(self,*args)','gate.readline(); return original(self,*args)').replace('original=Review.contents','gate=sys.stdin; original=Review.contents');
     const child=cp.spawn(PYTHON,['-X','utf8','-u','-c',script,f.root,GIT,parent],{cwd:f.root,env:process.env,stdio:['pipe','pipe','pipe'],windowsHide:true});
@@ -1144,7 +1163,7 @@ test('a failed queued commit records the real hook error even when its metadata 
 test('automatic checkpoint preserves UTF-8 BOM and honors existing Git CRLF normalization', async () => {
     const f = await reviewFixture('auto-crlf',false,false,true);
     await f.backend(['decide','--accept','1']);
-    const result = await automaticBackup(f.root,'reply.tex',f.options,()=>{},f.execute);
+    const result = await automaticBackup(f.root,'.codex-review/state.json',f.options,()=>{},f.execute);
     const committed = await f.git(['show',result.commit+':main.tex']);
     assert.equal(committed.charCodeAt(0),0xFEFF);
     assert(committed.includes('reliable'));
@@ -1228,57 +1247,64 @@ test('accepted checkpoint excludes pending material, compacts terminal history a
     const source = fs.readFileSync(path.join(f.root,'main.tex'));
     const untouched=['.codex-review/requests/keep.txt','.latex-build/review-diff/keep.pdf','author-note.json'];
     for (const name of untouched) {fs.mkdirSync(path.dirname(path.join(f.root,name)),{recursive:true});fs.writeFileSync(path.join(f.root,name),'not an object-cache target','utf8');}
-    const result = await finishReview(f.root,'reply.tex',f.options,'澄清已接收的方法用语',f.execute);
+    const result = await finishReview(f.root,'.codex-review/state.json',f.options,'澄清已接收的方法用语',f.execute);
     assert.equal(result.head,(await f.git(['rev-parse','origin/master'])).trim());
-    assert.deepEqual(result.removed_ids,['a']); assert.deepEqual(result.dependency_ids,['1']);
+    assert.deepEqual(result.compacted_ids,['a']);
     const committedMain = await f.git(['show','HEAD:main.tex']), committedReply = await f.git(['show','HEAD:reply.tex']);
     assert(committedMain.includes('reliable and fast')); assert(!committedMain.includes('compact'));
     assert(committedMain.includes('保留写作规则'));
     for (const text of [committedMain,committedReply]) for (const secret of ['CODEX-REVIEW-DATA','PRIVATE pending feedback','PRIVATE previous feedback','useful comment','.codex-review/objects']) assert(!text.includes(secret));
-    assert(committedReply.includes('CODEX-REVIEW-NEXT manuscript=3 response=b'));
-    assert(committedReply.includes('CODEX-REVIEW-SOURCE-ONLY: accepted-content'));
+    assert(!committedReply.includes('CODEX-REVIEW-'));
     assert(!fs.readFileSync(path.join(f.root,'reply.tex'),'utf8').includes('closed-by-author-rejection'));
     const after = await f.status();
     assert.deepEqual(after.edits['2'],pending);
-    assert.deepEqual(after.edits['1'].versions,[]); assert.equal(after.edits['1'].status,'accepted');
+    assert.deepEqual(after.edits['1'].versions,before.edits['1'].versions);
+    assert.equal(after.edits['1'].published_version,before.edits['1'].versions.at(-1));
+    assert.equal(after.edits['1'].status,'accepted');
     assert(!after.edits['1'].previous_feedback, 'finished comparison notes do not retain disposable cache versions');
-    const identity = JSON.parse(await run(PYTHON,[...f.common,'inspect','--id','1','--source'],f.root));
+    const identity = JSON.parse(await run(PYTHON,[...f.common,'inspect','--id','a','--source'],f.root));
     assert.equal(identity.archived,true); assert.equal(identity.checkpoint,result.head); assert(!('candidate' in identity));
-    assert(!after.edits.a); assert.equal(after.next[0],3);
+    assert.equal(after.edits.a.status,'rejected'); assert.deepEqual(after.edits.a.versions,[]); assert.equal(after.next[0],3);
     assert(fs.readFileSync(path.join(f.root,'main.tex')).equals(source));
     assert.equal(result.files_deleted,true); assert(result.unused_objects.length>0);
     assert.deepEqual(result.deleted_objects.sort(),result.unused_objects.sort());
     assert(result.deleted_objects.every(p=>!fs.existsSync(p)));
     assert(untouched.every(name=>fs.readFileSync(path.join(f.root,name),'utf8')==='not an object-cache target'));
     const archive = path.join(path.dirname(f.root),'active-review.zip'), restored = path.join(path.dirname(f.root),'active-review-restored');
-    await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'review_archive.py'),'backup','--repo',f.root,'--state','reply.tex','--output',archive],f.root);
+    await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'review_archive.py'),'backup','--repo',f.root,'--state','.codex-review/state.json','--output',archive],f.root);
     const members = JSON.parse(await run(PYTHON,['-X','utf8','-c','import zipfile,json,sys; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))',archive],f.root));
     assert(result.unused_objects.every(p=>!members.includes('working/.codex-review/objects/'+path.basename(p))));
     await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'review_archive.py'),'restore','--archive',archive,'--destination',restored],f.root);
-    const restoredPending = JSON.parse(await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',restored,'--state','reply.tex','inspect','--id','2'],restored));
+    const restoredPending = JSON.parse(await run(PYTHON,['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',restored,'--state','.codex-review/state.json','inspect','--id','2'],restored));
     assert.equal(restoredPending.candidate,'compact'); assert.equal(restoredPending.edit.requests[0].text,pending.requests[0].text);
     const index = await f.git(['diff','--cached','--name-only']); assert.equal(index,'');
-    const second = await finishReview(f.root,'reply.tex',f.options,'没有新成果时不重复提交',f.execute);
+    const second = await finishReview(f.root,'.codex-review/state.json',f.options,'没有新成果时不重复提交',f.execute);
     assert.equal(second.skipped,true); assert.equal((await f.git(['rev-parse','HEAD'])).trim(),result.head);
     await f.backend(['rework','--id','2'],{after:'efficient'});
     await f.backend(['decide','--accept','2']);
-    await finishReview(f.root,'reply.tex',f.options,'完成后续返修并接收',f.execute);
-    const final = await f.status(); assert.deepEqual(final.edits,{}); assert.equal(final.next[0],3);
+    await finishReview(f.root,'.codex-review/state.json',f.options,'完成后续返修并接收',f.execute);
+    const final = await f.status();
+    assert.deepEqual(Object.keys(final.edits).sort(),['1','2','a']);
+    for (const edit of Object.values(final.edits)) assert.deepEqual(edit.versions,[]);
+    assert.equal(final.edits['1'].accepted_fact.after,'reliable');
+    assert.equal(final.edits['2'].accepted_fact.after,'efficient');
+    assert.equal(final.next[0],3);
     assert((await f.git(['show','HEAD:main.tex'])).includes('reliable and efficient'));
     const clone = path.join(path.dirname(f.root),'restored-success-only');
     await run(GIT,['clone',f.remote,clone],path.dirname(f.root));
-    const init = ['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',clone,'--state','reply.tex','--git',GIT];
-    const empty = JSON.parse(await run(PYTHON,[...init,'status'],clone)); assert.equal(empty.initialized,false);
-    await run(PYTHON,[...init,'--apply','--expect',empty.sha256,'begin','--round','new-local-round','--files','main.tex','reply.tex'],clone);
+    const init = ['-X','utf8',path.join(SCRIPTS,'source_review.py'),'--project',clone,'--state','.codex-review/state.json','--git',GIT];
+    const empty = require('node:crypto').createHash('sha256').digest('hex');
+    await run(PYTHON,[...init,'--apply','--expect',empty,'begin','--round','new-local-round','--files','main.tex','reply.tex'],clone);
     const resumed = JSON.parse(await run(PYTHON,[...init,'status'],clone)); assert.equal(resumed.next[0],1);
 });
 
 test('pending-only checkpoint and raw state backup never publish candidates',async () => {
     const f = await reviewFixture('checkpoint-no-accepted');
     const raw = fs.readFileSync(path.join(f.root,'reply.tex'));
-    const result = await finishReview(f.root,'reply.tex',f.options,'审核一遍但尚未接收',f.execute);
+    const result = await finishReview(f.root,'.codex-review/state.json',f.options,'审核一遍但尚未接收',f.execute);
     assert.equal(result.skipped,true); assert.equal((await f.git(['rev-parse','HEAD'])).trim(),f.baseline);
     assert(fs.readFileSync(path.join(f.root,'reply.tex')).equals(raw));
+    fs.appendFileSync(path.join(f.root,'reply.tex'),'% CODEX-REVIEW-DATA private\n','utf8');
     const plan = await f.inspect();
     await assert.rejects(backupProject(plan,plan.entries,'不能上传运行状态'),/审核状态不能/);
 });
@@ -1292,13 +1318,13 @@ test('failed push retains full records and the same local commit resumes without
         if (rejectPush && exe===GIT && args[0]==='push') throw new Error('fixture-checkpoint-push-refused');
         return f.execute(exe,args,cwd,input);
     };
-    await assert.rejects(finishReview(f.root,'reply.tex',f.options,'保留已接收成果等待推送',execute),/fixture-checkpoint-push-refused/);
+    await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'保留已接收成果等待推送',execute),/fixture-checkpoint-push-refused/);
     const failed = await f.status(), commit = failed.pending_backup.commit;
     assert(objects.every(p=>fs.existsSync(p)));
     assert.equal(failed.edits['1'].versions.length,1);
     assert.equal((await run(GIT,['--git-dir='+f.remote,'rev-parse','refs/heads/master'],f.root)).trim(),f.baseline);
     rejectPush=false;
-    const result = await finishReview(f.root,'reply.tex',f.options,'继续上次成果备份',execute);
+    const result = await finishReview(f.root,'.codex-review/state.json',f.options,'继续上次成果备份',execute);
     assert.equal(result.head,commit); assert(!(await f.status()).pending_backup);
     assert.equal((await f.git(['rev-list','--count',f.baseline+'..HEAD'])).trim(),'1');
 });
@@ -1306,14 +1332,14 @@ test('failed push retains full records and the same local commit resumes without
 test('checkpoint preserves hooks and backs up explicit manual source edits with accepted results',async () => {
     const f = await reviewFixture('checkpoint-hook'); await f.backend(['decide','--accept','1']);
     fs.writeFileSync(path.join(f.root,'.git/hooks/pre-commit'),'#!/bin/sh\necho checkpoint-hook-refused >&2\nexit 1\n','utf8');
-    await assert.rejects(finishReview(f.root,'reply.tex',f.options,'验证 hook 不被绕过',f.execute),/checkpoint-hook-refused/);
+    await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'验证 hook 不被绕过',f.execute),/checkpoint-hook-refused/);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),f.baseline); assert((await f.status()).edits['1'].versions.length);
     const g = await reviewFixture('checkpoint-manual'); await g.backend(['decide','--accept','1']);
     fs.appendFileSync(path.join(g.root,'main.tex'),'% 作者额外手动修改。\n','utf8');
     fs.appendFileSync(path.join(g.root,'reply.tex'),'Author manual reply sentence.\n','utf8');
     const raw = fs.readFileSync(path.join(g.root,'main.tex'));
     const before = await g.status();
-    const result = await finishReview(g.root,'reply.tex',g.options,'备份已接收成果及作者手动补充',g.execute);
+    const result = await finishReview(g.root,'.codex-review/state.json',g.options,'备份已接收成果及作者手动补充',g.execute);
     assert(fs.readFileSync(path.join(g.root,'main.tex')).equals(raw));
     assert.deepEqual(result.manual_files.sort(),['main.tex','reply.tex']);
     assert((await g.git(['show','HEAD:main.tex'])).includes('作者额外手动修改'));
@@ -1327,7 +1353,7 @@ test('checkpoint preserves hooks and backs up explicit manual source edits with 
     assert.deepEqual(after.edits['2'],before.edits['2']); assert.deepEqual(after.edits.a,before.edits.a);
     assert.deepEqual(after.next,before.next);
     assert((await g.git(['log','-1','--format=%B'])).includes('手动修改文件'));
-    const again = await finishReview(g.root,'reply.tex',g.options,'无新增成果时不重复提交',g.execute);
+    const again = await finishReview(g.root,'.codex-review/state.json',g.options,'无新增成果时不重复提交',g.execute);
     assert.equal(again.skipped,true); assert.equal((await g.git(['rev-parse','HEAD'])).trim(),result.head);
 });
 
@@ -1335,7 +1361,7 @@ test('manual-only checkpoint keeps pending review work and uses current source f
     const f = await reviewFixture('checkpoint-manual-only');
     fs.appendFileSync(path.join(f.root,'reply.tex'),'Manual source sentence.\n','utf8');
     const before = await f.status();
-    const result = await finishReview(f.root,'reply.tex',f.options,'备份手动补充的回复',f.execute);
+    const result = await finishReview(f.root,'.codex-review/state.json',f.options,'备份手动补充的回复',f.execute);
     assert.equal(result.skipped,undefined); assert.deepEqual(result.accepted_ids,[]);
     assert.deepEqual(result.manual_files,['reply.tex']);
     assert((await f.git(['show','HEAD:reply.tex'])).includes('Manual source sentence.'));
@@ -1344,7 +1370,7 @@ test('manual-only checkpoint keeps pending review work and uses current source f
     await f.backend(['propose'],{file:'reply.tex',kind:'response',before:'Manual source sentence.',after:'Updated manual source sentence.'});
     await f.backend(['decide','--accept','b']);
     assert(fs.readFileSync(path.join(f.root,'reply.tex'),'utf8').includes('Updated manual source sentence.'));
-    await finishReview(f.root,'reply.tex',f.options,'备份基于手动原文接收的下一次修改',f.execute);
+    await finishReview(f.root,'.codex-review/state.json',f.options,'备份基于手动原文接收的下一次修改',f.execute);
     assert((await f.git(['show','HEAD:reply.tex'])).includes('Updated manual source sentence.'));
 });
 
@@ -1359,7 +1385,7 @@ test('source changes during a manual checkpoint stop without committing or overw
         }
         return result;
     };
-    await assert.rejects(finishReview(f.root,'reply.tex',f.options,'不覆盖并发手改',execute),/备份期间源码或状态变化/);
+    await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'不覆盖并发手改',execute),/备份期间源码或状态变化/);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),f.baseline);
     assert(fs.readFileSync(path.join(f.root,'reply.tex'),'utf8').includes('Concurrent author edit.'));
 });
@@ -1376,7 +1402,7 @@ test('notes saved during push remain intact after compaction',async () => {
         }
         return result;
     };
-    const result=await finishReview(f.root,'reply.tex',f.options,'只提交已接收成果',execute);
+    const result=await finishReview(f.root,'.codex-review/state.json',f.options,'只提交已接收成果',execute);
     assert.equal(result.head,(await f.git(['rev-parse','origin/master'])).trim());
     const state=await f.status(); assert.equal(state.edits['2'].requests.length,2);
     assert.equal(state.edits['2'].requests[1].text,'推送期间新增的批注不能丢失。');
@@ -1384,8 +1410,9 @@ test('notes saved during push remain intact after compaction',async () => {
 
 test('unpublished raw review state is blocked instead of silently pushed as history',async () => {
     const f=await reviewFixture('checkpoint-unsafe-history');
+    fs.appendFileSync(path.join(f.root,'reply.tex'),'% CODEX-REVIEW-DATA private\n','utf8');
     await f.git(['add','--','reply.tex']); await f.git(['commit','-m','raw ledger deliberately staged in isolated fixture']);
-    await assert.rejects(finishReview(f.root,'reply.tex',f.options,'不能连带上传旧运行状态',f.execute),/待推送历史包含源码内的审核运行状态/);
+    await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'不能连带上传旧运行状态',f.execute),/待推送历史包含源码内的审核运行状态/);
     assert.equal((await run(GIT,['--git-dir='+f.remote,'rev-parse','refs/heads/master'],f.root)).trim(),f.baseline);
 });
 
@@ -1394,9 +1421,9 @@ test('already published accepted records retained for stale dependencies are not
     await f.backend(['rework','--id','1'],{after:'robust',deps:['a']});
     await f.backend(['decide','--accept','1','--reject','a']);
     assert.equal((await f.status()).edits['1'].freshness,'needs-recheck');
-    const first=await finishReview(f.root,'reply.tex',f.options,'备份已接收文字但保留待复核依赖',f.execute);
+    const first=await finishReview(f.root,'.codex-review/state.json',f.options,'备份已接收文字但保留待复核依赖',f.execute);
     const retained=(await f.status()).edits['1']; assert(retained.versions.length);
-    const second=await finishReview(f.root,'reply.tex',f.options,'没有新增接收成果',f.execute);
+    const second=await finishReview(f.root,'.codex-review/state.json',f.options,'没有新增接收成果',f.execute);
     assert.equal(second.skipped,true);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),first.head);
 });
@@ -1408,8 +1435,8 @@ test('accepted files omitted from a later round cannot be falsely marked publish
     await assert.rejects(f.backend(['begin','--round','reply-only','--files','reply.tex']),/提交与推送/);
     assert.deepEqual(await f.status(),before,'new-batch replacement stops before dropping unpublished accepted records');
     // Retained malformed/legacy scope still fails at the checkpoint boundary.
-    await run(PYTHON,['-X','utf8','-c','import sys;from source_review import Review,digest;r=Review(sys.argv[1],"reply.tex");r.state["rounds"][-1]["files"]=["reply.tex"];r.persist({},digest(r.raw))',f.root],SCRIPTS);
-    await assert.rejects(finishReview(f.root,'reply.tex',f.options,'不能遗漏已接收的手稿文件',f.execute),/已接收文件不在当前轮投影范围/);
+    await run(PYTHON,['-X','utf8','-c','import sys;from source_review import Review,digest;r=Review(sys.argv[1],".codex-review/state.json");r.state["rounds"][-1]["files"]=["reply.tex"];r.persist({},digest(r.raw))',f.root],SCRIPTS);
+    await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'不能遗漏已接收的手稿文件',f.execute),/已接收文件不在当前轮投影范围/);
     const state=await f.status(); assert(!state.edits['1'].published_version);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),f.baseline);
 });
@@ -1420,7 +1447,7 @@ test('an in-flight candidate object is protected by the shared writer lock and c
     const execute=async (exe,args,cwd,input) => {
         if (args.some(a=>String(a).endsWith('review_checkpoint.py')) && args.at(-1)==='cleanup' && !started) {
             started=true;
-            const code='import sys,json; from source_review import Review,digest; r=Review(sys.argv[1],"reply.tex");\nwith r.writer_lock():\n updated,result=r.propose({"file":"reply.tex","kind":"response","before":"Thank you.","after":"Thank you for the careful review."}); extra=r.snapshot({"issue-evidence":b"unresolved scientific issue"},"active issue fixture"); r.state["scientific_issues"]={"still_open":{"object":extra}}; print(json.dumps({"id":result["id"],"version":r.state["edits"][result["id"]]["versions"][-1],"extra":extra}),flush=True); sys.stdin.readline(); r.persist(updated,digest(r.raw))';
+            const code='import sys,json; from source_review import Review,digest; r=Review(sys.argv[1],".codex-review/state.json");\nwith r.writer_lock():\n updated,result=r.propose({"block_id":next(k for k,b in r.state["blocks"].items() if b["file"]=="reply.tex"),"file":"reply.tex","kind":"response","before":"Thank you.","after":"Thank you for the careful review."}); extra=r.snapshot({"issue-evidence":b"unresolved scientific issue"},"active issue fixture"); r.state["scientific_issues"]={"still_open":{"object":extra}}; print(json.dumps({"id":result["id"],"version":r.state["edits"][result["id"]]["versions"][-1],"extra":extra}),flush=True); sys.stdin.readline(); r.persist(updated,digest(r.raw))';
             child=cp.spawn(PYTHON,['-X','utf8','-c',code,f.root],{cwd:SCRIPTS,env:require('./core').environment(),windowsHide:true});
             const errors=[]; child.stderr.on('data',b=>errors.push(b));
             closed=new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',code=>code===0?resolve():reject(new Error(Buffer.concat(errors).toString('utf8'))));});
@@ -1429,12 +1456,12 @@ test('an in-flight candidate object is protected by the shared writer lock and c
         return f.execute(exe,args,cwd,input);
     };
     try {
-        await assert.rejects(finishReview(f.root,'reply.tex',f.options,'成功备份后保护并发候选',execute),/另一个审核写入或缓存清理正在进行/);
+        await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'成功备份后保护并发候选',execute),/另一个审核写入或缓存清理正在进行/);
         assert(fs.existsSync(path.join(f.root,'.codex-review/objects',candidate.version+'.json')));
     } finally {if(child && child.exitCode===null) child.stdin.end('persist\n'); if(closed) await closed;}
     const state=await f.status(); assert.equal(state.edits[candidate.id].status,'pending');
     const head=(await f.git(['rev-parse','HEAD'])).trim();
-    const resumed=await finishReview(f.root,'reply.tex',f.options,'继续已成功推送后的缓存清理',f.execute);
+    const resumed=await finishReview(f.root,'.codex-review/state.json',f.options,'继续已成功推送后的缓存清理',f.execute);
     assert.equal(resumed.skipped,true); assert.equal(resumed.cleanup_complete,true); assert(resumed.deleted_objects.length>0);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),head);
     assert(fs.existsSync(path.join(f.root,'.codex-review/objects',candidate.version+'.json')));
@@ -1454,18 +1481,18 @@ test('cleanup preflights all objects before deleting and refuses a newly staged 
         }
         return result;
     };
-    await assert.rejects(finishReview(f.root,'reply.tex',f.options,'不删除已暂存缓存',execute),/待清理缓存已进入 Git 索引/);
+    await assert.rejects(finishReview(f.root,'.codex-review/state.json',f.options,'不删除已暂存缓存',execute),/待清理缓存已进入 Git 索引/);
     assert(candidates.every(p=>fs.existsSync(p)));
 });
 
 test('partial deletion failure reports actual deletions, restores cwd and resumes without a new commit',async () => {
     const f=await reviewFixture('checkpoint-partial-cleanup'); await f.backend(['decide','--accept','1']);
-    const first=await finishReview(f.root,'reply.tex',f.options,'先完成成功检查点',f.execute);
-    const code='import sys,json; from pathlib import Path; from unittest.mock import patch; from source_review import Review; from review_checkpoint import cleanup,CleanupFailure; r=Review(sys.argv[1],"reply.tex",sys.argv[2]); start=Path.cwd(); original=Path.unlink; calls=[]\ndef fail_second(p,*a,**k):\n assert not p.is_absolute() and p.parent==Path("."); calls.append(str(p));\n if len(calls)==2: raise OSError("fixture-file-busy")\n return original(p,*a,**k)\nwith r.writer_lock():\n r.snapshot({"leftover":b"first"},"completed cache fixture"); r.snapshot({"leftover":b"second"},"completed cache fixture")\n with patch.object(Path,"unlink",fail_second):\n  try: cleanup(r,True); raise AssertionError("expected deletion failure")\n  except CleanupFailure as e: print(json.dumps({"deleted":e.deleted,"error":str(e),"cwd_restored":Path.cwd()==start}))';
+    const first=await finishReview(f.root,'.codex-review/state.json',f.options,'先完成成功检查点',f.execute);
+    const code='import sys,json; from pathlib import Path; from unittest.mock import patch; from source_review import Review; from review_checkpoint import cleanup,CleanupFailure; r=Review(sys.argv[1],".codex-review/state.json",sys.argv[2]); start=Path.cwd(); original=Path.unlink; calls=[]\ndef fail_second(p,*a,**k):\n assert not p.is_absolute() and p.parent==Path("."); calls.append(str(p));\n if len(calls)==2: raise OSError("fixture-file-busy")\n return original(p,*a,**k)\nwith r.writer_lock():\n r.snapshot({"leftover":b"first"},"completed cache fixture"); r.snapshot({"leftover":b"second"},"completed cache fixture")\n with patch.object(Path,"unlink",fail_second):\n  try: cleanup(r,True); raise AssertionError("expected deletion failure")\n  except CleanupFailure as e: print(json.dumps({"deleted":e.deleted,"error":str(e),"cwd_restored":Path.cwd()==start}))';
     const failed=JSON.parse(await run(PYTHON,['-X','utf8','-c',code,f.root,GIT],SCRIPTS));
     assert.equal(failed.deleted.length,1); assert(failed.deleted.every(p=>!fs.existsSync(p)));
     assert.equal(failed.cwd_restored,true); assert(failed.error.includes('fixture-file-busy'));
-    const second=await finishReview(f.root,'reply.tex',f.options,'继续删除余下已完结缓存',f.execute);
+    const second=await finishReview(f.root,'.codex-review/state.json',f.options,'继续删除余下已完结缓存',f.execute);
     assert.equal(second.skipped,true); assert.equal(second.deleted_objects.length,1);
     assert.equal((await f.git(['rev-parse','HEAD'])).trim(),first.head);
     assert.equal((await f.status()).edits['2'].requests[0].text,'PRIVATE pending feedback: 保留原文，继续返修。');

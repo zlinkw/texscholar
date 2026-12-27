@@ -20,7 +20,6 @@ exports.activate = async context => {
     const pdf = require('./pdf_navigation').activate(context);
     const inline = require('./inline_review').activate(context);
     require('./pdf_viewer').get(require('vscode')).bindReview(inline.pdfReview,inline.warmPDFPages,inline.watchPDFTranslations,inline.closedPDFItems);
-    if (reviewHost) context.subscriptions.push({dispose:reviewHost.onHeaderSettled(root => inline.headerSettled(root))});
     // Register every command before background discovery or a notification can wait.
     Promise.all([roles.ready, mcp.ready, writing.ready, pdf.ready]).catch(error => {
         require('vscode').window.showErrorMessage('TeXScholar 初始化未完成：' + error.message);

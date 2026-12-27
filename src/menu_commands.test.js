@@ -45,7 +45,7 @@ test('Chinese menu aliases retain original targets, URI arguments, results and f
     assert(definitions.get('localLatex.startPaperTask').title.includes('选择写作任务'));
     assert(!definitions.get('localLatex.startPaperTask').title.includes('配置与任务合一'));
     const hidden = new Set(pkg.contributes.menus.commandPalette.filter(item => item.when === 'false').map(item => item.command));
-    for (const id of ['localLatex.prepareReviewBlock','localLatex.migrateReviewState','localLatex.recoverReviewMigration']) {
+    for (const id of ['localLatex.prepareReviewBlock']) {
         assert(hidden.has(id) && definitions.has(id));
         assert(tools.some(item => item.command === id && item.when.includes('isWorkspaceTrusted')));
     }

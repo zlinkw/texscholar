@@ -2131,10 +2131,26 @@ test('single and batch advance stop at a shared blocked response', async () => {
     }
 });
 
-test('toolbar catalog preserves old saved choices and rejects unknown actions',()=>{
-    const catalog=require('./review_toolbar'),legacy=catalog.defaults.order.slice(0,19).reverse();
-    const upgraded=catalog.read({order:legacy,visible:['source','next']});
-    assert.deepEqual(upgraded.order.slice(0,19),legacy);assert.deepEqual(upgraded.visible,['source','next']);
-    assert(catalog.valid(upgraded));assert.equal(catalog.read(null),catalog.defaults);
-    assert.throws(()=>catalog.read({order:legacy,visible:['unknown']}),/无效/);
+test('toolbar requires a complete catalog and preserves current saved choices',()=>{
+    const catalog=require('./review_toolbar'),order=[...catalog.defaults.order].reverse();
+    const saved={order,visible:['source','next']};
+    assert.deepEqual(catalog.read(saved),saved);
+    assert.equal(catalog.read(null),catalog.defaults);
+    assert.throws(()=>catalog.read({...saved,order:order.slice(1)}),/无效/);
+    assert.throws(()=>catalog.read({order,visible:['unknown']}),/无效/);
+});
+
+const {selection} = require('./review_workbench');
+test('candidate selection keeps exact CRLF, repeated words and Unicode code-point offsets', () => {
+    const raw = '% 注释\r\n😀 reliable and reliable.\r\n';
+    const value = raw.replace(/\r\n/g, '\n');
+    const start = value.lastIndexOf('reliable');
+    const selected = selection(raw, value, start, start + 8);
+    assert.equal(Array.from(raw).slice(selected.start, selected.end).join(''), 'reliable');
+    assert.equal(selected.start, Array.from(raw.slice(0, raw.lastIndexOf('reliable'))).length);
+    const a = value.indexOf('\n');
+    assert.equal(selection(raw, value, a, a + 3).quote, '\r\n😀');
+    assert.throws(() => selection(raw, value, a + 2, a + 3), /Unicode/);
+    assert.throws(() => selection(raw, value + 'unsaved', start, start + 8), /先保存/);
+    assert.throws(() => selection(raw, value, start, start), /选中/);
 });

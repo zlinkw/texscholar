@@ -1,5 +1,5 @@
 """Native Git correctness fixtures. Artifacts are deliberately retained, never cleaned."""
-import importlib.util
+import source_review as m
 import json
 import os
 from pathlib import Path
@@ -9,9 +9,6 @@ import unittest
 import uuid
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("source_review", HERE / "source_review.py")
-m = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m)
 GIT = os.environ.get("SOURCE_REVIEW_GIT", "git")
 ROOT = Path(os.environ.get("SOURCE_REVIEW_FIXTURES", str(Path.cwd() / "source-review-validation"))) / uuid.uuid4().hex
 ROOT.mkdir(parents=True)
@@ -84,15 +81,16 @@ class Flow(unittest.TestCase):
         from review_host_test_support import FakeHostSession
         review = self.review()
         original = self.read('main.tex')
-        updated, result = review.propose({'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model improves performance.',
+        from review_host_test_support import fixture_operation
+        updated, result = fixture_operation(review,'propose',{'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model improves performance.',
                                           'after': 'The model improves measured performance.', 'deferred': True})
         self.assertEqual(updated, {})
         before = review.state_path.read_bytes()
-        with patch.object(FakeHostSession, 'write', side_effect=PermissionError('state file busy')):
-            with self.assertRaisesRegex(m.Conflict, 'state file busy'): review.persist(updated, m.digest(review.raw))
+        with patch.object(m.Review, 'write', side_effect=PermissionError('state file busy')):
+            with self.assertRaisesRegex(PermissionError, 'state file busy'): review.persist(updated, m.digest(review.raw))
         self.assertEqual(review.state_path.read_bytes(), before)
         self.assertFalse(self.review().interrupted)
-        with patch.object(FakeHostSession, 'write', wraps=FakeHostSession.write) as write:
+        with patch.object(m.Review, 'write', wraps=m.Review.write) as write:
             review.persist(updated, m.digest(review.raw))
             self.assertEqual(write.call_count, 1)
         fresh = self.review()
@@ -182,7 +180,7 @@ class Flow(unittest.TestCase):
         self.g("add", "other.txt")
         self.write("other.txt", "unstaged author content\n")
         self.index = (self.root / ".git/index").read_bytes()
-        self.runop("begin", "round-1", ["main.tex", "section.tex", "reply.tex"], self.submitted)
+        self.runop("begin", "round-1", ["main.tex", "section.tex", "reply.tex"])
 
     def g(self, *args):
         p = subprocess.run([GIT, "-C", str(self.root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
@@ -196,11 +194,12 @@ class Flow(unittest.TestCase):
         return (self.root / rel).read_bytes().decode("utf-8-sig")
 
     def review(self):
-        return m.Review(self.root, "reply.tex", GIT, storage="git")
+        return m.Review(self.root, '.codex-review/state.json', GIT, initialize=True)
 
     def runop(self, op, *args):
         r = self.review()
-        updates, result = getattr(r, op)(*args)
+        from review_host_test_support import fixture_operation
+        updates, result = fixture_operation(r, op, *args)
         r.persist(updates, m.digest(r.raw))
         return result
 
@@ -255,12 +254,20 @@ class Flow(unittest.TestCase):
         self.assertIn("Author replaced this sentence.", self.read("main.tex"))
         self.check_index()
 
+    def register_line(self, text):
+        from review_host_test_support import fixture_block
+        review = self.review()
+        key, _, _ = fixture_block(review, {'file':'main.tex','before':text})
+        review.persist({},m.digest(review.raw))
+        return key
+
     def test_cli_new_proposals_default_to_inline_without_changing_source(self):
+        block = self.register_line('It remains efficient.')
         before = self.read("main.tex")
         review = self.review()
         command = [sys.executable, "-X", "utf8", str(HERE / "source_review.py"), "--repo", str(self.root),
-                   "--state", "reply.tex", "--git", GIT, "--apply", "--expect", m.digest(review.raw), "propose-options"]
-        result = subprocess.run(command, input=json.dumps({"file": "main.tex", "kind": "manuscript",
+                   "--state", ".codex-review/state.json", "--git", GIT, "--apply", "--expect", m.digest(review.raw), "propose-options"]
+        result = subprocess.run(command, input=json.dumps({"block_id":block,"file": "main.tex", "kind": "manuscript",
                                 "before": "It remains efficient.", "options": [{"label":"A","after":"It remains efficient in this setting.","reason":"隔离样例"}], "fewer_options_reason":"隔离测试仅检查一个选项的正文保护"}).encode("utf-8"),
                                 capture_output=True, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -295,29 +302,28 @@ class Flow(unittest.TestCase):
         self.g("commit", "-m", "indentation only")
         # New process recovery, independent of module instance or HEAD.
         p = subprocess.run([sys.executable, "-X", "utf8", str(HERE / "source_review.py"), "--repo", str(self.root),
-                            "--state", "reply.tex", "--git", GIT, "status"], capture_output=True, env=self.env)
+                            "--state", ".codex-review/state.json", "--git", GIT, "status"], capture_output=True, env=self.env)
         self.assertEqual(p.returncode, 0, p.stderr)
         s = json.loads(p.stdout)
         self.assertEqual(s["rounds"][0]["baseline"], base)
         self.assertNotEqual(self.g("rev-parse", "HEAD").strip(), base)
         self.assertEqual(s["edits"]["1"]["status"], "pending")
         self.assertTrue(s["edits"]["1"]["source_match"])
-        views = self.review().view("1")
-        self.assertEqual(Path(views["original"]).read_text(encoding="utf-8"), "The model improves performance.")
-        self.assertEqual(Path(views["candidate"]).read_text(encoding="utf-8"), "The model can improve performance.")
+        card = self.review().inspect("1")
+        self.assertEqual(card["original"], "The model improves performance.")
+        self.assertEqual(card["candidate"], "The model can improve performance.")
         self.runop("decide", [], ["1"])
         self.assertIn("  \\input{section}", self.read("main.tex"))
 
-    def test_round_carry_same_location_new_id_and_no_reuse(self):
+    def test_new_round_protects_unpublished_results_and_keeps_pending_work(self):
         self.edit("main.tex", "The model improves performance.", "The model may improve performance.")
         self.edit("section.tex", "The estimator is robust.", "The estimator can be robust.")
         self.runop("decide", ["1"], [])
-        self.runop("begin", "round-2", ["main.tex", "section.tex", "reply.tex"], None)
-        self.assertEqual(self.edit("main.tex", "The model may improve performance.", "The model improves performance in this setting."), "3")
-        self.runop("decide", [], ["3"])
+        with self.assertRaisesRegex(m.Conflict,'提交与推送'):
+            self.runop("begin", "round-2", ["main.tex", "section.tex", "reply.tex"], None)
         self.assertIn("The model may improve performance.", self.read("main.tex"))
         self.assertEqual(self.review().state["edits"]["2"]["status"], "pending")
-        self.assertEqual(self.review().state["next"], [4, 1])
+        self.assertEqual(self.review().state["next"], [3, 1])
         self.check_index()
 
     def test_author_edits_line_drift_and_partial_staging_survive(self):
@@ -334,11 +340,11 @@ class Flow(unittest.TestCase):
 
     def test_overlapping_manual_edit_stops_without_overwrite(self):
         self.edit("section.tex", "The estimator is robust.", "The estimator can be robust.")
-        self.write("section.tex", self.read("section.tex").replace("can be robust", "may be reliable"))
+        self.write("section.tex", self.read("section.tex").replace("is robust", "may be reliable"))
         raw = (self.root / "section.tex").read_bytes()
         state = (self.root / "reply.tex").read_bytes()
         with self.assertRaises(m.Conflict):
-            self.runop("decide", [], ["1"])
+            self.runop("decide", ["1"], [])
         self.assertEqual((self.root / "section.tex").read_bytes(), raw)
         self.assertEqual((self.root / "reply.tex").read_bytes(), state)
         self.assertFalse(self.review().status()["edits"]["1"]["source_match"])
@@ -347,7 +353,7 @@ class Flow(unittest.TestCase):
     def test_overlap_and_ambiguous_text_are_rejected(self):
         self.edit("main.tex", "The model improves performance.", "The model may improve performance.")
         with self.assertRaises(m.Conflict):
-            self.edit("main.tex", "may improve", "could improve")
+            self.edit("main.tex", "improves", "could improve")
         self.write("section.tex", "Repeat.\nRepeat.\n")
         with self.assertRaises(m.Conflict):
             self.edit("section.tex", "Repeat.", "Different.")
@@ -381,27 +387,28 @@ class Flow(unittest.TestCase):
         subprocess.run([GIT, "-C", str(root), "init", "-b", "master"], check=True, capture_output=True, env=self.env)
         text = "% CODEX-RULES-BEGIN\n% 作者约定。\n% CODEX-RULES-END\n% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-NEXT manuscript=1 response=z\n% CODEX-REVIEW-STATE-END\n\\documentclass{article}\n\\begin{document}\nAn original sentence.\n\\end{document}\n"
         (root / "article.tex").write_bytes(text.encode("utf-8"))
-        r = m.Review(root, "article.tex", GIT)
+        from review_host_test_support import fixture_operation
+        r = m.Review(root, ".codex-review/state.json", GIT, initialize=True)
         updates, _ = r.begin("first", ["article.tex"])
         r.persist(updates, m.digest(r.raw))
-        r = m.Review(root, "article.tex", GIT)
-        updates, result = r.propose({"file": "article.tex", "kind": "manuscript", "before": "An original sentence.", "after": "A proposed sentence."})
+        r = m.Review(root, ".codex-review/state.json", GIT, initialize=True)
+        updates, result = fixture_operation(r,'propose',{"file": "article.tex", "kind": "manuscript", "before": "An original sentence.", "after": "A proposed sentence."})
         r.persist(updates, m.digest(r.raw))
-        r = m.Review(root, "article.tex", GIT)
-        updates, _ = r.decide(["1"], [])
+        r = m.Review(root, ".codex-review/state.json", GIT, initialize=True)
+        updates, _ = fixture_operation(r,'decide',['1'],[])
         r.persist(updates, m.digest(r.raw))
-        r = m.Review(root, "article.tex", GIT)
+        r = m.Review(root, ".codex-review/state.json", GIT, initialize=True)
         self.assertEqual(r.state["next"], [2, 1])
         self.assertEqual(r.state["edits"]["1"]["status"], "accepted")
-        data = [l[len(m.DATA):] for l in r.text.splitlines() if l.startswith(m.DATA)][0]
-        self.assertNotIn("next", json.loads(data))
-        self.assertIn("% 作者约定。", r.text)
+        self.assertEqual(json.loads(r.raw)['next'], [2,1])
+        self.assertIn("% 作者约定。", (root / 'article.tex').read_text(encoding='utf-8'))
         self.assertEqual(m.letters(26), "z")
         self.assertEqual(m.letters(27), "aa")
         # A user-maintained counter that would reuse an issued ID blocks mutation.
-        (root / "article.tex").write_bytes(r.text.replace("manuscript=2", "manuscript=1").encode("utf-8"))
+        r.state['next'][0] = 1
+        r.state_path.write_bytes(r.state_bytes())
         with self.assertRaises(m.Conflict):
-            m.Review(root, "article.tex", GIT)
+            m.Review(root, '.codex-review/state.json', GIT)
 
     def test_anchored_feedback_is_durable_and_not_a_rewrite(self):
         self.edit("section.tex", "The estimator is robust.", "The estimator can be robust.")
@@ -448,7 +455,7 @@ class Flow(unittest.TestCase):
         from review_host_test_support import FakeHostSession
         self.edit("main.tex", "The model improves performance.", "The model may improve performance.")
         r = self.review()
-        updates, _ = r.decide([], ["1"])
+        updates, _ = r.decide(['1'], [], {'1':r.state['edits']['1']['versions'][-1]})
         original_write = FakeHostSession.write
         count = 0
         def interrupt(path, raw):
@@ -471,14 +478,15 @@ class Flow(unittest.TestCase):
         self.check_index()
 
     def test_preview_stale_state_path_and_legacy_guards(self):
-        raw = (self.root / "reply.tex").read_bytes()
+        block = self.register_line('It remains efficient.')
+        raw = self.review().raw
         p = subprocess.run([sys.executable, "-X", "utf8", str(HERE / "source_review.py"), "--repo", str(self.root),
-                            "--state", "reply.tex", "--git", GIT, "propose-options"], input=json.dumps({"file": "main.tex", "kind": "manuscript", "before": "It remains efficient.", "options": [{"label":"A","after":"It is efficient.","reason":"隔离样例"}],"fewer_options_reason":"隔离测试"}).encode('utf-8'), capture_output=True)
+                            "--state", ".codex-review/state.json", "--git", GIT, "propose-options"], input=json.dumps({"block_id":block,"file": "main.tex", "kind": "manuscript", "before": "It remains efficient.", "options": [{"label":"A","after":"It is efficient.","reason":"隔离样例"}],"fewer_options_reason":"隔离测试"}).encode('utf-8'), capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertFalse(json.loads(p.stdout)["applied"])
-        self.assertEqual((self.root / "reply.tex").read_bytes(), raw)
+        self.assertEqual(self.review().raw, raw)
         r = self.review()
-        updates, _ = r.propose({"file": "main.tex", "kind": "manuscript", "before": "It remains efficient.", "after": "It is efficient."})
+        updates, _ = r.propose({"block_id":block,"file": "main.tex", "kind": "manuscript", "before": "It remains efficient.", "after": "It is efficient."})
         with self.assertRaises(m.Conflict):
             r.persist(updates, "stale")
         with self.assertRaises(m.Conflict):
@@ -494,7 +502,7 @@ class Flow(unittest.TestCase):
         self.edit("main.tex", "The model improves performance.", "The model may improve performance.")
         self.edit("section.tex", "The estimator is robust.", "The estimator can be robust.")
         r = self.review()
-        updates, _ = r.decide([], ["1", "2"])
+        updates, _ = r.decide(['1','2'], [], {i:r.state['edits'][i]['versions'][-1] for i in ['1','2']})
         original_write = FakeHostSession.write
         count = 0
 
@@ -511,8 +519,8 @@ class Flow(unittest.TestCase):
         fresh = self.review()
         self.assertTrue(fresh.interrupted)
         fresh.recover(m.digest(fresh.raw))
-        self.assertIn("The model improves performance.", self.read("main.tex"))
-        self.assertIn("The estimator is robust.", self.read("section.tex"))
+        self.assertIn("The model may improve performance.", self.read("main.tex"))
+        self.assertIn("The estimator can be robust.", self.read("section.tex"))
         self.assertNotIn("transaction", self.review().state)
         self.check_index()
 

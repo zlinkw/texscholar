@@ -15,8 +15,6 @@ const ACTIONS = [
     ['预览并建立审核块','localLatex.prepareReviewBlock'],
     ['选择批注交给 Agent','localLatex.inlineAddRequests'],
     ['恢复审核宿主登记','localLatex.resolveReviewHost'],
-    ['预览迁移审核状态','localLatex.migrateReviewState'],
-    ['恢复中断的审核迁移','localLatex.recoverReviewMigration'],
     ['确认论文文件角色','localLatex.confirmFileRoles'],
     ['备份已接收论文修改','localLatex.finishReview'],
     ['AI 论文助手 · 起稿、修改、建库','localLatex.startPaperTask'],

@@ -107,8 +107,7 @@ def safe_boundaries(text):
             pos += 1
     if depth or math or env:
         raise ValueError('LaTeX 结构未闭合；无法安全插入审核标记。')
-    if not text or text.endswith('\n'):
-        boundaries.add(len(text))
+    boundaries.add(len(text))
     return boundaries
 
 

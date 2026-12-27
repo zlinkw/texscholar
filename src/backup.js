@@ -4,6 +4,7 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const crypto = require('node:crypto');
 const {environment} = require('./core');
+const embeddedReview = /^[\uFEFF \t]*%[ \t]*CODEX-REVIEW-DATA\b/m;
 const EXTENSIONS = new Set(['.tex','.bib','.bst','.sty','.cls','.clo','.bbx','.cbx','.cfg','.def','.fd',
     '.pdf','.png','.jpg','.jpeg','.eps','.svg','.drawio','.otf','.ttf','.tfm','.map','.enc','.csv','.dat']);
 const repositoryJobs = new Map(), automaticJobs = new Map(), automaticStates = new Map(), automaticListeners = new Set();
@@ -344,7 +345,7 @@ async function verifyPushHistory(git, remote, head) {
         const commits = (await git(['log','--format=%H',remote+'..'+head,'--',name])).trim().split(/\r?\n/).filter(Boolean);
         for (const commit of commits) {
             const exists = await git(['ls-tree','--name-only',commit,'--',name]);
-            if (exists && /^% CODEX-REVIEW-DATA /m.test(await git(['show',commit+':'+name]))) throw new Error('待推送历史包含源码内的审核运行状态：'+name+'；请先核对，不改写历史或上传。');
+            if (exists && embeddedReview.test(await git(['show',commit+':'+name]))) throw new Error('待推送历史包含源码内的审核运行状态：'+name+'；请先核对，不改写历史或上传。');
         }
     }
 }
@@ -413,7 +414,7 @@ async function backupProjectUnlocked(plan, entries, note) {
     if (files.some(name => plan.staged.includes(name))) throw new Error('所选文件已有手动暂存；请先处理该文件的暂存，未覆盖。');
     if (await git(['diff','--cached','--raw','--no-abbrev','-z']) !== plan.stagedRaw) throw new Error('暂存区在选择后变化，未开始备份。');
     if (files.some(name => !plan.bytes.has(name))) throw new Error('备份文件不属于刚才核对的范围。');
-    if (files.some(name => /\.tex$/i.test(name) && plan.bytes.get(name)?.includes(Buffer.from('% CODEX-REVIEW-DATA ')))) throw new Error('审核状态不能随整份源码提交；请使用“Git 备份已接收修改”。');
+    if (files.some(name => /\.tex$/i.test(name) && embeddedReview.test(plan.bytes.get(name) || ''))) throw new Error('审核状态不能随整份源码提交；请核对源码中的内嵌审核数据。');
     for (const name of files) {
         const file = path.join(root,name), before = plan.bytes.get(name);
         if (before === null ? fs.existsSync(file) : !fs.existsSync(file) || !fs.readFileSync(file).equals(before)) throw new Error('备份期间内容发生变化：' + name);
@@ -527,20 +528,15 @@ function activateAutomatic(vscode, context, enqueue = enqueueAutomatic, timers =
         const cfg = vscode.workspace.getConfiguration('localLatex');
         return {git:cfg.get('gitPath','git'),gh:cfg.get('ghPath','gh'),python:cfg.get('pythonPath','python'),storage:context.globalStorageUri?.fsPath};
     };
-    async function ownerFor(root) {
-        if (fs.existsSync(path.join(root,'.codex-review','state.json'))) return '.codex-review/state.json';
-        const files = await vscode.workspace.findFiles(new vscode.RelativePattern(root,'**/*.tex'),'**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**');
-        const owners = files.filter(file => /^% CODEX-REVIEW-DATA /m.test(fs.readFileSync(file.fsPath,'utf8')));
-        return owners.length === 1 ? path.relative(root,owners[0].fsPath).split(path.sep).join('/') : null;
-    }
     function request(root, trigger) {
         if (!vscode.workspace.isTrusted || !projects.has(root)) return;
-        ownerFor(root).then(owner => {
-            if (projects.has(root)) enqueue(root,owner,options(), value => output.appendLine(value.message),run,trigger);
-        }).catch(error => {
+        try {
+            const owner = fs.existsSync(path.join(root,'.codex-review','state.json')) ? '.codex-review/state.json' : null;
+            enqueue(root,owner,options(), value => output.appendLine(value.message),run,trigger);
+        } catch (error) {
             const value = {status:'failed',message:'后台备份失败：' + error.message};
             publishAutomatic(root,value,() => output.appendLine(value.message));
-        });
+        }
     }
     async function add(folder, trigger = '启动') {
         const root = folder.uri.fsPath;
@@ -674,11 +670,11 @@ function activate(context, vscode = require('vscode')) {
         const folder = selectedFolder || await projectFolder(target);
         if (!folder) return {status:'cancelled'};
         const files = await vscode.workspace.findFiles(new vscode.RelativePattern(folder.uri.fsPath,'**/*.tex'),'**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**');
-        const owners = files.filter(file => /^% CODEX-REVIEW-DATA /m.test(fs.readFileSync(file.fsPath,'utf8')));
+        const embedded = files.some(file => embeddedReview.test(fs.readFileSync(file.fsPath,'utf8')));
         const sidecar = path.join(folder.uri.fsPath, '.codex-review', 'state.json');
         const external = fs.existsSync(sidecar);
-        if (external && owners.length || !external && owners.length !== 1) throw new Error('需先核对唯一的本地审核状态，不能猜测提交范围。');
-        const state = external ? '.codex-review/state.json' : path.relative(folder.uri.fsPath,owners[0].fsPath).split(path.sep).join('/');
+        if (!external || embedded) throw new Error('需先核对外置审核状态。');
+        const state = '.codex-review/state.json';
         if (target?.owner && target.owner !== state) throw new Error('审核状态已变化，请重新打开审核页。');
         const versions = new Map(dirtyIn(folder).map(doc => [doc.uri.toString(),doc.version]));
         const dirty = dirtyIn(folder).map(doc => ({label:path.relative(folder.uri.fsPath,doc.uri.fsPath).split(path.sep).join('/'), picked:true})).filter(item => paperPath(item.label));
@@ -692,7 +688,7 @@ function activate(context, vscode = require('vscode')) {
         const result = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'备份已接收成果及手动修改，推送成功后精简已完结记录'},() => finishReview(folder.uri.fsPath,state,
             {git:cfg.get('gitPath','git'),gh:cfg.get('ghPath','gh'),python:cfg.get('pythonPath','python')},note));
         if (result.skipped) {vscode.window.showInformationMessage(result.reason);return {status:'no_changes',...result};}
-        vscode.window.showInformationMessage(`已接收成果 ${result.accepted_ids.join(', ') || '无'}；手动修改文件 ${result.manual_files.join(', ') || '无'}。源码已推送至私有 GitHub；已精简 ${result.removed_ids.length} 条已完结记录，删除 ${result.deleted_objects.length} 个无引用旧缓存；未决候选和批注保留。`);
+        vscode.window.showInformationMessage(`已接收成果 ${result.accepted_ids.join(', ') || '无'}；手动修改文件 ${result.manual_files.join(', ') || '无'}。源码已推送至私有 GitHub。已精简 ${result.compacted_ids.length} 条已完结记录，删除 ${result.deleted_objects.length} 个无引用旧缓存。未决候选和批注保留。`);
         return {status:'completed',...result};
     }
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.finishReview',async target => {
@@ -825,10 +821,10 @@ function activate(context, vscode = require('vscode')) {
             if (dirtyIn(folder).length) throw new Error('项目有未保存的编辑，请先核对并保存。');
             const versions=new Map(vscode.workspace.textDocuments.filter(doc=>doc.uri.scheme==='file' && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString()===folder.uri.toString()).map(doc=>[doc.uri.toString(),doc.version]));
             const files=await vscode.workspace.findFiles(new vscode.RelativePattern(folder.uri.fsPath,'**/*.tex'),'**/{.git,.codex-review,.latex-build,clean_dir,node_modules}/**');
-            const owners=files.filter(file=>/^% CODEX-REVIEW-DATA /m.test(fs.readFileSync(file.fsPath,'utf8')));
+            const embedded=files.some(file=>embeddedReview.test(fs.readFileSync(file.fsPath,'utf8')));
             const external=fs.existsSync(path.join(folder.uri.fsPath,'.codex-review','state.json'));
-            if (external && owners.length || !external && owners.length!==1) throw new Error('需先核对唯一的本地审核状态。');
-            const state=external ? '.codex-review/state.json' : path.relative(folder.uri.fsPath,owners[0].fsPath).split(path.sep).join('/');
+            if (!external || embedded) throw new Error('需先核对外置审核状态。');
+            const state = '.codex-review/state.json';
             if (target?.owner && target.owner!==state) throw new Error('审核状态已变化，请重新打开审核页。');
             const output=request ? vscode.Uri.file(request.destination) : await vscode.window.showSaveDialog({title:'选择新的私有审核快照文件',filters:{'ZIP':['zip']},saveLabel:'导出快照'}); if (!output) return {status:'cancelled'};
             if (await vscode.window.showWarningMessage('快照包含论文、候选和批注等私有审核数据，保存到：'+output.fsPath,{modal:true},'导出快照')!=='导出快照') return {status:'cancelled'};
@@ -897,16 +893,7 @@ function activate(context, vscode = require('vscode')) {
         const folder=await projectFolder({repo:root});
         if (!folder) return {status:'cancelled'};
         const sidecar=path.join(root,'.codex-review','state.json');
-        if(request.owner==='.codex-review/state.json') {
-            if(!fs.existsSync(sidecar))throw new Error('审核状态已变化，请重新读取。');
-        } else {
-            const relative=request.owner.replace(/[\\/]/g,path.sep),ownerPath=path.resolve(root,relative),ownerRelative=path.relative(root,ownerPath);
-            if(path.isAbsolute(request.owner)||!ownerRelative||ownerRelative==='..'||ownerRelative.startsWith('..'+path.sep)||path.isAbsolute(ownerRelative)||! /\.tex$/i.test(ownerPath))
-                throw new Error('审核状态归属无效。');
-            const info=fs.lstatSync(ownerPath);
-            if(!info.isFile()||info.isSymbolicLink()||!fs.readFileSync(ownerPath).includes(Buffer.from('% CODEX-REVIEW-DATA ')))
-                throw new Error('指定文件不再是审核状态归属，请重新读取。');
-        }
+        if(request.owner!=='.codex-review/state.json'||!fs.existsSync(sidecar))throw new Error('审核状态已变化，请重新读取。');
         const dirtyNames=dirtyIn(folder).map(doc=>path.relative(root,doc.uri.fsPath).split(path.sep).join('/')).filter(paperPath);
         const choice=await vscode.window.showWarningMessage(`请确认检查点范围。\n项目：${root}\n审核状态：${request.owner}\n目的：${request.purpose.trim()}\n已保存成果、未备份接收和手动修改将由原检查点流程核对。${dirtyNames.length?' 未保存文件不会自动纳入，请先通过明确流程保存。':''}`,
             {modal:true},'确认备份已接收成果');
@@ -943,7 +930,7 @@ function activate(context, vscode = require('vscode')) {
                 const file = path.join(root,name);
                 if (!/\.tex$/i.test(name) || !fs.existsSync(file)) return false;
                 if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) throw new Error('备份不处理链接或特殊文件：' + name);
-                return fs.readFileSync(file).includes(Buffer.from('% CODEX-REVIEW-DATA '));
+                return embeddedReview.test(fs.readFileSync(file,'utf8'));
             }))) return await finishAction(undefined, folder);
             for (const doc of dirtyIn(folder)) {
                 const file = path.relative(root,doc.uri.fsPath).split(path.sep).join('/');

@@ -75,9 +75,6 @@ class HostSession:
     def check(self):
         self.exchange('check-review-reservation', root=self.root)
 
-    def apply_legacy(self, commit):
-        return self.exchange('apply-legacy-review', root=self.root, commit=commit)['result']
-
     def apply_roles(self, plan):
         return self.exchange('apply-role-metadata', root=self.root, role_plan=plan)['result']
 
@@ -92,9 +89,6 @@ class HostSession:
 
     def plugin_operation(self, operation):
         return self.exchange('plugin-operation', root=self.root, operation=operation)['result']
-
-    def apply_migration(self, commit, recover=False):
-        return self.exchange('apply-review-migration', root=self.root, commit=commit, recover=recover)['result']
 
 
 def apply_review_transaction(root, state_sha, commit, final_raw, pipe=None, recover=False):

@@ -194,10 +194,10 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
                     joined = true; operationRoot = root; operationGeneration = entry.generation;
                     for (const project of projects.keys()) broadcast(project);
                     send(socket, {id:message.id, ok:true, generation:operationGeneration});
-                } else if (message.type === 'apply-review-transaction' || message.type === 'apply-legacy-review' || message.type === 'apply-review-migration' || message.type === 'apply-role-metadata' || message.type === 'plugin-operation') {
+                } else if (message.type === 'apply-review-transaction' || message.type === 'apply-role-metadata' || message.type === 'plugin-operation') {
                     const plugin = message.type === 'plugin-operation';
-                    const legacy = message.type === 'apply-legacy-review', migration = message.type === 'apply-review-migration', role = message.type === 'apply-role-metadata';
-                    if ((plugin && (!message.operation || typeof message.operation !== 'object')) || (!plugin && !legacy && !migration && !role && !/^[a-f0-9]{64}$/.test(message.state_sha || '')) || (!plugin && !role && !/^[a-f0-9]{64}$/.test(message.commit || '')) || (role && (!message.role_plan || typeof message.role_plan !== 'object')) || (message.recover !== undefined && typeof message.recover !== 'boolean'))
+                    const role = message.type === 'apply-role-metadata';
+                    if ((plugin && (!message.operation || typeof message.operation !== 'object')) || (!plugin && !role && !/^[a-f0-9]{64}$/.test(message.state_sha || '')) || (!plugin && !role && !/^[a-f0-9]{64}$/.test(message.commit || '')) || (role && (!message.role_plan || message.role_plan.kind !== 'profile-check')) || (message.recover !== undefined && typeof message.recover !== 'boolean'))
                         throw new Error('审核事务请求无效或宿主资格不明。');
                     const root = canonical(message.root), entry = projects.get(root);
                     if (resetReservations.has(root)) throw new Error('项目数据重置正在进行；审核写入未启动。');
@@ -209,8 +209,8 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
                     if (!joined) {joined = true; operationRoot = root; operationGeneration = entry.generation;}
                     for (const project of projects.keys()) broadcast(project);
                     const host = [...entry.members][0], request = crypto.randomUUID();
-                    transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, legacy, migration, role, plugin, header:role && message.role_plan.kind === 'header-metadata'});
-                    send(host, {type:'transaction', request, root, generation:entry.generation, state_sha:message.state_sha, commit:message.commit, plugin, operation:message.operation, legacy, migration, role, role_plan:message.role_plan, recover:message.recover === true});
+                    transactions.set(request, {host, operation:socket, id:message.id, root, generation:entry.generation, stateSha:message.state_sha, commit:message.commit, role, plugin});
+                    send(host, {type:'transaction', request, root, generation:entry.generation, state_sha:message.state_sha, commit:message.commit, plugin, operation:message.operation, role, role_plan:message.role_plan, recover:message.recover === true});
                 } else if (message.type === 'check-review-reservation') {
                     const root = canonical(message.root), current = state(root);
                     if (!joined || operationRoot !== root || !current.eligible || operationGeneration !== current.generation)
@@ -236,8 +236,7 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
                         : !current.eligible || current.generation !== transaction.generation)
                         send(transaction.operation, {id:transaction.id, ok:false, error:'宿主资格已变化；事务保留待核对。'});
                     else {
-                        if (message.ok === true && transaction.header) transaction.operation.headerChanged = true;
-                        if (message.ok === true && !transaction.legacy && !transaction.migration && !transaction.role && !transaction.plugin && !transaction.management) transaction.operation.completedReview = transaction;
+                        if (message.ok === true && !transaction.role && !transaction.plugin && !transaction.management) transaction.operation.completedReview = transaction;
                         send(transaction.operation, {id:transaction.id, ok:message.ok === true,
                             ...(message.ok === true ? {result:message.result, generation:transaction.generation} : {error:message.error || '宿主事务失败。'})});
                     }
@@ -358,10 +357,6 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
                     transactions.delete(request);
                 }
             }
-            if (operationRoot && socket.headerChanged) {
-                const entry = projects.get(operationRoot);
-                if (entry) for (const peer of entry.members) send(peer, {type:'header-settled',root:operationRoot});
-            }
             for (const root of published) {
                 const entry = projects.get(root); entry.members.delete(socket); entry.pending.delete(socket); entry.connections.delete(socket); entry.generation++;
                 if (entry.unknown && !resetReservations.has(root)) entry.uncertain = true;
@@ -410,7 +405,6 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
     const waiting = new Map(), states = new Map(), events = new EventEmitter();
     lines(socket, message => {
         if (message.type === 'state') {states.set(message.root, message); events.emit('state', message); return;}
-        if (message.type === 'header-settled') {events.emit('headerSettled', message.root); return;}
         if (message.type === 'transaction') {
             if (!events.emit('transaction', message)) send(socket, {type:'transaction-result', request:message.request, ok:false, error:'宿主事务处理器不可用。'});
             return;
@@ -449,7 +443,6 @@ async function openConnection(pipe, journal, identity, python, retryElection = t
         resolveStale: root => request('resolve-stale', {root}),
         state: root => states.get(canonical(root)),
         onState: callback => {events.on('state', callback); return () => events.off('state', callback);},
-        onHeaderSettled: callback => {events.on('headerSettled', callback); return () => events.off('headerSettled', callback);},
         onDisconnect: callback => {events.on('disconnect', callback); return () => events.off('disconnect', callback);},
         onTransaction: callback => {
             if (events.listenerCount('transaction')) throw new Error('宿主事务处理器已登记。');
@@ -482,7 +475,6 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal(), pytho
         connection = value;
         const generation = ++epoch;
         value.onState(state => events.emit('state', {...state, generation:generation * 2 ** 32 + state.generation}));
-        value.onHeaderSettled(root => events.emit('headerSettled', root));
         value.onTransaction(message => {
             if (!transaction) throw new Error('宿主事务处理器不可用。');
             return transaction({...message, generation:generation * 2 ** 32 + message.generation});
@@ -513,7 +505,6 @@ async function openRegistry(pipe = endpoint(), journal = defaultJournal(), pytho
         async resolveStale(root) {await ready; return connection.resolveStale(root);},
         state: root => {const state = connection.state(root); return state && {...state, generation:epoch * 2 ** 32 + state.generation};},
         onState: callback => {events.on('state', callback); return () => events.off('state', callback);},
-        onHeaderSettled: callback => {events.on('headerSettled', callback); return () => events.off('headerSettled', callback);},
         onTransaction: callback => {
             if (transaction) throw new Error('宿主事务处理器已登记。');
             transaction = callback; return () => {transaction = undefined;};

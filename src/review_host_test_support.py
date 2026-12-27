@@ -43,23 +43,14 @@ class FakeHostSession:
         value = json.loads((self.root / '.codex-review' / 'objects' / f'{commit}.json').read_bytes())
         return {key: base64.b64decode(data, validate=True) for key, data in value['files'].items()}
 
-    def apply_legacy(self, commit):
-        plan = json.loads(self.object(commit)['host-plan'])
-        return self.apply_roles(plan)
-
     def apply_roles(self, plan):
         decode = lambda value: base64.b64decode(value, validate=True)
         owner = self.root / plan['owner']
-        files = [(self.root / item['file'], decode(item['before']), decode(item['after'])) for item in plan['files']]
+        if plan['kind'] != 'profile-check' or plan['files'] or plan['owner_before'] != plan['owner_after']:
+            raise HostError('expected read-only role check')
         checks = [(self.root / item['file'], decode(item['before'])) for item in plan['checks']]
-        if owner.read_bytes() != decode(plan['owner_before']) or any(path.read_bytes() != before for path, before, _ in files) or any(path.read_bytes() != before for path, before in checks):
+        if owner.read_bytes() != decode(plan['owner_before']) or any(path.read_bytes() != before for path, before in checks):
             raise HostError('fixture source changed')
-        if plan['owner_intent'] is not None:
-            self.write(owner, decode(plan['owner_intent']))
-        for path, before, after in files:
-            if before != after:
-                self.write(path, after)
-        self.write(owner, decode(plan['owner_after']))
         return {'owner': plan['owner']}
 
     def apply(self, state_sha, commit, final_raw, recover=False):
@@ -97,3 +88,37 @@ class FakeHostSession:
                 self.write(path, after)
         self.write(state_path, final_raw)
         return {'sha256':digest(final_raw)}
+
+
+def fixture_block(review, spec):
+    """Register the complete source lines around a fixture's exact excerpt."""
+    from source_review import locate
+    name = spec['file']
+    source = review.read(name)
+    a, b = locate(source, spec['before'], spec.get('left', ''), spec.get('right', ''))
+    from review_blocks import safe_boundaries
+    boundaries = sorted(safe_boundaries(source))
+    start = max(x for x in boundaries if x <= a)
+    end = min(x for x in boundaries if x >= b and x > start)
+    for key, block in review.state.get('blocks', {}).items():
+        if block['file'] == name:
+            row = review.block_row(source, name, key)
+            if row['start'] <= a <= b <= row['end']:
+                return key, a, b
+    _, result = review.prepare_block({'file':name, 'start':start, 'end':end,
+        'kind':'group' if '\n\n' in source[start:end] else 'paragraph',
+        'source_revision':review.source_digest(source)})
+    return result['block_id'], a, b
+
+
+def fixture_operation(review, method, *args):
+    if method in ('propose', 'propose_options') and len(args) == 1 and 'block_id' not in args[0]:
+        spec = dict(args[0])
+        spec['block_id'], a, b = fixture_block(review, spec)
+        row = review.block_row(review.read(spec['file']), spec['file'], spec['block_id'])
+        spec['left'] = review.read(spec['file'])[row['start']:a]
+        spec['right'] = review.read(spec['file'])[b:row['end']]
+        args = (spec,)
+    if method == 'decide' and len(args) == 2:
+        args = (*args, {i:review.state['edits'][i]['versions'][-1] for i in args[0]+args[1]})
+    return getattr(review, method)(*args)

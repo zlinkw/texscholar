@@ -311,8 +311,8 @@ First sentence.
         before += eq
         variants = [{**o, 'after': o['after'] + eq} for o in variants]
         self.assertEqual(sum(eq in u['before'] for u in parallel_changes(before, variants)), 1)
-    def test_reverse_source_map_excludes_machine_state_and_preserves_unchanged_positions(self):
-        original = '% CODEX-REVIEW-STATE-BEGIN\n% disposable runtime\n% CODEX-REVIEW-STATE-END\nOpening stays.\nOriginal sentence.\nTail stays.\n'
+    def test_reverse_source_map_preserves_real_source_lines_and_anchors(self):
+        original = 'Opening stays.\nOriginal sentence.\nTail stays.\n'
         rendered = '% generated preamble\nOpening stays.\nOriginal marked.\nCandidate marked.\nTail stays.\n'
         mapping = reverse_source_map(original, rendered)
         self.assertEqual(mapping['lines'][1], 1)
@@ -321,7 +321,8 @@ First sentence.
         paired = 'Opening stays.\n% TEXSCHOLAR-SYNC-BEGIN 1\nOriginal sentence.\nCandidate marked.\n% TEXSCHOLAR-SYNC-END 1\nTail stays.\n'
         mapping = reverse_source_map(original, paired, [(3, 5, 2)])
         self.assertEqual(mapping['lines'][2:4], [2, 2], 'both original and candidate point to the same real review location')
-        retained = reverse_source_map(original, original, preserve_header=True)
+        annotated = '% CODEX-RULES-BEGIN\n% Author note\n% CODEX-RULES-END\n' + original
+        retained = reverse_source_map(annotated, annotated)
         self.assertEqual(retained['lines'], [1, 2, 3, 4, 5, 6])
     def test_prose_environments_do_not_expand_a_sentence_to_the_complete_abstract(self):
         for environment in ['abstract', 'quote', 'quotation']:
@@ -676,7 +677,7 @@ class ReviewPDF(unittest.TestCase):
         reply = self.root/'reply.tex'
         prefix = reply.read_text(encoding='utf8').split('\\documentclass',1)[0]
         original = ('\\documentclass{article}\n\\usepackage{xcolor}\n\\begin{document}\n'
-                    '{\\color{black}\nFirst fictional response.\n\nSecond fictional response.\n}\n\n'
+                    '{\\color{black}\nFirst fictional response.\nSecond fictional response.\n}\n\n'
                     'Neighbor remains.\n\\end{document}\n')
         proposed = original.replace('First fictional response.', 'First revised response.').replace('Second fictional response.', 'Second revised response.')
         for name, text in [('original', original), ('proposed', proposed)]:
@@ -685,14 +686,14 @@ class ReviewPDF(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout.decode('utf8', errors='replace'))
         reply.write_text(prefix+original, encoding='utf8', newline='')
         (self.root/'review.txt').write_text('First question.\nSecond question.\n', encoding='utf8')
-        def review(): return Review(self.root, 'reply.tex', 'missing-git')
+        def review(): return Review(self.root, '.codex-review/state.json', 'missing-git')
         ids = []
         for number, old, new in [('1', 'First fictional response.', 'First revised response.'), ('2', 'Second fictional response.', 'Second revised response.')]:
             question = {'id':'R1-Q'+number, 'file':'review.txt', 'quote':('First' if number=='1' else 'Second')+' question.'}
-            r=review(); changed,item=r.propose({'file':'reply.tex','kind':'response','before':old,'after':new,'questions':[question]}); r.persist(changed,digest(r.raw)); ids.append(item['id'])
+            item=self.apply('propose',{'file':'reply.tex','kind':'response','before':old,'after':new,'questions':[question]}); ids.append(item['id'])
         r=review(); before=(reply.read_bytes(),r.raw); version=r.state['edits'][ids[0]]['versions'][-1]
         with patch('review_pdf.prune_build_cache',return_value=[]):
-            result=preview(self.root,'reply.tex',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+            result=preview(self.root,'.codex-review/state.json',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
         text=' '.join(' '.join(page.extract_text().split()) for page in PdfReader(result['pdf']).pages)
         for value in ('First revised response.', 'Second revised response.', 'Neighbor remains.'):
             self.assertIn(value,text)
@@ -708,15 +709,14 @@ class ReviewPDF(unittest.TestCase):
         try:
             with patch('review_pdf.prune_build_cache',return_value=[]):
                 with self.assertRaises((ValueError,Conflict)):
-                    preview(self.root,'reply.tex',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+                    preview(self.root,'.codex-review/state.json',reply,ids[0],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
             self.assertEqual({file:file.read_bytes() for file in protected},saved)
         finally:
             reply.write_bytes(before[0])
-        r=review(); changed,item=r.propose({'after':'{Unclosed candidate.'},ids[1]); r.persist(changed,digest(r.raw))
-        r=review(); version=r.state['edits'][ids[1]]['versions'][-1]
-        with patch('review_pdf.prune_build_cache',return_value=[]):
-            with self.assertRaisesRegex(ValueError,'未包含完整分组'):
-                preview(self.root,'reply.tex',reply,ids[1],version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        r=review()
+        with self.assertRaisesRegex(Conflict,'结构不完整'):
+            r.propose({'after':'{Unclosed candidate.'},ids[1])
+        self.assertEqual(review().raw,r.raw)
         self.assertEqual({file:file.read_bytes() for file in protected},saved)
 
     def test_neighboring_color_group_context_with_sidecar(self):
@@ -884,16 +884,16 @@ class ReviewPDF(unittest.TestCase):
         main.write_text('\\documentclass{article}\n\\begin{document}\n\\input{"section name.tex"}\n\\end{document}\n',encoding='utf-8',newline='')
         child.write_text('Original fictional sentence.\n',encoding='utf-8',newline='')
         roles=scan(self.root)
-        save(self.root,{'owner':'main.tex','previous_owner':roles['owner'],'previous_files':roles['files'],
+        save(self.root,{'revision':0,'owner':'main.tex','previous_owner':roles['owner'],'previous_files':roles['files'],
              'owner_sha256':digest(main.read_bytes()),'structure':roles['structure'],'files':[
              {'file':'main.tex','roles':['manuscript'],'root':'main.tex'},
              {'file':'section name.tex','roles':['chapter'],'root':'main.tex'},
-             {'file':'reply.tex','roles':['response'],'root':'reply.tex'}]})
+             {'file':'reply.tex','roles':['response'],'root':'reply.tex'}]},self.root)
         self.apply('begin','quoted',['main.tex','reply.tex','section name.tex'])
         id_=self.apply('propose',{'file':'section name.tex','kind':'manuscript','before':'Original fictional sentence.','after':'Revised fictional sentence.'})['id']
         data=self.review().inspect(id_)
         with patch('review_pdf.prune_build_cache',return_value=[]):
-            result=preview(self.root,'reply.tex',main,id_,data['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+            result=preview(self.root,'.codex-review/state.json',main,id_,data['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
         self.assertIn(id_,result['shown_ids'])
         self.assertIn('Revised', '\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages))
         target=json.loads(Path(result['navigation']).read_text(encoding='utf-8'))['targets'][id_]
@@ -917,7 +917,7 @@ class ReviewPDF(unittest.TestCase):
         import review_pdf
         from source_review import Review, WriterBusy
         id_=self.proposal();version=self.review().inspect(id_)['version']
-        args=(self.root,'reply.tex',self.root/'main.tex',id_,version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        args=(self.root, '.codex-review/state.json',self.root/'main.tex',id_,version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
         real_lock=Review.writer_lock;real_command=review_pdf.command;attempts=[];compiles=[]
         @contextmanager
         def busy_once(review):
@@ -957,7 +957,7 @@ class ReviewPDF(unittest.TestCase):
         import review_pdf
         id_=self.proposal();version=self.review().inspect(id_)['version']
         unrelated=self.root/'unrelated.tex';unrelated.write_text('Unrelated source.\n',encoding='utf-8')
-        args=(self.root,'reply.tex',self.root/'main.tex',id_,version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
+        args=(self.root, '.codex-review/state.json',self.root/'main.tex',id_,version,'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)))
         real_command=review_pdf.command
         def command(argv,cwd,log,**kwargs):
             result=real_command(argv,cwd,log,**kwargs)
@@ -998,7 +998,7 @@ class ReviewPDF(unittest.TestCase):
         for number in (1, 2):
             ids.append(self.apply('propose', {'file': f'chapter{number}.tex', 'kind': 'manuscript',
                 'before': f'Chapter {number} original sentence.', 'after': f'Chapter {number} revised sentence.'})['id'])
-        args = (self.root, 'reply.tex', main)
+        args = (self.root, '.codex-review/state.json', main)
         tools = ('missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         with patch('review_pdf.prune_build_cache', return_value=[]):
             result = preview(*args, ids[0], self.review().inspect(ids[0])['version'], *tools)
@@ -1033,7 +1033,7 @@ class ReviewPDF(unittest.TestCase):
             ids.append(self.apply('propose',spec)['id'])
         data=self.review().inspect(ids[0])
         with patch('review_pdf.prune_build_cache',return_value=[]):
-            result=preview(self.root,'reply.tex',main,ids[0],data['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)),compare_id=ids[3])
+            result=preview(self.root,'.codex-review/state.json',main,ids[0],data['version'],'missing-git',str(BIN/('latexdiff'+EXE)),str(BIN/('latexmk'+EXE)),compare_id=ids[3])
         self.assertEqual(set(result['shown_ids']),set(ids))
         text='\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
         for word in ('Main','Plain','First','Second'): self.assertIn(word,text)
@@ -1321,7 +1321,7 @@ class ReviewPDF(unittest.TestCase):
         self.assertEqual(rendered['shown_ids'],[item['id']]); self.assertEqual(file.read_bytes(),source)
         self.assertIn('reliable', ' '.join(page.extract_text() for page in PdfReader(rendered['pdf']).pages))
 
-    def test_formal_source_compiles_with_incomplete_migration_state(self):
+    def test_formal_source_compiles_with_incomplete_review_state(self):
         state = self.root / '.codex-review' / 'state.json'
         state.write_bytes(b'{"schema":3,"transaction":')
         main = self.root / 'main.tex'
@@ -1344,7 +1344,7 @@ class ReviewPDF(unittest.TestCase):
         main = self.root / 'main.tex'
         main.write_bytes(main.read_bytes().replace(b'Unchanged context after.', b'Author changed the final paragraph.'))
         before = {p: p.read_bytes() for p in [main, self.root / 'reply.tex']}
-        args = (self.root, 'reply.tex', main, first, self.review().inspect(first)['version'],
+        args = (self.root, '.codex-review/state.json', main, first, self.review().inspect(first)['version'],
                 'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         partial = preview(*args)
         self.assertEqual(partial['shown_ids'], [first])
@@ -1386,11 +1386,14 @@ class ReviewPDF(unittest.TestCase):
         first = self.proposal()
         main = self.root / 'main.tex'
         original = main.read_bytes()
-        args = (self.root, 'reply.tex', main, first, self.review().inspect(first)['version'],
+        args = (self.root, '.codex-review/state.json', main, first, self.review().inspect(first)['version'],
                 'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         body_text = original.split(b'\\begin{document}')[1].split(b'\\end{document}')[0]
-        cases = [(original.replace(b'The model is strong and fast.', b'No original target remains.'), '未找到位置.*0 matches'),
-                 (original.replace(body_text, body_text * 3), '存在多个匹配.*2 matches')]
+        review = self.review()
+        review.state['source_mirrors'].pop('main.tex')
+        review.persist({}, review.source_digest(review.raw.decode('utf-8')))
+        cases = [(original.replace(b'The model is strong and fast.', b'No original target remains.'), '原文缺失'),
+                 (original.replace(body_text, body_text * 3), '无法唯一定位')]
         for raw, reason in cases:
             with self.subTest(reason=reason):
                 main.write_bytes(raw)
@@ -1413,7 +1416,7 @@ class ReviewPDF(unittest.TestCase):
         current = self.review()
         self.assertTrue(current.inspect(other)['source_match'])
         self.assertEqual(current.state['edits'][other]['requests'], notes)
-        result = preview(self.root, 'reply.tex', self.root / 'main.tex', first, current.inspect(first)['version'],
+        result = preview(self.root, '.codex-review/state.json', self.root / 'main.tex', first, current.inspect(first)['version'],
             'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), refresh_accepted=True)
         self.assertEqual(result['shown_ids'], [other])
         self.assertEqual(self.review().state['edits'][other]['requests'], notes)
@@ -1422,7 +1425,7 @@ class ReviewPDF(unittest.TestCase):
         import review_pdf
         from unittest.mock import patch
         first = self.proposal()
-        args = (self.root, 'reply.tex', self.root / 'main.tex', first, self.review().inspect(first)['version'],
+        args = (self.root, '.codex-review/state.json', self.root / 'main.tex', first, self.review().inspect(first)['version'],
                 'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         initial = preview(*args)
         stable = {Path(initial[k]): Path(initial[k]).read_bytes() for k in ['pdf', 'navigation']}
@@ -1450,14 +1453,16 @@ class ReviewPDF(unittest.TestCase):
         id_ = self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': before,
             'left': initial_text[:initial_text.index(before)], 'after': 'The model is reliable and compact.'})['id']
         version = self.review().inspect(id_)['version']
-        args = (self.root, 'reply.tex', main, id_, version, 'missing-git',
+        args = (self.root, '.codex-review/state.json', main, id_, version, 'missing-git',
                 str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         first = preview(*args)
         target = json.loads(Path(first['navigation']).read_text(encoding='utf-8'))['targets'][id_]
         raw = main.read_bytes()
         text = self.review().read('main.tex')
         second = text.rindex(before)
-        self.apply('relocate', id_, version, {'before': before, 'left': text[:second], 'right': text[second+len(before):]})
+        r = self.review()
+        self.apply('reassociate_block', {'file':'main.tex','block_id':r.state['edits'][id_]['block_id'],
+            'start':second,'end':text.index('\n',second)+1,'source_revision':r.source_digest(text)})
         moved = preview(*args)
         self.assertFalse(moved['reused_pdf'], 'a new exact location must not reuse the old comparison')
         self.assertNotEqual(json.loads(Path(moved['navigation']).read_text(encoding='utf-8'))['targets'][id_]['line'], target['line'])
@@ -1480,7 +1485,7 @@ class ReviewPDF(unittest.TestCase):
             ids.append(self.apply('propose', {'file': 'reply.tex', 'kind': 'response',
                                              'before': before, 'after': after})['id'])
         raw = path.read_bytes()
-        result = preview(self.root, 'reply.tex', path, ids[0], self.review().inspect(ids[0])['version'],
+        result = preview(self.root, '.codex-review/state.json', path, ids[0], self.review().inspect(ids[0])['version'],
                          'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertEqual(path.read_bytes(), raw)
         content = '\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
@@ -1495,7 +1500,7 @@ class ReviewPDF(unittest.TestCase):
         response = self.apply('propose', {'file': 'reply.tex', 'kind': 'response', 'before': 'Thank you.', 'after': 'We thank the reviewer.'})['id']
         def build(item, file='main.tex', **kwargs):
             version = self.review().inspect(item)['version']
-            return preview(self.root, 'reply.tex', self.root / file, item, version, 'missing-git',
+            return preview(self.root, '.codex-review/state.json', self.root / file, item, version, 'missing-git',
                            str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), **kwargs)
         source = {p: p.read_bytes() for p in [self.root / 'main.tex', self.root / 'reply.tex']}
         first = build(id_)
@@ -1619,7 +1624,7 @@ class ReviewPDF(unittest.TestCase):
                           'before':'The model is strong and fast.', 'options':options})['id']
         version = self.review().inspect(item)['version']
         def show(label, **extra):
-            return preview(self.root, 'reply.tex', self.root / 'main.tex', item, version, 'unused-git',
+            return preview(self.root, '.codex-review/state.json', self.root / 'main.tex', item, version, 'unused-git',
                            str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), overlay=True,
                            choices={item:{'version':version,'option':label}}, **extra)
         first = show('A')
@@ -1659,7 +1664,7 @@ class ReviewPDF(unittest.TestCase):
         id_ = self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.', 'options': options})['id']
         data = self.review().inspect(id_)
         before = {file: (self.root / file).read_bytes() for file in ['main.tex', 'reply.tex']}
-        args = dict(repo=str(self.root), state='reply.tex', document=str(self.root / 'main.tex'), id_=id_, version=data['version'],
+        args = dict(repo=str(self.root), state='.codex-review/state.json', document=str(self.root / 'main.tex'), id_=id_, version=data['version'],
                     git='unused-git', latexdiff=str(BIN / ('latexdiff' + EXE)), latexmk=str(BIN / ('latexmk' + EXE)))
         choices = {id_: {'version': data['version'], 'option': 'B'}}
         selected = preview(**args, choices=choices)
@@ -1703,7 +1708,7 @@ class ReviewPDF(unittest.TestCase):
         first_data, second_data = self.review().inspect(first), self.review().inspect(second)
         style = {'removedColor': '#884400', 'addedColor': '#008844', 'unchangedColor': '#222222',
                  'strikeDeleted': False, 'showLegend': False}
-        args = (self.root, 'reply.tex', main, first, first_data['version'], 'missing-git',
+        args = (self.root, '.codex-review/state.json', main, first, first_data['version'], 'missing-git',
                 str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         source = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
         result = preview(*args, style=style)
@@ -1725,7 +1730,7 @@ class ReviewPDF(unittest.TestCase):
         self.assertEqual((main.read_bytes(), (self.root / 'reply.tex').read_bytes()), accepted)
         self.apply('decide', [second], [])
         all_accepted = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
-        finished = preview(self.root, 'reply.tex', main, second, second_data['version'], 'missing-git',
+        finished = preview(self.root, '.codex-review/state.json', main, second, second_data['version'], 'missing-git',
                            str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), style=style, refresh_accepted=True)
         self.assertEqual(finished['shown_ids'], [])
         final_source = (Path(finished['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
@@ -1799,7 +1804,7 @@ Body stays.
         item = self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript',
                                       'before': 'Original opening.', 'after': 'Revised opening.'})
         version = self.review().inspect(item['id'])['version']
-        result = preview(self.root, 'reply.tex', main, item['id'], version, 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, item['id'], version, 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         derived = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
         self.assertIn('% 段落计划：保留注释。', derived)
@@ -1825,7 +1830,7 @@ Visible text.
         self.apply('begin', 'hidden-content', ['main.tex', 'reply.tex'])
         for old, new in [('Hidden', 'Suppressed'), ('Visible', 'Printed')]:
             self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
-        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', self.review().inspect('1')['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         nav = json.loads(Path(result['navigation']).read_bytes())
         self.assertEqual(set(nav['targets']), {'2'})
@@ -1839,9 +1844,7 @@ Visible text.
 Repeated text.
 
 \storetext{%
-First wording.
-
-Second wording.
+First wording. Second wording.
 }
 \delayed
 \end{document}
@@ -1849,7 +1852,7 @@ Second wording.
         self.apply('begin', 'delayed-text', ['main.tex', 'reply.tex'])
         for old, new in [('First wording.', 'Unique sentence.'), ('Second wording.', 'Repeated text.')]:
             self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
-        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', self.review().inspect('1')['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)), overlay=True)
         nav = json.loads(Path(result['navigation']).read_bytes())
         self.assertEqual(nav['targets'], {})
@@ -1895,7 +1898,7 @@ Closing is plain.
         for old, new in [('short', 'compact'), ('plain', 'clear')]:
             self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
         before = main.read_bytes(), self.review().raw
-        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', self.review().inspect('1')['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         nav = json.loads(Path(result['navigation']).read_bytes())
         self.assertEqual(set(nav['targets']), {'1', '2'})
@@ -1942,7 +1945,7 @@ Closing is plain.
         self.apply('begin', 'title-box', ['main.tex', 'reply.tex'])
         for old, new in [('Baseline', 'Updated'), ('Initial', 'Revised')]:
             self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
-        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', self.review().inspect('1')['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         text = ' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages)
         self.assertIn('Baseline', text)
@@ -1970,7 +1973,7 @@ Closing is plain.
             self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
         source_bytes, state_bytes = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
         data = self.review().inspect('1')
-        result = preview(self.root, 'reply.tex', main, '1', data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         derived = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
         for wrapper in ('abstract', 'quote'):
@@ -2009,7 +2012,7 @@ Closing is plain.
             data = self.review().inspect('1')
             before = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
             start = time.perf_counter()
-            result = preview(self.root, 'reply.tex', main, '1', data['version'], 'missing-git',
+            result = preview(self.root, '.codex-review/state.json', main, '1', data['version'], 'missing-git',
                              str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
             elapsed = time.perf_counter() - start
             self.assertEqual((main.read_bytes(), (self.root / 'reply.tex').read_bytes()), before)
@@ -2048,7 +2051,7 @@ Closing is plain.
     def test_missing_disposable_diff_metadata_rebuilds_and_foreign_auxiliary_path_is_refused(self):
         from unittest.mock import patch
         id_ = self.proposal(); data = self.review().inspect(id_)
-        args = (self.root, 'reply.tex', self.root / 'main.tex', id_, data['version'], 'missing-git',
+        args = (self.root, '.codex-review/state.json', self.root / 'main.tex', id_, data['version'], 'missing-git',
                 str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         first = preview(*args)
         missing = Path(first['output']) / 'comparison.json'
@@ -2098,7 +2101,7 @@ Closing is plain.
         id_ = self.proposal()
         def build():
             data = self.review().inspect(id_)
-            return preview(self.root, 'reply.tex', main, id_, data['version'], 'missing-git',
+            return preview(self.root, '.codex-review/state.json', main, id_, data['version'], 'missing-git',
                            str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         first = build()
         before = (Path(first['output']) / 'pdf/review.bbl').read_bytes()
@@ -2123,7 +2126,7 @@ Closing is plain.
             {'id': 'R1-Q3', 'file': 'questions.txt', 'quote': 'Please clarify reliability.'},
             {'id': 'R4-Q5', 'file': 'questions.txt', 'quote': 'Please explain efficiency.'}])
         before = {p: (self.root / p).read_bytes() for p in ('main.tex', 'reply.tex')}
-        result = preview(self.root, 'reply.tex', main, id_, data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, id_, data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         source = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
         self.assertEqual(source.count(r'\textbf{[' + id_ + ']}'), 2)
@@ -2151,7 +2154,7 @@ Closing is plain.
         self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': 'Remove this sentence.', 'after': ''})
         before, state = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
         data = self.review().inspect('1')
-        result = preview(self.root, 'reply.tex', main, '1', data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         pdf_text = re.sub(r'(?<=\w)-\s+(?=\w)', '', ' '.join(' '.join(page.extract_text() for page in PdfReader(result['pdf']).pages).split()))
         self.assertIn('The model uses a prior.', pdf_text)
@@ -2176,7 +2179,7 @@ Closing is plain.
                         '\\section{Method}\n' + first + ' ' + second + ' Tail stays.\n'
                         '\\begin{equation}z=1\\label{eq:unchanged}\\end{equation}\n\\includegraphics[width=1cm]{diagram.pdf}\nUnique ending context.\n\\end{document}\n', encoding='utf-8')
         self.apply('begin', 'original-unit-round', ['main.tex', 'reply.tex'])
-        plan = '% CODEX-PARAGRAPH-PLAN-BEGIN\n% 中文逻辑注释，保留源文件。\n% CODEX-PARAGRAPH-PLAN-END\n'
+        plan = '% 中文逻辑注释，保留源文件。\n'
         first_id = self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': first,
                                          'after': plan + 'The teacher predicts three probability maps.'})['id']
         second_id = self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': second,
@@ -2185,7 +2188,7 @@ Closing is plain.
                                          'right': second, 'after': '\n' + plan + 'Before screening, soft targets are used.\n'})['id']
         source, owner = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
         data = self.review().inspect(first_id)
-        result = preview(self.root, 'reply.tex', main, first_id, data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, first_id, data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         tex = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
         self.assertIn(r'\textbf{[' + first_id + ']}', tex)
@@ -2226,10 +2229,14 @@ Unique opening context.
 Plain anchor stays. The plain model is strong. Plain tail stays.
 
 \section{Adjacent}
-The adjacent model is weak.\begin{equation}E_{\mathrm{adj}}=17\label{eq:adj}\end{equation}Adjacent tail stays.
+The adjacent model is weak.
+\begin{equation}E_{\mathrm{adj}}=17\label{eq:adj}\end{equation}
+Adjacent tail stays.
 
 \section{Separate}
-The separate model is slow.\begin{equation}G=2\label{eq:changed}\end{equation}Separate tail stays.
+The separate model is slow.
+\begin{equation}G=2\label{eq:changed}\end{equation}
+Separate tail stays.
 
 \section{Independent}
 The first model is fragile. The second model is large. Independent tail stays.
@@ -2238,7 +2245,9 @@ The first model is fragile. The second model is large. Independent tail stays.
 At 1.5 mm, e.g. in Fig. 2, \cite{demo} uses $p=0.05$ and \(z=2.3\). The \textbf{first clause. Still one macro} stays. The protected model is noisy.
 
 \section{Figures}
-The figure model is crude.\begin{figure}[h]\centering\fbox{Unique unchanged diagram}\caption{Unique unchanged caption.}\end{figure}Figure tail stays.
+The figure model is crude.
+\begin{figure}[h]\centering\fbox{Unique unchanged diagram}\caption{Unique unchanged caption.}\end{figure}
+Figure tail stays.
 
 \begin{equation}L=9\label{eq:last}\end{equation}
 Unique ending context.
@@ -2255,7 +2264,7 @@ Unique ending context.
             self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': old, 'after': new})
         source_bytes, state_bytes = main.read_bytes(), (self.root / 'reply.tex').read_bytes()
         data = self.review().inspect('1')
-        result = preview(self.root, 'reply.tex', main, '1', data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         source = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
         for unchanged in ['Plain anchor stays.', 'Plain tail stays.', 'Adjacent tail stays.', 'Separate tail stays.',
@@ -2288,7 +2297,7 @@ Unique ending context.
         data = self.review().inspect(id_)
         before = (self.root / 'main.tex').read_bytes()
         state = (self.root / 'reply.tex').read_bytes()
-        result = preview(self.root, 'reply.tex', self.root / 'main.tex', id_, data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', self.root / 'main.tex', id_, data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         pdf = Path(result['pdf'])
         text = '\n'.join(page.extract_text() for page in PdfReader(pdf).pages)
@@ -2331,10 +2340,10 @@ Unique ending context.
         (self.root / 'main.tex').write_bytes(before + b'\n% Changed isolated source for compile-failure coverage.\n')
         with patch.object(review_pdf, 'command', compile_failure):
             with self.assertRaisesRegex(ValueError, 'isolated compile failure'):
-                preview(self.root, 'reply.tex', self.root / 'main.tex', id_, data['version'], 'missing-git',
+                preview(self.root, '.codex-review/state.json', self.root / 'main.tex', id_, data['version'], 'missing-git',
                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertEqual(pdf.read_bytes(), old_pdf)
-        again = preview(self.root, 'reply.tex', self.root / 'main.tex', id_, data['version'], 'missing-git',
+        again = preview(self.root, '.codex-review/state.json', self.root / 'main.tex', id_, data['version'], 'missing-git',
                         str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertEqual(again['pdf'], str(pdf), 'subsequent generation updates the same viewer artifact')
 
@@ -2351,7 +2360,7 @@ Unique ending context.
                         '\\documentclass{article}\n\\usepackage{graphicx}\n\\usepackage{hyperref}'), encoding='utf-8')
         id_ = self.proposal()
         data = self.review().inspect(id_)
-        result = preview(self.root, 'reply.tex', main, id_, data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, id_, data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertTrue(Path(result['pdf']).is_file())
         source = (Path(result['output']) / 'source/__codex_inline_review__.tex').read_text(encoding='utf-8')
@@ -2362,7 +2371,7 @@ Unique ending context.
         self.apply('propose', {'file': 'reply.tex', 'kind': 'response', 'before': 'Thank you.',
                               'after': r'Thank you. \undefinedReplyTemplateMacro{reply only}'})
         data = self.review().inspect(id_)
-        result = preview(self.root, 'reply.tex', self.root / 'main.tex', id_, data['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', self.root / 'main.tex', id_, data['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertEqual(result['shown_ids'], ['1'])
 
@@ -2378,7 +2387,7 @@ Unique ending context.
         saved_source = main.read_bytes()
         state_path = self.root / 'reply.tex'
         saved_state = state_path.read_bytes()
-        result = preview(self.root, 'reply.tex', main, '1', self.review().inspect('1')['version'], 'missing-git',
+        result = preview(self.root, '.codex-review/state.json', main, '1', self.review().inspect('1')['version'], 'missing-git',
                          str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         self.assertEqual(result['shown_ids'], ['1'])
         self.assertTrue(PdfReader(result['pdf']).pages)
@@ -2395,7 +2404,7 @@ Unique ending context.
                         '\\begin{equation}y=2\\label{second}\\end{equation}\n\nAfter both equations.\n\\end{document}\n', encoding='utf-8')
         self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': 'x=1', 'after': 'x=3', 'deferred': True})
         data = self.review().inspect('1')
-        result = preview(self.root, 'reply.tex', main, '1', data['version'], 'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
+        result = preview(self.root, '.codex-review/state.json', main, '1', data['version'], 'missing-git', str(BIN / ('latexdiff' + EXE)), str(BIN / ('latexmk' + EXE)))
         aux = (Path(result['output']) / 'pdf/review.aux').read_text(encoding='utf-8')
         self.assertRegex(aux, r'newlabel\{second\}\{\{2\}')
         text = '\n'.join(page.extract_text() for page in PdfReader(result['pdf']).pages)

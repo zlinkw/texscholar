@@ -7,7 +7,7 @@ const {run} = require('./backup');
 process.env.PYTHONPATH = [path.join(__dirname, '..', 'scripts', 'test-support'), __dirname].join(path.delimiter);
 const dispose = () => ({dispose() {}});
 
-async function fixture(tex = true, withProfile = false) {
+async function fixture(tex = true, withProfile = true) {
     const root = await fs.mkdtemp(path.join(process.env.LOCAL_LATEX_TEST_ROOT, 'role-ui-'));
     const file = path.join(root, tex ? 'arbitrary.tex' : 'draft.typ');
     const text = tex ? '% !TeX program = pdflatex\n\\documentclass{article}\n\\begin{document}\nOriginal sentence.\n\\end{document}\n' : '= Typst stays unchanged\n';
@@ -75,7 +75,7 @@ test('MCP file-role changes require explicit confirmation before persistence',as
     assert.equal(await fs.readFile(f.file,'utf8'),f.text);
 });
 
-test('legacy role confirmation migrates only the local project after approval', async () => {
+test('source comments cannot replace project role registration', async () => {
     const f=await fixture(true,true);
     const storage=path.join(f.root,'profile');
     const scan=()=>require('./document_roles').call(f.vscode,f.root,'scan',undefined,f.execute,storage);
@@ -84,16 +84,7 @@ test('legacy role confirmation migrates only the local project after approval', 
     const text='% CODEX-FILE-ROLES-BEGIN\n% '+JSON.stringify({schema:1,structure,files})+'\n% CODEX-FILE-ROLES-END\n'+f.text;
     await fs.writeFile(f.file,text,'utf8');
     await fs.writeFile(path.join(f.root,'second.tex'),'Extra text.\n','utf8');
-    f.action=undefined;
-    await f.ui.confirm(f.root);
-    assert.match(f.page,/迁移并保存/);
-    assert.equal((await scan()).authority,'legacy');
-    f.action='迁移并保存';
-    await f.ui.confirm(f.root);
-    assert.equal((await scan()).authority,'paper');
-    assert.equal((await scan()).status,'confirmed');
-    await f.ui.confirm(f.root);
-    assert.doesNotMatch(f.page,/迁移并保存/);
+    assert.equal((await scan()).status,'unconfirmed');
     assert.equal(await fs.readFile(f.file,'utf8'),text);
 });
 
@@ -107,18 +98,17 @@ test('confirmation stores roles in profile without injecting source comments', a
     assert.equal(await confirmedRoot(f.vscode, f.root, f.file, f.execute, path.join(f.root,'profile')), f.file);
 });
 
-test('first confirmation persists one top comment map; only structural changes request confirmation again', async () => {
+test('first confirmation persists project roles; only structural changes request confirmation again', async () => {
     const f = await fixture();
     assert.equal(f.notices.length, 1);
     assert.equal(await fs.readFile(f.file, 'utf8'), f.text, 'startup only proposes roles');
     assert.equal(f.calls.length, 1);
     await f.ui.confirm(f.root);
     const saved = await fs.readFile(f.file, 'utf8');
-    assert(saved.startsWith('% !TeX program = pdflatex\n% CODEX-FILE-ROLES-BEGIN\n'));
-    assert(saved.endsWith(f.text.slice(f.text.indexOf('\\documentclass'))));
+    assert.equal(saved, f.text);
     assert(!saved.includes('CODEX-REVIEW-DATA'));
     assert(!saved.includes('CODEX-REVIEW-STATE-BEGIN'));
-    assert.equal(await confirmedRoot(f.vscode, f.root, f.file, f.execute), f.file);
+    assert.equal(await confirmedRoot(f.vscode, f.root, f.file, f.execute, path.join(f.root,'profile')), f.file);
     await f.change();
     const count = f.calls.length, notices = f.notices.length;
     await fs.writeFile(f.file, saved.replace('Original sentence.', 'Revised sentence.'), 'utf8');
@@ -128,7 +118,7 @@ test('first confirmation persists one top comment map; only structural changes r
     await fs.writeFile(f.file, saved + '\n\\input{new-section}\n', 'utf8');
     await f.change();
     assert(f.notices.at(-1).message.includes('需要重新确认'));
-    await assert.rejects(confirmedRoot(f.vscode, f.root, f.file, f.execute), /文件或编译关系已变化/);
+    await assert.rejects(confirmedRoot(f.vscode, f.root, f.file, f.execute, path.join(f.root,'profile')), /文件或编译关系已变化/);
     const before = f.notices.length;
     await f.change();
     assert.equal(f.notices.length, before, 'identical change is not announced twice');

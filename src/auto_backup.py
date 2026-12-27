@@ -4,7 +4,6 @@ The short review lock protects queue metadata, never a Git hook or network wait.
 Git commits use a private index while the real index is locked and preserved.
 """
 import argparse
-import base64
 import copy
 import json
 import os
@@ -16,7 +15,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from source_review import Review, Conflict, digest, body, backup_ledger_lock, read_snapshot_bytes
+from source_review import Review, Conflict, digest, EMBEDDED_REVIEW, backup_ledger_lock, read_snapshot_bytes
 from review_checkpoint import source_text
 
 
@@ -169,7 +168,6 @@ def saved_sources(root, names, git_exe, overrides=None):
         if path.exists() and not path.is_file():
             raise Conflict('备份不处理特殊文件：' + name)
         originals[name] = read_snapshot_bytes(path) if path.exists() else None
-    owners = []
     for folder, directories, leaves in os.walk(root, followlinks=False):
         directories[:] = [name for name in directories if name not in ('.git', '.codex-review', '.latex-build', 'clean_dir', 'node_modules', '.semantic-researcher-overleaf')
                           and not (Path(folder) / name).is_symlink() and not (Path(folder) / name).is_junction()]
@@ -181,33 +179,18 @@ def saved_sources(root, names, git_exe, overrides=None):
             raw = originals.get(name)
             if raw is None:
                 raw = read_snapshot_bytes(path)
-            if b'% CODEX-REVIEW-DATA ' in raw:
-                owners.append(name)
-                originals.setdefault(name, raw)
-            elif re.search(rb'(?m)^\s*%\s*CODEX-REVIEW-DATA\b', raw):
-                raise Conflict('旧审核状态标记无法识别，未上传：' + name)
-    if len(owners) > 1:
-        raise Conflict('发现多个旧审核状态；无法安全导出源码。')
-    restored = {}
-    if owners:
-        try:
-            review = Review(root, owners[0], git_exe)
-            review.assert_ready()
-            restored = review.defer_pending()
-        except (Conflict, OSError, ValueError, KeyError) as error:
-            raise Conflict('旧格式源码无法安全排除未接收候选：' + owners[0] + '；' + str(error)) from error
+            if EMBEDDED_REVIEW.search(raw.decode('utf-8-sig', errors='replace')):
+                raise Conflict('不支持内嵌审核数据，未上传：' + name)
     files, tex = {}, {}
     for name in names:
         raw = (overrides or {}).get(name, originals[name])
         if raw is None or not name.lower().endswith('.tex'):
             files[name] = raw
             continue
-        if raw != originals[name] and (name in restored or b'% CODEX-REVIEW-DATA ' in raw):
-            raise Conflict('暂存的旧审核源码与工作文件不同，无法安全排除运行数据：' + name)
-        text = restored.get(name, raw.decode('utf-8-sig'))
-        if name in owners:
-            text = body(text)
-        tex[name] = source_text(text, sidecar=True)
+        text = raw.decode('utf-8-sig')
+        if EMBEDDED_REVIEW.search(text):
+            raise Conflict('暂存源码含有审核数据，未上传：' + name)
+        tex[name] = source_text(text)
     anchor_review = None
     def locate_excerpt(name, text, identity):
         nonlocal anchor_review
@@ -328,16 +311,11 @@ def saved_commit(root, git_exe, spec, storage=None):
                     except Conflict:
                         from review_blocks import reconcile
                         try:
-                            if r.sidecar:
-                                anchor = edit['anchor']
-                                row = r.block_row(text, name, edit['block_id'])
-                                old = r.contents(anchor['block_snapshot'], 'block.tex')
-                                current = text[row['start']:row['end']]
-                                start, end = anchor['start'], anchor['end']
-                            else:
-                                old = r.contents(r.state['accepted'], name)
-                                current = text
-                                start, end = r.locate_edit(old, edit)
+                            anchor = edit['anchor']
+                            row = r.block_row(text, name, edit['block_id'])
+                            old = anchor['block_text'] if 'block_text' in anchor else r.contents(anchor['block_snapshot'], 'block.tex')
+                            current = text[row['start']:row['end']]
+                            start, end = anchor['start'], anchor['end']
                             mapped = reconcile(old, current, start, end, [])
                             if mapped is None or mapped[2] != r.payload(edit)['after']:
                                 continue
@@ -572,7 +550,7 @@ def local_commit(r):
         tracked = git('show', job['parent'] + ':' + name)
         bom = b'\xef\xbb\xbf' if tracked.startswith(b'\xef\xbb\xbf') else b''
         base = bom + source_text(r.contents(job['base'], name)).encode('utf-8')
-        actual = bom + source_text(body(tracked.decode('utf-8-sig'))).encode('utf-8')
+        actual = bom + source_text(tracked.decode('utf-8-sig')).encode('utf-8')
         # Let Git apply its existing text/EOL rules. Filters and non-UTF-8
         # conversions were refused above; an unrelated author edit still differs.
         canonical = lambda raw: git('hash-object', '--path=' + name, '--stdin', data=raw).decode().strip()

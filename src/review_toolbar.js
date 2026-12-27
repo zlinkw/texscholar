@@ -22,12 +22,6 @@ function valid(value) {
 }
 function read(value) {
     if (value == null) return defaults;
-    // Versions through 0.9.122 saved the original 19-action catalog.
-    const legacy = order.slice(0, 19);
-    if (value && Array.isArray(value.order) && value.order.length === legacy.length
-        && new Set(value.order).size === legacy.length && value.order.every(id => legacy.includes(id))) {
-        value = {...value, order:[...value.order, ...order.slice(19)]};
-    }
     if (!valid(value)) throw new Error('工具栏设置无效，请在 VS Code 设置中修正。');
     return value;
 }

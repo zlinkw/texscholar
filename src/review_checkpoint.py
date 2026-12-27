@@ -14,30 +14,24 @@ from pathlib import Path
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
-from source_review import Review, Conflict, PENDING, body, digest, letters, protected_feedback, discard_completed_feedback, backup_ledger_lock
+from source_review import Review, Conflict, PENDING, digest, protected_feedback, discard_completed_feedback, backup_ledger_lock
 
 
-def source_text(text, sidecar=False):
+def source_text(text):
     # Stable writing/logic comments stay; runtime review pointers/markers do not.
-    if sidecar:
-        return ''.join(line for line in text.splitlines(keepends=True)
-                       if not re.match(r'^%\s*CODEX-REVIEW-(?:STATE-BEGIN|STATE-END|DATA\s|NEXT\s|SOURCE-ONLY(?::|\s|$))', line))
     return ''.join(line for line in text.splitlines(keepends=True)
-                   if not re.match(r'^%\s*CODEX-REVIEW(?:-|\s|:|$)', line))
+                   if not re.match(r'^%\s*CODEX-REVIEW-(?:STATE-BEGIN|STATE-END|DATA\s|NEXT\s|SOURCE-ONLY(?::|\s|$))', line))
 
 
-def comparable_source(text, sidecar):
-    text = source_text(text, sidecar)
-    if sidecar:
-        from review_blocks import MARKER
-        text = MARKER.sub('', text)
+def comparable_source(text):
+    text = source_text(text)
+    from review_blocks import MARKER
+    text = MARKER.sub('', text)
     return text
 
 
 def plan(r):
     r.assert_ready()
-    if r.storage != 'files':
-        raise Conflict('先核对旧存储转换；成果提交只处理当前本地审核状态。')
     if r.state.get('pending_backup'):
         return {'sha256': digest(r.raw), 'resume': copy.deepcopy(r.state['pending_backup'])}
     if any(e['status'] in PENDING and not e.get('deferred', False) for e in r.state['edits'].values()):
@@ -52,17 +46,11 @@ def plan(r):
     for name in r.state['rounds'][-1]['files']:
         current = r.read(name)
         approved = r.contents(r.backup_status().get('done') or r.state['accepted'], name)
-        if comparable_source(current, r.sidecar) != comparable_source(approved, r.sidecar):
+        if comparable_source(current) != comparable_source(approved):
             manual.append(name)
         # Pending options live outside the source. The author's explicit backup
         # includes direct edits, without accepting any of those options or notes.
-        text = source_text(current, r.sidecar)
-        if name == r.state_rel:
-            # A clone can start a new local review without missing private objects.
-            text = ('% CODEX-REVIEW-STATE-BEGIN\n'
-                    '% CODEX-REVIEW-SOURCE-ONLY: accepted-content\n'
-                    f"% CODEX-REVIEW-NEXT manuscript={r.state['next'][0]} response={letters(r.state['next'][1])}\n"
-                    '% CODEX-REVIEW-STATE-END\n' + text)
+        text = source_text(current)
         raw = r.original[name]
         payload = (b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'') + text.encode('utf-8')
         sources[name] = {'content': base64.b64encode(payload).decode('ascii'), 'working_sha256': digest(raw)}
@@ -91,9 +79,8 @@ def record(r, spec):
     # The verified local source commit is the author's checkpoint for manual
     # edits too. Later acceptance starts from it; push failure retains this
     # local checkpoint and never permits compaction or cache cleanup.
-    r.state['accepted'] = r.snapshot({name: (r.read(name) if r.sidecar else
-                                    body(base64.b64decode(source['content'], validate=True).decode('utf-8-sig'))).encode('utf-8')
-                                    for name, source in data['sources'].items()}, 'author source checkpoint ' + commit)
+    r.state['accepted'] = r.snapshot({name: r.read(name).encode('utf-8') for name in data['sources']},
+                                     'author source checkpoint ' + commit)
     r.state['pending_backup'] = {'commit': commit, 'accepted': data['accepted'], 'manual_files': data['manual_files'], 'closed': data['closed'],
                                  'files': spec['files'], 'purpose': spec['purpose']}
     return {}, {'recorded': commit}
@@ -124,7 +111,7 @@ def compact_automatic(r):
     saved = backup.get('saved_done') or {}
     proof = saved.get('review') or {}
     commit = saved.get('commit')
-    if (not r.sidecar or r.state.get('pending_backup') or backup.get('job') or backup.get('saved_job')
+    if (r.state.get('pending_backup') or backup.get('job') or backup.get('saved_job')
             or not commit or proof.get('session') != r.state.get('session')):
         return {}, {'compacted_ids': [], 'files_deleted': False}
     if any(r.git('rev-parse', ref).decode().strip() != commit for ref in ('HEAD', 'origin/master')):
@@ -160,16 +147,13 @@ def compact_automatic(r):
         version = edit['versions'][-1]
         retain_accepted_fact(r, edit)
         edit['versions'] = []
-        for key in ('requests', 'previous_feedback', 'accepted_option', 'option_migration', 'migration_item_id'):
+        for key in ('requests', 'previous_feedback', 'accepted_option'):
             edit.pop(key, None)
         if not edit.get('accepted_fact'):
             edit.pop('anchor', None)
         edit['checkpoint'] = commit
         if not r.state.get('auto_backup_projection_frozen') and r.state.get('auto_backup_items', {}).get(id_) == version:
             r.state['auto_backup_items'].pop(id_)
-        (r.state.get('option_migration_manifest') or {}).pop(id_, None)
-    if 'option_migration_manifest' in r.state and not r.state['option_migration_manifest']:
-        r.state.pop('option_migration_manifest')
     return {}, {'compacted_ids':sorted(set(compacted + already)), 'checkpoint':commit, 'files_deleted':False}
 
 
@@ -185,80 +169,34 @@ def compact(r):
         if r.git('rev-parse', commit + ':' + name).decode().strip() != oid:
             raise Conflict('成果提交内容不一致；不精简历史。')
     edits = r.state['edits']
-    removed, minimal = [], []
-    if not r.sidecar:
-        eligible = {id_ for id_, e in edits.items() if not e['versions'] and e.get('checkpoint')
-                    and e.get('freshness') != 'needs-recheck'
-                    and not protected_feedback(e)}
-        for id_, old in saved['closed'].items():
-            edit = edits.get(id_)
-            if (edit and edit['status'] == old['status'] and edit['versions'] and edit['versions'][-1] == old['version']
-                    and edit.get('freshness') != 'needs-recheck'
-                    and not protected_feedback(edit)):
-                eligible.add(id_)
-        needed = set(edits) - eligible
-        queue = list(needed)
-        while queue:
-            for dependency in edits[queue.pop()].get('deps', []):
-                if dependency not in needed:
-                    needed.add(dependency)
-                    queue.append(dependency)
-        for id_ in eligible:
-            if id_ not in needed and not edits[id_].get('questions'):
-                del edits[id_]
-                removed.append(id_)
-            else:
-                # Keep dependency identity, not old candidate text or closed annotations.
-                if edits[id_]['versions']:
-                    retain_accepted_fact(r, edits[id_])
-                edits[id_]['versions'] = []
-                edits[id_].pop('requests', None)
-                edits[id_].pop('previous_feedback', None)
-                edits[id_].pop('accepted_option', None)
-                edits[id_].setdefault('checkpoint', commit)
-                minimal.append(id_)
-    else:
-        # Keep question and dependency identity, while releasing completed
-        # candidate and note references only after the verified checkpoint.
-        eligible = set()
-        for id_, old in saved['closed'].items():
-            edit = edits.get(id_)
-            if (edit and edit['status'] == old['status'] and edit['versions'] and edit['versions'][-1] == old['version']
-                    and edit.get('freshness') != 'needs-recheck'
-                    and not protected_feedback(edit)):
-                eligible.add(id_)
-        needed = set(edits) - eligible
-        queue = list(needed)
-        while queue:
-            for dependency in edits[queue.pop()].get('deps', []):
-                if dependency not in needed:
-                    needed.add(dependency)
-                    queue.append(dependency)
-        for id_ in eligible - needed:
-            edit = edits[id_]
-            retain_accepted_fact(r, edit)
-            edit['versions'] = []
-            edit.pop('requests', None)
-            edit.pop('previous_feedback', None)
-            edit.pop('accepted_option', None)
-            edit['checkpoint'] = commit
-            minimal.append(id_)
-    manifest = r.state.get('option_migration_manifest')
-    if manifest is not None:
-        for id_ in [*removed, *minimal]:
-            manifest.pop(id_, None)
-            if id_ in edits and not edits[id_]['versions']:
-                edits[id_].pop('option_migration', None)
-                edits[id_].pop('migration_item_id', None)
-        if not manifest:
-            r.state.pop('option_migration_manifest', None)
+    eligible = set()
+    for id_, old in saved['closed'].items():
+        edit = edits.get(id_)
+        if (edit and edit['status'] == old['status'] and edit['versions'] and edit['versions'][-1] == old['version']
+                and edit.get('freshness') != 'needs-recheck'
+                and not protected_feedback(edit)):
+            eligible.add(id_)
+    needed = set(edits) - eligible
+    queue = list(needed)
+    while queue:
+        for dependency in edits[queue.pop()].get('deps', []):
+            if dependency not in needed:
+                needed.add(dependency)
+                queue.append(dependency)
+    compacted = sorted(eligible - needed)
+    for id_ in compacted:
+        edit = edits[id_]
+        retain_accepted_fact(r, edit)
+        edit['versions'] = []
+        edit.pop('requests', None)
+        edit.pop('previous_feedback', None)
+        edit.pop('accepted_option', None)
+        edit['checkpoint'] = commit
     for id_, version in saved['accepted'].items():
         if id_ in edits and edits[id_]['versions'] and edits[id_]['versions'][-1] == version:
             edits[id_]['published_version'] = version
             edits[id_]['checkpoint'] = commit
     active = r.state['rounds'][-1]
-    if not r.sidecar:
-        active['ids'] = [id_ for id_ in active['ids'] if id_ in edits]
     r.state['rounds'] = [active]
     r.state['checkpoint'] = {'commit': commit}
     # Explicit author-reviewed backup also resolves automatic attribution blockers.
@@ -271,7 +209,7 @@ def compact(r):
     r.state.pop('auto_backup_projection_error', None)
     r.state.pop('auto_backup_projection_frozen', None)
     del r.state['pending_backup']
-    return {}, {'checkpoint': commit, 'removed_ids': sorted(removed), 'dependency_ids': sorted(minimal),
+    return {}, {'checkpoint': commit, 'compacted_ids': compacted,
                 'pending_ids': [id_ for id_, e in edits.items() if e['status'] in PENDING]}
 
 
@@ -327,7 +265,7 @@ def cleanup(r, apply=False):
     try:
         r.assert_ready()
         checkpoint = r.state.get('checkpoint')
-        if r.storage != 'files' or not checkpoint or r.state.get('pending_backup'):
+        if not checkpoint or r.state.get('pending_backup'):
             raise Conflict('没有可核对的成功推送记录；不清理缓存。')
         if any(r.git('rev-parse', ref).decode().strip() != checkpoint['commit'] for ref in ('HEAD', 'origin/master')):
             raise Conflict('HEAD、origin/master 与成功检查点不一致；不清理缓存。')

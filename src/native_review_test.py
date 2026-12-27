@@ -161,7 +161,7 @@ class NativeReview(unittest.TestCase):
         def cards(review,*args,**kwargs):
             with review.writer_lock(): stages.append('cards')
             return original_cards(review,*args,**kwargs)
-        argv=['source_review.py','--project',str(self.root),'--state','reply.tex','--git','missing-git','--apply','--expect',digest(r.raw),
+        argv=['source_review.py','--project',str(self.root),'--state','.codex-review/state.json','--git','missing-git','--apply','--expect',digest(r.raw),
               'decide','--accept',id_,'--version',version,'--return-cards']
         output=io.StringIO()
         with patch.object(sys,'argv',argv),patch.object(sys,'stdin',io.StringIO('{}')),patch.object(sys,'stdout',output), \
@@ -351,13 +351,12 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         main.write_bytes(main.read_bytes().replace(b'The model is reliable.',b'The model has changed.'))
         self.assertTrue(review().cards()['acceptance_dependencies'][dep])
 
-    def test_legacy_cards_include_raw_owner_and_accepted_dependency(self):
-        def apply(method,*args):
-            r=self.review();changed,result=getattr(r,method)(*args);r.persist(changed,digest(r.raw));return result
+    def test_cards_include_source_and_accepted_dependency(self):
+        apply = self.apply
         dep=apply('propose',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.','after':'The model is reliable.'})['id']
         r=self.review();apply('decide',[dep],[],{dep:r.state['edits'][dep]['versions'][-1]})
         item=apply('propose',{'file':'reply.tex','kind':'response','before':'Thank you.','after':'Thank you very much.','deps':[dep]})
-        packet=self.review().cards();self.assertIn(item['id'],packet['cards']);self.assertNotIn('main.tex',packet['sources'])
+        packet=self.review().cards();self.assertIn(item['id'],packet['cards']);self.assertIn('main.tex',packet['sources'])
         self.assertEqual(packet['acceptance_sources']['main.tex'],(self.root/'main.tex').read_bytes().decode('utf-8-sig'))
         self.assertEqual(packet['acceptance_sources']['reply.tex'],(self.root/'reply.tex').read_bytes().decode('utf-8-sig'))
         self.assertTrue(packet['acceptance_dependencies'][dep])
@@ -542,11 +541,11 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertFalse(result['changed']);self.assertTrue(all('freshness' not in review().state['edits'][i] for i in (b,c)))
 
     def test_inspect_distinguishes_explicit_single_option_from_legacy(self):
-        r=self.review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
-            'options':[{'label':'A','after':'The model is reliable and fast.','reason':'Clearer'}], 'fewer_options_reason':'One applicable option'});r.persist(changed,digest(r.raw))
+        item=self.apply('propose',{'file':'main.tex','kind':'manuscript','before':'The model is strong and fast.',
+            'options':[{'label':'A','after':'The model is reliable and fast.','reason':'Clearer'}], 'fewer_options_reason':'One applicable option'})
         r=self.review();self.assertTrue(r.inspect(item['id'])['explicit_options'])
         changed,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]},option='A');r.persist(changed,digest(r.raw))
-        r=self.review();changed,item=r.propose({'file':'main.tex','kind':'manuscript','before':'Unchanged context after.','after':'Revised context.'});r.persist(changed,digest(r.raw))
+        item=self.apply('propose',{'file':'main.tex','kind':'manuscript','before':'Unchanged context after.','after':'Revised context.'})
         r=self.review();self.assertFalse(r.inspect(item['id'])['explicit_options'])
         changed,_=r.decide([item['id']],[],{item['id']:r.state['edits'][item['id']]['versions'][-1]});r.persist(changed,digest(r.raw))
 
@@ -655,7 +654,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             r=self.review(); edit=r.state['edits'][id_]
             edit['previous_feedback']['requests'].append({**edit['previous_feedback']['requests'][0], 'id':'held-'+id_, 'text':'暂留', 'held':True})
             r.persist({},digest(r.raw)); r=self.review()
-            updated,_=r.decide([id_] if action=='accept' else [],[id_] if action=='reject' else [])
+            updated,_=r.decide([id_] if action=='accept' else [],[id_] if action=='reject' else [], {id_:r.state['edits'][id_]['versions'][-1]})
             r.persist(updated,digest(r.raw)); edit=self.review().state['edits'][id_]
             notes=edit.get('requests',[])+(edit.get('previous_feedback') or {}).get('requests',[])
             self.assertEqual([n['text'] for n in notes],['暂留'])
@@ -718,9 +717,6 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual(r.calls.count(('rev-parse','verified-commit:main.tex')),1)
 
     def install_sidecar(self, state):
-        owner = self.root / 'reply.tex'
-        owner.write_text(''.join(line for line in owner.read_bytes().decode('utf-8').splitlines(keepends=True)
-                                 if not line.startswith('% CODEX-REVIEW-DATA ')), encoding='utf-8', newline='')
         (self.root / '.codex-review' / 'state.json').write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
 
     def test_unavailable_host_leaves_sidecar_and_source_unchanged(self):
@@ -850,9 +846,11 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         state = dict(self.review().state, schema=3)
         sidecar = self.root / '.codex-review' / 'state.json'
         sidecar.write_text(json.dumps(state), encoding='utf-8')
-        before = (self.root / 'reply.tex').read_bytes()
-        with self.assertRaisesRegex(Conflict, '外置审核状态已存在'):
-            self.review()
+        owner = self.root / 'reply.tex'
+        before = b'% CODEX-REVIEW-DATA {}\n' + owner.read_bytes()
+        owner.write_bytes(before)
+        with self.assertRaisesRegex(Conflict, '只支持新项目'):
+            Review(self.root, 'reply.tex')
         with self.assertRaisesRegex(Conflict, '同时存在'):
             Review(self.root, '.codex-review/state.json', 'missing-git')
         self.assertEqual((self.root / 'reply.tex').read_bytes(), before)
@@ -860,7 +858,6 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         owner.write_text(''.join(line for line in owner.read_text(encoding='utf-8').splitlines(keepends=True)
                                  if not line.startswith('% CODEX-REVIEW-DATA ')), encoding='utf-8', newline='')
         routed = self.review()
-        self.assertTrue(routed.sidecar)
         self.assertEqual(routed.state_rel, '.codex-review/state.json')
 
     def test_finalize_failure_after_source_write_requires_checked_recovery(self):
@@ -1218,7 +1215,10 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
     def test_unbound_sidecar_item_remains_visible_as_conflict(self):
         id_ = self.proposal()
         sidecar = self.root / '.codex-review' / 'state.json'
-        self.install_sidecar(dict(self.review().state, schema=3))
+        state = self.review().state
+        state['blocks'] = {}
+        state['edits'][id_].pop('block_id')
+        self.install_sidecar(state)
         r = Review(self.root, '.codex-review/state.json', 'missing-git')
         data = r.inspect(id_)
         self.assertFalse(data['source_match'])
@@ -1246,10 +1246,6 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         state['edits']['6']['status'] = 'pending'
         state['edits']['6']['deps'] = ['5']
         state['next'][0] = 7
-        edit['migration_item_id'] = id_
-        edit['option_migration'] = {version:{'A':{'source':'fixture'}}}
-        state['option_migration_manifest'] = {id_:{version:['A']}}
-        state['approved_migration_rules'] = {'fixture':{'source':'fixture', 'entry_digest':'proof'}}
         state['auto_backup_projection_frozen'] = True
         protected = copy.deepcopy({i: state['edits'][i] for i in ('2','3','4','5','6')})
         state['rounds'].insert(0, copy.deepcopy(state['rounds'][0]))
@@ -1260,12 +1256,10 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r.git = lambda *args: b'fixture-commit\n'
         _, result = compact(r)
         self.assertNotIn('auto_backup_projection_frozen',r.state)
-        self.assertEqual(result['removed_ids'], [])
+        self.assertEqual(result['compacted_ids'], [id_])
+        self.assertEqual(set(r.state['edits']), set(state['edits']))
         self.assertEqual(len(r.state['rounds']), 1)
         self.assertEqual(r.state['edits'][id_]['versions'], [])
-        self.assertNotIn('option_migration', r.state['edits'][id_])
-        self.assertNotIn('option_migration_manifest', r.state)
-        self.assertEqual(r.state['approved_migration_rules']['fixture']['entry_digest'], 'proof')
         self.assertNotIn('requests', r.state['edits'][id_])
         self.assertEqual(r.state['edits'][id_]['questions'][0]['id'], 'Q1')
         self.assertEqual(r.state['edits'][id_]['checkpoint'], 'fixture-commit')
@@ -1309,7 +1303,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         from review_checkpoint import source_text
         text = ('% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-PLAN keep this author note\n'
                 '% CODEX-REVIEW-SOURCE-ONLY: accepted-content\n% CODEX-REVIEW-STATE-END\nText.\n')
-        self.assertEqual(source_text(text, sidecar=True), '% CODEX-REVIEW-PLAN keep this author note\nText.\n')
+        self.assertEqual(source_text(text), '% CODEX-REVIEW-PLAN keep this author note\nText.\n')
 
     def test_preparing_block_alone_is_not_a_source_checkpoint(self):
         from review_checkpoint import plan
@@ -1496,239 +1490,6 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             self.assertIn(question['quote'], cards['stage_sources'][question['file']])
         self.assertEqual(new.question_links([candidate_question, block_question]), [candidate_question, block_question])
         with self.assertRaises(Conflict): restore(archive,restored,'missing-git')
-
-    def test_retired_header_requires_matching_external_state_and_paper_authority(self):
-        import base64
-        from unittest.mock import patch
-        from profile_transition_check import verify
-        self.proposal(); state = dict(self.review().state, schema=3, legacy_owner='reply.tex')
-        self.install_sidecar(state)
-        owner = self.root / 'reply.tex'
-        owner.write_bytes(owner.read_bytes().replace(b'% CODEX-REVIEW-STATE-END', b'% CODEX-REVIEW-MIGRATED state=.codex-review/state.json\n% CODEX-REVIEW-STATE-END'))
-        external = self.root / '.codex-review/state.json'
-        encode = lambda raw: base64.b64encode(raw).decode('ascii')
-        plan = {'kind':'retired-review-header','owner':'reply.tex','owner_before':encode(owner.read_bytes()),
-                'checks':[{'file':'.codex-review/state.json','before':encode(external.read_bytes())}]}
-        authority = {'authority':'paper','status':'confirmed','review_owner':'.codex-review/state.json'}
-        with patch('profile_transition_check.scan', return_value=authority):
-            self.assertTrue(verify(self.root, self.root.parent, plan)['verified'])
-            bad = {**plan, 'checks':[{'file':'.codex-review/state.json','before':encode(b'old')}]}
-            with self.assertRaisesRegex(ValueError, '状态已变化'): verify(self.root, self.root.parent, bad)
-            owner.write_bytes(owner.read_bytes().replace(b'manuscript=2', b'manuscript=9'))
-            bad = {**plan, 'owner_before':encode(owner.read_bytes())}
-            with self.assertRaisesRegex(ValueError, '计数'): verify(self.root, self.root.parent, bad)
-        with patch('profile_transition_check.scan', return_value={**authority,'authority':'legacy'}):
-            owner.write_bytes(base64.b64decode(plan['owner_before']))
-            with self.assertRaisesRegex(ValueError, '权威'): verify(self.root, self.root.parent, plan)
-
-    def test_migration_preview_keeps_legacy_state_source_and_notes(self):
-        from review_migration import preview
-        id_ = self.proposal(); r = self.review(); version = r.state['edits'][id_]['versions'][-1]
-        self.apply('feedback', {'id': id_, 'version': version, 'side': 'original', 'start': 0, 'end': 3,
-                                'quote': 'The', 'text': 'Keep the note.'})
-        r = self.review(); state = r.raw; source = (self.root / 'main.tex').read_bytes()
-        packet = preview(r)
-        self.assertEqual(packet['state_sha256'], digest(state))
-        self.assertEqual(packet['counts']['notes'], 1)
-        self.assertEqual(packet['blocks'][0]['edits'][0]['id'], id_)
-        self.assertIn('The model is strong and fast.', packet['blocks'][0]['text'])
-        self.assertEqual(packet['conflicts'], [])
-        self.assertEqual(self.review().raw, state)
-        self.assertEqual((self.root / 'main.tex').read_bytes(), source)
-        self.assertFalse((self.root / '.codex-review' / 'state.json').exists())
-
-    def test_migration_preview_does_not_assign_an_ambiguous_copied_paragraph(self):
-        from review_migration import preview
-        id_ = self.proposal(); source = self.root / 'main.tex'; raw = source.read_bytes()
-        source.write_bytes(raw + raw)
-        r = self.review(); state = r.raw; before = source.read_bytes()
-        packet = preview(r)
-        self.assertEqual(packet['blocks'], [])
-        self.assertEqual(packet['conflicts'][0]['id'], id_)
-        self.assertEqual(self.review().raw, state)
-        self.assertEqual(source.read_bytes(), before)
-
-    def test_migration_preparation_preserves_identity_without_changing_sources(self):
-        from review_migration import preview, prepare, transaction
-        id_ = self.proposal(); r = self.review()
-        before = {name: (self.root / name).read_bytes() for name in ('main.tex','reply.tex')}
-        old_edit = json.loads(json.dumps(r.state['edits'][id_]))
-        packet = preview(r); prepared = prepare(r, packet)
-        edit = prepared['state']['edits'][id_]
-        self.assertEqual(edit['versions'], old_edit['versions'])
-        self.assertEqual(edit['status'], old_edit['status'])
-        self.assertEqual(edit['block_id'], packet['blocks'][0]['block_id'])
-        self.assertIn(b'% TS-BLOCK-BEGIN', prepared['sources']['main.tex'])
-        self.assertNotIn(b'% CODEX-REVIEW-DATA ', prepared['sources']['reply.tex'])
-        self.assertIn(b'% CODEX-REVIEW-MIGRATED ', prepared['sources']['reply.tex'])
-        self.assertEqual({name: (self.root / name).read_bytes() for name in before},before)
-        self.assertEqual(r.raw, (self.root / 'reply.tex').read_bytes())
-        self.assertFalse((self.root / '.codex-review' / 'state.json').exists())
-        staged = transaction(r, packet)
-        self.assertEqual(len(staged['commit']), 64)
-        self.assertEqual(len(staged['plan']), 64)
-        self.assertEqual({name: (self.root / name).read_bytes() for name in before},before)
-
-    def test_migration_conflicts_reject_all_paths_before_host_or_write(self):
-        from unittest.mock import patch
-        from review_migration import preview, prepare, transaction, apply
-        id_ = self.proposal(); r = self.review(); version = r.state['edits'][id_]['versions'][-1]
-        self.apply('feedback', {'id':id_, 'version':version, 'side':'original', 'start':0,
-                                'end':3, 'quote':'The', 'text':'Protect this note.'})
-        source = self.root / 'main.tex'
-        source.write_text(source.read_text(encoding='utf-8').replace('The model is strong and fast.',
-                                                                      'Author changed this sentence.'), encoding='utf-8')
-        r = self.review(); packet = preview(r)
-        self.assertEqual([row['id'] for row in packet['conflicts']], [id_])
-        paths = [source, self.root / 'reply.tex']
-        before = {path:path.read_bytes() for path in paths}
-        objects = {path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}
-        for method in (prepare, transaction, apply):
-            with patch('review_host_client.HostSession', side_effect=AssertionError('host must not be contacted')):
-                with self.assertRaisesRegex(Conflict, '未解决冲突'):
-                    method(r, packet)
-        with patch('review_host_client.HostSession', side_effect=AssertionError('host must not be contacted')):
-            with self.assertRaisesRegex(Conflict, '未解决冲突'):
-                apply(r, {**packet, 'conflicts':[]})
-        self.assertEqual({path:path.read_bytes() for path in paths}, before)
-        self.assertEqual({path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}, objects)
-        self.assertFalse((self.root / '.codex-review' / 'state.json').exists())
-        self.assertEqual(self.review().state['schema'], 2)
-        self.assertEqual(self.review().state['edits'][id_]['requests'][0]['text'], 'Protect this note.')
-        support = self.root / 'isolated-support'; support.mkdir()
-        (support / 'sitecustomize.py').write_text(
-            'import review_host_client\nclass Blocked:\n def __init__(self,*a,**k): raise AssertionError("host forbidden")\nreview_host_client.HostSession=Blocked\n', encoding='utf-8')
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(support), str(Path(__file__).parent))))
-        command = [sys.executable, '-B', '-X', 'utf8', str(Path(__file__).with_name('source_review.py')),
-                   '--project', str(self.root), '--state', 'reply.tex', '--apply', 'migrate-state']
-        result = subprocess.run(command, input=json.dumps(packet, ensure_ascii=False).encode('utf-8'),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('未解决冲突', result.stderr.decode('utf-8'))
-        self.assertNotIn('host forbidden', result.stderr.decode('utf-8'))
-        self.assertEqual({path:path.read_bytes() for path in paths}, before)
-        self.assertEqual({path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}, objects)
-
-    def test_migration_overlapping_blocks_rejects_complete_transaction(self):
-        from unittest.mock import patch
-        from review_migration import preview, prepare, transaction, apply
-        source = self.root / 'main.tex'
-        source.write_bytes(('\\documentclass{article}\n\\begin{document}\nIntroductory prose.\n'
-                            '\\section{Heading} First detail.\nClosing prose.\n\\end{document}\n').encode('utf-8'))
-        for before, after in [('Introductory prose.\n\\section{Heading}', 'Revised introduction.'), ('First detail.', 'Revised detail.')]:
-            self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':before, 'after':after})
-        r = self.review(); packet = preview(r)
-        self.assertEqual({row['id'] for row in packet['conflicts']}, {'1', '2'})
-        before = {path:path.read_bytes() for path in (source, self.root / 'reply.tex')}
-        objects = {path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}
-        for method in (prepare, transaction, apply):
-            with patch('review_host_client.HostSession', side_effect=AssertionError('host must not be contacted')):
-                with self.assertRaisesRegex(Conflict, '未解决冲突'):
-                    method(r, packet)
-        self.assertEqual({path:path.read_bytes() for path in before}, before)
-        self.assertEqual({path.name:path.read_bytes() for path in (self.root / '.codex-review' / 'objects').iterdir()}, objects)
-        self.assertEqual(self.review().state['schema'], 2)
-        self.assertFalse((self.root / '.codex-review' / 'state.json').exists())
-
-    def test_migration_keeps_exact_adjacent_line_items(self):
-        from review_migration import preview, prepare
-        source = self.root / 'main.tex'
-        source.write_text('\\documentclass{article}\n\\begin{document}\nFirst sentence.\n'
-                          '\\section{Heading} Second sentence.\nThird sentence.\n\\end{document}\n', encoding='utf-8')
-        one = self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'First sentence.',
-                                     'after':'First improved.'})['id']
-        two = self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'Second sentence.',
-                                     'after':'Second improved.'})['id']
-        r = self.review(); packet = preview(r)
-        self.assertEqual(packet['conflicts'], [])
-        prepared = prepare(r, packet)
-        self.assertEqual(set(prepared['state']['edits']), {one, two})
-        self.assertNotEqual(prepared['state']['edits'][one]['block_id'], prepared['state']['edits'][two]['block_id'])
-        self.assertIn(b'First sentence.', prepared['sources']['main.tex'])
-        self.assertIn(b'Second sentence.', prepared['sources']['main.tex'])
-        for name, raw in prepared['sources'].items():
-            (self.root / name).write_bytes(raw)
-        (self.root / '.codex-review' / 'state.json').write_bytes(prepared['state_raw'])
-        current = Review(self.root, '.codex-review/state.json', 'missing-git')
-        version_one = current.state['edits'][one]['versions'][-1]
-        version_two = current.state['edits'][two]['versions'][-1]
-        updated, _ = current.decide([one], [], {one:version_one})
-        current.persist(updated, digest(current.raw))
-        current = Review(self.root, '.codex-review/state.json', 'missing-git')
-        self.assertEqual(current.state['edits'][two]['versions'][-1], version_two)
-        self.assertTrue(current.inspect(two, source=True)['source_match'])
-
-    def test_migration_keeps_inline_insertion_offset(self):
-        from review_migration import preview, prepare
-        source = self.root / 'main.tex'
-        source.write_bytes(b'\\documentclass{article}\n\\begin{document}\nBefore insertion after.\n\\end{document}\n')
-        id_ = self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'',
-                                    'left':'Before ', 'right':'insertion after.', 'after':'new '})['id']
-        r = self.review(); packet = preview(r)
-        self.assertEqual(packet['conflicts'], [])
-        block = next(block for block in packet['blocks'] if block['edits'][0]['id'] == id_)
-        self.assertEqual(block['kind'], 'paragraph')
-        self.assertEqual(block['edits'][0]['start'], block['edits'][0]['end'])
-        prepared = prepare(r, packet)
-        anchor = prepared['state']['edits'][id_]['anchor']
-        self.assertEqual(anchor['start'], len('Before '))
-        self.assertEqual(anchor['start'], anchor['end'])
-
-    def test_migration_shared_line_accept_preserves_other_item(self):
-        from review_migration import preview, prepare
-        source = self.root / 'main.tex'
-        source.write_bytes(b'\\documentclass{article}\n\\begin{document}\nAlpha is clear. Beta is precise.\n\\end{document}\n')
-        one = self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'Alpha is clear.', 'after':'Alpha is clearer.'})['id']
-        two = self.apply('propose', {'file':'main.tex', 'kind':'manuscript', 'before':'Beta is precise.', 'after':'Beta is more precise.'})['id']
-        r = self.review(); packet = preview(r)
-        self.assertEqual(packet['conflicts'], [])
-        prepared = prepare(r, packet)
-        self.assertEqual(prepared['state']['edits'][one]['block_id'], prepared['state']['edits'][two]['block_id'])
-        for name, raw in prepared['sources'].items(): (self.root / name).write_bytes(raw)
-        (self.root / '.codex-review' / 'state.json').write_bytes(prepared['state_raw'])
-        r = Review(self.root, '.codex-review/state.json', 'missing-git')
-        first = r.state['edits'][one]['versions'][-1]; second = r.state['edits'][two]['versions'][-1]
-        updated, _ = r.decide([one], [], {one:first}); r.persist(updated, digest(r.raw))
-        r = Review(self.root, '.codex-review/state.json', 'missing-git')
-        self.assertEqual(r.state['edits'][two]['versions'][-1], second)
-        self.assertTrue(r.inspect(two, source=True)['source_match'])
-
-    def test_migration_refuses_stale_preview_and_existing_sidecar(self):
-        from review_migration import preview, prepare
-        self.proposal(); r = self.review(); packet = preview(r)
-        source = self.root/'main.tex'; original = source.read_bytes()
-        source.write_bytes(original + b'% author change\n')
-        with self.assertRaisesRegex(Conflict, '预览|变化'):
-            prepare(self.review(), packet)
-        source.write_bytes(original)
-        state = self.root/'.codex-review'/'state.json'; state.write_bytes(b'{"existing":true}')
-        with self.assertRaisesRegex(Conflict, '已存在'):
-            prepare(r, packet)
-        self.assertEqual(state.read_bytes(),b'{"existing":true}')
-
-    def test_migration_recovery_reconstructs_plan_after_old_data_is_removed(self):
-        import base64
-        from review_migration import preview, transaction, recovery_preview, _recovery_plan
-        self.proposal(); r = self.review(); staged = transaction(r,preview(r))
-        wrapper = json.loads((self.root/'.codex-review'/'objects'/(staged['plan']+'.json')).read_bytes())
-        plan = json.loads(base64.b64decode(wrapper['files']['migration-plan']))
-        decode = lambda value: base64.b64decode(value,validate=True)
-        for file in plan['files']:
-            (self.root/file['file']).write_bytes(decode(file['after']))
-        (self.root/plan['owner']).write_bytes(decode(plan['owner_after']))
-        (self.root/'.codex-review'/'state.json').write_bytes(decode(plan['state_pending']))
-        info = recovery_preview(self.root)
-        self.assertEqual(info['commit'], staged['commit'])
-        plan_id, _ = _recovery_plan(self.root, info)
-        self.assertEqual(plan_id,staged['plan'])
-
-    def test_migration_preview_reports_real_offsets_in_legacy_owner(self):
-        from review_migration import preview
-        id_ = self.apply('propose', {'file':'reply.tex', 'kind':'response', 'before':'Thank you.', 'after':'We thank the reviewer.'})['id']
-        r = self.review(); packet = preview(r)
-        block = next(row for row in packet['blocks'] if row['edits'][0]['id'] == id_)
-        owner = (self.root / 'reply.tex').read_bytes().decode('utf-8')
-        self.assertEqual(owner[block['source_start']:block['source_end']], block['text'])
 
     def test_explicit_block_source_save_preserves_candidate(self):
         sidecar = self.root / '.codex-review' / 'state.json'
@@ -2495,7 +2256,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         point = before.index('The model')
         self.apply('decide', list(reversed(ids)), [])
         self.assertEqual(self.review().read('main.tex'), before[:point] +
-            'Variables.\n' + r'\[x=1\]' + '\nQuote.\nTitle.\n' + before[point:])
+            ('Variables.\n' + r'\[x=1\]' + '\nQuote.\nTitle.\n' ).replace('\n', '\r\n' if '\r\n' in before else '\n') + before[point:])
 
     def test_relocation_preserves_version_notes_and_long_unique_context(self):
         id_ = self.proposal()
@@ -2509,13 +2270,13 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         r = self.review()
         self.assertFalse(r.inspect(id_)['source_match'])
         point = source.index('The model')
-        self.apply('relocate', id_, version, {'before': 'The model is strong and fast.',
-            'left': source[:point], 'right': source[point+len('The model is strong and fast.'):]})
+        self.apply('reassociate_block', {'file':'main.tex','block_id':edit['block_id'],'start':point,
+            'end':source.index('\n',point)+1,'source_revision':r.source_digest(source)})
         repaired = self.review()
         self.assertTrue(repaired.inspect(id_)['source_match'])
         self.assertEqual(repaired.state['edits'][id_]['versions'], edit['versions'])
         self.assertEqual(repaired.state['edits'][id_]['requests'], edit['requests'])
-        self.assertGreater(len(repaired.anchor_context(repaired.state['edits'][id_], {})['left']), 120)
+        self.assertEqual(repaired.inspect(id_, source=True)['source']['start'], point)
 
     def test_batch_stale_item_saves_no_subset_or_source(self):
         ids = self.insertions()
@@ -2567,7 +2328,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             self.apply('propose', {'file':'main.tex','kind':'manuscript','before':f'Item {i} original.',
                 'options':[{'label':l,'after':f'Item {i} choice {l}.','reason':'Explicit choice'} for l in 'ABC']})
         common = [sys.executable,'-X','utf8',str(Path(__file__).with_name('source_review.py')),
-                  '--project',str(self.root),'--state','reply.tex']
+                  '--project',str(self.root),'--state','.codex-review/state.json']
         def call(args):
             process = subprocess.run([*common,*args],capture_output=True,text=True,encoding='utf-8')
             self.assertEqual(process.returncode,0,process.stderr)
@@ -2604,11 +2365,12 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.apply('begin', 'round-1', ['main.tex', 'reply.tex'])
 
     def review(self):
-        return Review(self.root, 'reply.tex', 'this-git-executable-does-not-exist')
+        return Review(self.root, '.codex-review/state.json', 'this-git-executable-does-not-exist', initialize=True)
 
     def apply(self, method, *args):
         review = self.review()
-        updated, result = getattr(review, method)(*args)
+        from review_host_test_support import fixture_operation
+        updated, result = fixture_operation(review, method, *args)
         review.persist(updated, digest(review.raw))
         return result
 
@@ -2808,15 +2570,15 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         id_ = self.proposal(); data = self.review().inspect(id_)
         (self.root / 'questions.txt').write_text('A precise original question.\n', encoding='utf-8')
         spec = {'questions': [{'id': 'R1-Q3', 'file': 'questions.txt', 'quote': 'A precise original question.'}]}
-        owner = (self.root / 'reply.tex').read_bytes()
+        owner = (self.root / '.codex-review/state.json').read_bytes()
         command = [sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')),
-                   '--project', str(self.root), '--state', 'reply.tex']
+                   '--project', str(self.root), '--state', '.codex-review/state.json']
         suffix = ['link-questions', '--id', id_, '--version', data['version']]
         run = lambda options: subprocess.run(command + options + suffix, input=json.dumps(spec).encode('utf-8'), capture_output=True)
         result = run([])
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
         self.assertFalse(json.loads(result.stdout)['applied'])
-        self.assertEqual((self.root / 'reply.tex').read_bytes(), owner)
+        self.assertEqual((self.root / '.codex-review/state.json').read_bytes(), owner)
         result = run(['--apply', '--expect', '0' * 64])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Stale', result.stderr.decode('utf-8'))
@@ -2824,7 +2586,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             result = run(['--apply', '--expect', digest(owner)])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('审核写入', result.stderr.decode('utf-8'))
-        self.assertEqual((self.root / 'reply.tex').read_bytes(), owner)
+        self.assertEqual((self.root / '.codex-review/state.json').read_bytes(), owner)
         result = run(['--apply', '--expect', digest(owner)])
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
         self.assertEqual(self.review().state['edits'][id_]['questions'], spec['questions'])
@@ -2891,11 +2653,11 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         before = {name: (self.root / name).read_bytes() for name in ('main.tex', 'reply.tex')}
         objects = sorted(p.name for p in (self.root / '.codex-review/objects').iterdir())
         result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')),
-                                 '--project', str(self.root), '--state', 'reply.tex', 'cards'], capture_output=True)
+                                 '--project', str(self.root), '--state', '.codex-review/state.json', 'cards'], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
         packet = json.loads(result.stdout.decode('utf-8'))
         self.assertEqual(set(packet['cards']), {first, second})
-        self.assertEqual(set(packet['sources']), {'main.tex'})
+        self.assertEqual(set(packet['sources']), {'main.tex','reply.tex'})
         self.assertEqual(packet['sources']['main.tex'], before['main.tex'].decode('utf-8-sig'))
         for id_, card in packet['cards'].items():
             expected = self.review().inspect(id_, source=True)
@@ -2952,7 +2714,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         review = self.review()
         versions = {id_: review.state['edits'][id_]['versions'][-1] for id_ in (first, second)}
         argv = [sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')),
-                '--project', str(self.root), '--state', 'reply.tex', '--apply', '--expect', digest(review.raw),
+                '--project', str(self.root), '--state', '.codex-review/state.json', '--apply', '--expect', digest(review.raw),
                 'decide', '--accept', first, '--version', versions[first], '--return-cards']
         result = subprocess.run(argv, input=json.dumps({'reuse':versions}).encode('utf-8'), capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
@@ -2979,7 +2741,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual((self.root / 'main.tex').read_bytes(), old)
         self.apply('decide', [id_], [])
         self.assertIn('The model is reliable and fast.', (self.root / 'main.tex').read_text(encoding='utf-8'))
-        self.assertEqual(self.review().state['schema'], 2)
+        self.assertEqual(self.review().state['schema'], 3)
         self.assertFalse((self.root / '.git').exists())
         self.assertTrue((self.root / '.codex-review/objects').is_dir())
 
@@ -2994,8 +2756,8 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         spec = {'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.',
                 'options': [{'label': 'A', 'after': 'The model is reliable and fast.', 'reason': '测试'}], 'fewer_options_reason': '隔离测试', 'deferred': False}
         result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')),
-                                 '--project', str(self.root), '--state', 'reply.tex', '--apply',
-                                 '--expect', digest(state), 'propose-options'], input=json.dumps(spec).encode('utf-8'), capture_output=True)
+                                 '--project', str(self.root), '--state', '.codex-review/state.json', '--apply',
+                                 '--expect', digest(self.review().raw), 'propose-options'], input=json.dumps(spec).encode('utf-8'), capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('deferred=true', result.stderr.decode('utf-8'))
         self.assertEqual((self.root / 'main.tex').read_bytes(), source)
@@ -3026,8 +2788,6 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual(id_, '1')
         with self.assertRaisesRegex(Conflict, '修订范围过大'):
             self.apply('propose', {'after': bad_candidates[0]}, id_)
-        with self.assertRaisesRegex(Conflict, '旧独立差异窗口已停用'):
-            self.review().view(id_, 'must-not-launch-code')
 
     def test_standalone_equation_and_local_plan_keep_independent_review_ids(self):
         main = self.root / 'main.tex'
@@ -3038,7 +2798,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         equation = text[text.index('\\begin{equation}'):text.index('\\end{equation}') + len('\\end{equation}')]
         self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': equation, 'after': equation.replace('x&=1', 'x&=3')})
         self.apply('propose', {'file': 'main.tex', 'kind': 'manuscript', 'before': 'The model is strong and fast.',
-                              'after': '% CODEX-PARAGRAPH-PLAN-BEGIN\n% 中文逻辑，不在正文显示。\n% CODEX-PARAGRAPH-PLAN-END\nThe model is reliable and fast.'})
+                              'after': '% 中文逻辑，不在正文显示。\nThe model is reliable and fast.'})
         self.apply('decide', ['2'], [])
         self.assertIn('The model is reliable and fast.', main.read_text(encoding='utf-8'))
         self.assertIn('x&=1', main.read_text(encoding='utf-8'))
@@ -3080,7 +2840,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
                 self.apply('decide', [id_], [], {id_: data['version']}, 'B')
                 r = self.review()
                 self.assertEqual(r.state['edits'][id_]['accepted_option'], 'B')
-                self.assertEqual(r.contents(r.state['accepted'], rel), body(changed).replace(before, options[1]['after']))
+                self.assertEqual(r.contents(r.state['accepted'], rel), changed.replace(before, options[1]['after']))
                 self.assertEqual(body(source.read_text(encoding='utf-8')), body(changed).replace(before, options[1]['after']))
 
     def test_unique_live_source_acceptance_does_not_require_an_old_projection_match(self):
@@ -3138,7 +2898,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertNotIn(latest, projection)
         # Exercise the public CLI, which takes the shared writer lock and rereads.
         result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('source_review.py')),
-            '--project', str(self.root), '--state', 'reply.tex', '--apply', '--expect', digest(r.raw),
+            '--project', str(self.root), '--state', '.codex-review/state.json', '--apply', '--expect', digest(r.raw),
             'decide', '--accept', id_, '--version', r.state['edits'][id_]['versions'][-1], '--option', 'A'], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
         fresh = self.review()
@@ -3151,7 +2911,7 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.assertEqual(fresh.state['edits'][id_]['deps'], [first])
         self.assertEqual(fresh.state['edits'][id_]['accepted_option'], 'A')
 
-    def test_changed_projection_requires_unique_boundaries_and_current_batch_provenance(self):
+    def test_projection_and_live_source_must_match_the_registered_block(self):
         from unittest.mock import patch
         source = self.root / 'main.tex'
         left, right = 'L' * 120, 'R' * 120
@@ -3173,12 +2933,12 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
                 with patch.object(r, 'payload', return_value=payload):
                     if case == 'changed-live-source':
                         with self.assertRaisesRegex(Conflict, '当前正文失配.*' + id_ + '.*main.tex'):
-                            r.decide([id_], [])
+                            r.decide([id_], [], {id_:r.state['edits'][id_]['versions'][-1]})
                     else:
                         with self.assertRaises(Conflict):
-                            r.projection_span(r.contents(old_projection, 'main.tex'), payload)
+                            r.locate_edit(r.contents(old_projection, 'main.tex'), r.state['edits'][id_], payload)
                 self.assertEqual(source.read_bytes(), old_source)
-                self.assertEqual((self.root / 'reply.tex').read_bytes(), old_state)
+                self.assertEqual(self.review().raw, old_state)
                 self.assertEqual(r.state['accepted'], old_projection)
                 self.assertEqual(r.state['edits'][id_]['status'], 'pending')
 
@@ -3190,33 +2950,14 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
             'before': 'Thank you.', 'after': 'Thank you for the suggestion.'})['id']
         owner = self.root / 'reply.tex'
         saved_owner = owner.read_bytes()
-        for phase in ['live', 'projection']:
-            with self.subTest(phase=phase):
-                owner.write_bytes(saved_owner)
-                if phase == 'projection':
-                    owner.write_bytes(saved_owner.replace(b'Thank you.', b'Thank you for the suggestion.'))
-                if phase == 'live':
-                    owner.write_text(owner.read_text(encoding='utf-8').replace('Thank you.', 'Author changed the reply.'), encoding='utf-8', newline='')
-                r = self.review()
-                if phase == 'projection':
-                    r.state['edits'][second]['deferred'] = False  # Existing inline legacy path still uses its projection.
-                state, source_bytes, owner_bytes = copy.deepcopy(r.state), (self.root / 'main.tex').read_bytes(), owner.read_bytes()
-                payload = r.payload
-                contents = r.contents
-                def older_projection(commit, rel):
-                    text = contents(commit, rel)
-                    return text.replace('Thank you.', 'Earlier reply.') if phase == 'projection' and commit == state['accepted'] and rel == 'reply.tex' else text
-                def without_origin(edit):
-                    item = payload(edit)
-                    if edit['file'] == 'reply.tex':
-                        item.pop('batch', None)
-                    return item
-                with patch.object(r, 'payload', side_effect=without_origin), patch.object(r, 'contents', side_effect=older_projection):
-                    with self.assertRaisesRegex(Conflict, '当前正文失配' if phase == 'live' else '已接收投影失配'):
-                        r.decide([first, second], [])
-                self.assertEqual(r.state, state)
-                self.assertEqual((self.root / 'main.tex').read_bytes(), source_bytes)
-                self.assertEqual(owner.read_bytes(), owner_bytes)
+        owner.write_bytes(saved_owner.replace(b'Thank you.', b'Author changed the reply.'))
+        r = self.review()
+        state, source_bytes, owner_bytes = copy.deepcopy(r.state), (self.root / 'main.tex').read_bytes(), owner.read_bytes()
+        with self.assertRaisesRegex(Conflict, '当前正文失配'):
+            r.decide([first, second], [], {i:r.state['edits'][i]['versions'][-1] for i in (first, second)})
+        self.assertEqual(r.state, state)
+        self.assertEqual((self.root / 'main.tex').read_bytes(), source_bytes)
+        self.assertEqual(owner.read_bytes(), owner_bytes)
 
     def test_state_owner_offsets_include_header_and_unicode(self):
         self.apply('propose', {'file': 'reply.tex', 'kind': 'response', 'before': 'Thank you.', 'after': 'Thank you for the suggestion.', 'deferred': True})
@@ -3226,27 +2967,6 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.apply('decide', ['a'], [])
         self.assertIn('Thank you for the suggestion.', (self.root / 'reply.tex').read_text(encoding='utf-8'))
 
-    def test_legacy_objects_migrate_once_and_keep_ids_notes_and_original(self):
-        git = os.environ['SOURCE_REVIEW_GIT']
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
-        for args in [['init', '-b', 'master'], ['config', 'user.name', 'Migration fixture'], ['config', 'user.email', 'fixture@example.invalid']]:
-            subprocess.run([git, '-C', str(self.root), *args], env=env, capture_output=True, check=True)
-        # A separate legacy owner avoids changing or reusing the native session.
-        owner = self.root / 'legacy.tex'
-        owner.write_text('% CODEX-REVIEW-STATE-BEGIN\n% CODEX-REVIEW-NEXT manuscript=1 response=a\n% CODEX-REVIEW-STATE-END\nOriginal legacy sentence.\n', encoding='utf-8')
-        def legacy_apply(method, *args):
-            review = Review(self.root, 'legacy.tex', git, storage='git')
-            updated, result = getattr(review, method)(*args); review.persist(updated, digest(review.raw)); return result
-        legacy_apply('begin', 'legacy-round', ['legacy.tex'])
-        legacy_apply('propose', {'file': 'legacy.tex', 'kind': 'response', 'before': 'Original legacy sentence.', 'after': 'Revised legacy sentence.'})
-        review = Review(self.root, 'legacy.tex', git)
-        updated, result = review.migrate_storage(True); review.persist(updated, digest(review.raw))
-        restored = Review(self.root, 'legacy.tex', 'missing-git')
-        self.assertEqual(restored.state['schema'], 2)
-        self.assertTrue(restored.state['edits']['a']['deferred'])
-        self.assertIn('Original legacy sentence.', body(owner.read_text(encoding='utf-8')))
-        self.assertEqual(restored.inspect('a')['candidate'], 'Revised legacy sentence.')
-
     def test_private_backup_restore_and_acceptance_do_not_need_git(self):
         from review_archive import backup, restore
         id_ = self.proposal()
@@ -3254,14 +2974,14 @@ applyTransaction(vscode,registry,root,1,sha,commit).then(()=>process.exit(3),e=>
         self.apply('feedback', {'id': id_, 'version': data['version'], 'side': 'original', 'start': 13, 'end': 19,
                                 'quote': 'strong', 'text': '保留原词的批注。'})
         archive = self.root.parent / (self.root.name + '.zip')
-        result = backup(self.root, 'reply.tex', archive, 'missing-git')
+        result = backup(self.root, '.codex-review/state.json', archive, 'missing-git')
         self.assertFalse(result['git_required'])
         dest = self.root.parent / (self.root.name + '-restored')
         restore(archive, dest, 'missing-git')
-        review = Review(dest, 'reply.tex', 'missing-git')
+        review = Review(dest, '.codex-review/state.json', 'missing-git')
         self.assertEqual(review.inspect('1')['candidate'], data['candidate'])
         self.assertEqual(review.state['edits']['1']['requests'][0]['text'], '保留原词的批注。')
-        updated, _ = review.decide(['1'], [])
+        updated, _ = review.decide(['1'], [], {'1':data['version']})
         review.persist(updated, digest(review.raw))
         self.assertIn('reliable', (dest / 'main.tex').read_text(encoding='utf-8'))
         self.assertFalse((dest / '.git').exists())

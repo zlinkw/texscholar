@@ -19,7 +19,7 @@ from contextlib import nullcontext, contextmanager, ExitStack
 from threading import Event, Lock, Thread
 from types import MappingProxyType
 
-from source_review import Review, PENDING, Conflict, WriterBusy, body, locate, digest, writer_lock_at, read_snapshot_bytes
+from source_review import Review, PENDING, Conflict, WriterBusy, body, digest, writer_lock_at, read_snapshot_bytes
 from review_excerpts import resolve as resolve_excerpts
 
 ASSETS = {'.tex', '.bib', '.cls', '.sty', '.bst', '.bbx', '.cbx', '.cfg', '.def', '.fd',
@@ -1082,9 +1082,9 @@ class ReviewLayout:
                        for a, b, ids, option in self.ranges]
 
 
-def reverse_source_map(original, rendered, anchors=(), preserve_header=False):
+def reverse_source_map(original, rendered, anchors=()):
     """Map derived TeX lines back to source, never to a disposable review copy."""
-    source = (original if preserve_header else body(original)).replace('\r\n', '\n')
+    source = original.replace('\r\n', '\n')
     before, after = source.splitlines(), rendered.splitlines()
     lines = [1] * len(after)
     for kind, a, b, x, y in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
@@ -1121,7 +1121,6 @@ class FormalSource:
         self.state_rel = state
         self.state_path = self.repo / '.codex-review' / 'state.json'
         self.state = {'edits': {}}
-        self.sidecar = True
         self.git_exe = git
         self.env = {key:value for key,value in os.environ.items() if not key.upper().startswith('GIT_')}
         self.env['GIT_OPTIONAL_LOCKS'] = '0'
@@ -1190,8 +1189,7 @@ def _preview(review, document, id_, version, latexdiff, latexmk, differences, st
 
 def _project_options(review, edit, item, label):
     options = item.get('options', [{'label': 'A', 'after': item['after'], 'reason': ''}])
-    return (review.option_effect(edit, item, edit['versions'][-1], label),
-            [review.option_view(edit, item, edit['versions'][-1], option) for option in options])
+    return review.option(item, label)['after'], options
 
 
 def snapshot_assets(repo):
@@ -1293,14 +1291,14 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                 previous_diff = previous
     # Compare the actual snapshot inputs, not the owner's changing notes/history.
     # The renderer version and tool commands invalidate reuse after upgrades.
-    normalized_files = {rel: (formal_source(raw) if source_only else (raw.decode('utf-8-sig') if review.sidecar else body(raw.decode('utf-8-sig'))).encode('utf-8')) if rel.suffix.lower() == '.tex' else raw
+    normalized_files = {rel: (formal_source(raw) if source_only else raw.decode('utf-8-sig').encode('utf-8')) if rel.suffix.lower() == '.tex' else raw
                         for rel, raw in files.items()}
     render_scope = source_graph(relative, files)
     from chapter_index import ChapterIndex
     chapters = review.chapter_index if isinstance(review, Review) else ChapterIndex()
     for rel in render_scope:
         source = files[rel].decode('utf-8-sig')
-        chapters.update(rel.as_posix(), source if review.sidecar else body(source))
+        chapters.update(rel.as_posix(), source)
     # Keep the conservative existing graph as well: dynamic TeX can use files
     # that cannot be represented as a resolved literal include occurrence.
     occurrences = chapters.occurrences(relative.as_posix())
@@ -1359,7 +1357,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
                     item['comparison_options'] = visible_options
                 text = files[Path(edit['file'])].decode('utf-8-sig')
                 try:
-                    positions[item_id] = current.locate_edit(text if current.sidecar else body(text), edit)
+                    positions[item_id] = current.locate_edit(text, edit)
                 except Conflict as error:
                     if item_id == id_:
                         context.update(stage='候选定位', file=edit['file'], id=item_id)
@@ -1416,7 +1414,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             raw = files[rel]
             current = (review.repo / rel).read_bytes()
             if rel.suffix.lower() == '.tex':
-                normalize = formal_source if source_only else (lambda value: (value.decode('utf-8-sig') if review.sidecar else body(value.decode('utf-8-sig'))).encode('utf-8'))
+                normalize = formal_source if source_only else (lambda value: value.decode('utf-8-sig').encode('utf-8'))
                 current, raw = normalize(current), normalize(raw)
             if current != raw:
                 raise ValueError('编译期间源码发生变化：' + rel.as_posix() + '；此旧任务未替换 PDF。')
@@ -1611,8 +1609,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         maintenance = snapshot / '.codex-review/excerpts.tex'
         maintenance.parent.mkdir(parents=True, exist_ok=True)
         maintenance.write_text(''.join(external_excerpts), encoding='utf-8', newline='')
-    main_raw = files[relative].decode('utf-8-sig')
-    main_text = main_raw if review.sidecar else body(main_raw)
+    main_text = files[relative].decode('utf-8-sig')
     preamble, marker, _ = main_text.partition(r'\begin{document}')
     if not marker:
         raise ValueError('所选文件不是可编译主文档。')
@@ -1638,8 +1635,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
     layouts, projection_lines, boundaries = {}, {}, set()
     for rel, edits in grouped.items():
         context.update(file=rel.as_posix(), id=','.join(e['id'] for e in edits))
-        live_raw = files[rel].decode('utf-8-sig')
-        live = live_raw if review.sidecar else body(live_raw)
+        live = files[rel].decode('utf-8-sig')
         if overlay:
             projection = [dict(edit) for edit in edits]
         original = live
@@ -1659,7 +1655,7 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         preamble_code = visible_tex(preamble)
         for edit in sorted(edits, key=lambda e: e['start']):
             slot = False
-            if review.sidecar and edit['start'] == edit['end']:
+            if edit['start'] == edit['end']:
                 row = review.block_row(original, rel.as_posix(), review.state['edits'][edit['id']]['block_id'])
                 slot = row['kind'] == 'slot' and row['start'] == row['end'] == edit['start']
                 # A separately declared, argument-free command on its own line
@@ -1917,9 +1913,8 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
         if overlay:
             projected_sources.append(content.replace('\r\n', '\n'))
         original = files[rel].decode('utf-8-sig')
-        source_for_offsets = original if review.sidecar else body(original)
         if rel.as_posix() not in chapters.files:
-            chapters.update(rel.as_posix(), source_for_offsets)
+            chapters.update(rel.as_posix(), original)
         anchors = {edit['id']: chapters.line_at(rel.as_posix(), edit['live_start']) for edit in grouped.get(rel, [])}
         layout_ranges = layouts[rel].ranges if rel in layouts else ()
         ranges = [(a, b, min(anchors[i] for i in ids)) for a, b, ids, _ in layout_ranges]
@@ -1927,9 +1922,9 @@ def _render(review, document, id_, version, latexdiff, latexmk, differences, sty
             numbers = projection_lines[rel]
             if rel == relative and excerpt_files:
                 numbers.insert(line_breaks(reviewed_header), numbers[line_breaks(reviewed_header)])
-            mapping = {'source_digest': digest(source_for_offsets.replace('\r\n', '\n').encode('utf-8')), 'lines': numbers}
+            mapping = {'source_digest': digest(original.replace('\r\n', '\n').encode('utf-8')), 'lines': numbers}
         else:
-            mapping = reverse_source_map(original, content, ranges, review.sidecar)
+            mapping = reverse_source_map(original, content, ranges)
         review_lines = {}
         rows = content.splitlines()
         for first, stop, ids, options in layout_ranges:

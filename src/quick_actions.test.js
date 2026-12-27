@@ -8,7 +8,7 @@ const {activate, ACTIONS} = require('./quick_actions');
 test('full activation registers sidebar targets while background discovery is pending', async () => {
     const calls=[], errors=[], modules=new Map(); let reject;
     const pending=new Promise((_,r)=>{reject=r;});
-    const inline={headerSettled(){},pdfReview(){},warmPDFPages(){},watchPDFTranslations(){},closedPDFItems(){}};
+    const inline={pdfReview(){},warmPDFPages(){},watchPDFTranslations(){},closedPDFItems(){}};
     let bound;
     const host={onHeaderSettled:()=>()=>{},close:async()=>{}};
     const module={exports:{}};
@@ -51,7 +51,7 @@ test('activity bar actions route only to registered features while keeping the e
     assert.equal(new Set(actionIds).size,actionIds.length,'each sidebar action appears once');
     for (const command of [
         'localLatex.prepareReviewBlock','localLatex.jumpQuestion','localLatex.openPluginSettings',
-        'localLatex.resolveReviewHost','localLatex.migrateReviewState','localLatex.recoverReviewMigration','localLatex.confirmFileRoles',
+        'localLatex.resolveReviewHost','localLatex.confirmFileRoles',
         'localLatex.connectCodex','localLatex.checkMCPVersion','localLatex.exportFinalPDF',
         'localLatex.startPaperTask','localLatex.confirmLibraryChange'
     ]) assert(actionIds.includes(command),`missing standalone sidebar action: ${command}`);
