@@ -4,7 +4,7 @@
 
 ## 科学与修改边界
 
-先读取同目录 collaboration-guide.md 的文件角色规则，并用 read_file_roles 核对当前确认状态。正文、子文件、回复信、原始意见和参考模板的角色由插件论文资料保存；首次或编译结构变化核对用途后用 write_file_roles 登记（混合目录用 `paper_settings` 组），不凭文件名猜测，不把登记加入正文修订或批注。普通撰写不需要审稿问题关联。
+先读取同目录 collaboration-guide.md 的文件角色规则，并用 read_file_roles 核对当前确认状态。正文、子文件、回复信、原始意见和参考模板的角色由插件论文资料保存；首次或编译结构变化核对用途后用 write_file_roles 登记，不凭文件名猜测，不把登记加入正文修订或批注。普通撰写不需要审稿问题关联。
 
 - 不编造参考文献、实验数据、显著性、审稿人原话或已经完成的修改。项目实验结论必须有实际结果支撑；不足时标明 unsupported / needs experiment，不能用流畅表述冒充证据。
 - 本地真实 .tex/.bib 是唯一正文来源。默认先完成一个问题涉及的正文修改，再根据最新现稿撰写对应回复；作者明确指定其他顺序时遵从。每次撰写或返修回复先用 read_review_question 找准问题，再用 read_context 读取相关正文，区分已写入现稿与待审方案。正文和回复均已接收且无关联待审项后移除该问题的审核关联；后续一致性由最终审核对照当前文件检查，不反复定位已接收历史。候选接收前不写入正式文件。
@@ -85,13 +85,13 @@
 
 ## 项目术语库
 
-侧栏“当前论文术语库”打开本项目 .codex-review/terminology.json。人工使用编辑器修改并保存；AI 先用 read_terminology 读取，再以返回的 sha256 调用 write_terminology。混合目录分别用 `paper_info` 组读取、`paper_settings` 组写入。两者维护同一个文件，不新增历史副本；人工未保存或磁盘已变化时 AI 写入会停止。terms 数组中每项使用 preferred（首选表达）、meaning（科学含义）、scope（适用范围）、source（作者约定或实际来源）和 variants（需核对的其他表达）。空词表为 {"terms":[]}。
+侧栏“当前论文术语库”打开本项目 .codex-review/terminology.json。人工使用编辑器修改并保存；AI 先用 read_terminology 读取，再以返回的 sha256 调用 write_terminology。两者维护同一个文件，不新增历史副本；人工未保存或磁盘已变化时 AI 写入会停止。terms 数组中每项使用 preferred（首选表达）、meaning（科学含义）、scope（适用范围）、source（作者约定或实际来源）和 variants（需核对的其他表达）。空词表为 {"terms":[]}。
 
 AI 撰写前通过 read_context 或 read_terminology 读取最新已保存词表；保存候选前核对完整表达的对象、操作、层级、条件和证据，并核对关联回复。不同含义不强行合并；新术语须说明必要区别与来源。作者尚未确认的表达不能冒充作者约定。词表不是科学证据，不自动替换正文、审稿人原话、精确引文、正式名称或数学符号。人工未保存时先处理编辑器里的改动，不能用磁盘旧内容覆盖。
 
 
 ### 编辑器与导出工具
 
-混合目录中以下四项只读操作均在 `editor_info` 组，update_plugin_setting 仍直接调用。通过 read_plugin_settings 读取设置及作用域；update_plugin_setting 携带刚读取的完整 expected 记录，只改作者要求的项。inspect_editor_environment 返回本机工具和配套扩展状态，read_ai_setup_prompt 返回内置配置说明，不自动安装或发送。审核页面使用 read_editor_review 返回的准确 target 打开、定位或更新 PDF，打开页面不隐式触发定位。
+通过 read_plugin_settings 读取设置及作用域；update_plugin_setting 携带刚读取的完整 expected 记录，只改作者要求的项。inspect_editor_environment 返回本机工具和配套扩展状态，read_ai_setup_prompt 返回内置配置说明，不自动安装或发送。审核页面使用 read_editor_review 返回的准确 target 打开、定位或更新 PDF，打开页面不隐式触发定位。
 
-投稿先调用 list_submission_files，再把明确的 files、documents 和项目外新 ZIP 路径交给 export_submission。压缩包包含干净源码与同源最终 PDF，不包含插件维护数据。status 为 source_changed 时需核对后重新导出，不当成最终交付。export_review_snapshot/restore_review_snapshot 用于私有审核备份与新目录恢复，按指定路径直接执行，不覆盖已有项目，不上传快照。混合目录用 `paper_info` 组列文件，用 `project_export` 组导出，恢复仍直接调用。
+投稿先调用 list_submission_files，再把明确的 files、documents 和项目外新 ZIP 路径交给 export_submission。压缩包包含干净源码与同源最终 PDF，不包含插件维护数据。status 为 source_changed 时需核对后重新导出，不当成最终交付。export_review_snapshot/restore_review_snapshot 用于私有审核备份与新目录恢复，按指定路径直接执行，不覆盖已有项目，不上传快照。

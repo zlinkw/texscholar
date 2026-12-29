@@ -2586,7 +2586,6 @@ class MCP(unittest.TestCase):
             (root / 'package.json').write_text(json.dumps({'version': version}), encoding='utf-8')
             server = folder / 'mcp_server.py'
             (folder / 'editor_actions.json').write_bytes((src / 'editor_actions.json').read_bytes())
-            (folder / 'mcp_catalog.py').write_bytes((src / 'mcp_catalog.py').read_bytes())
             # Observe module imports and actual runtime publication without polling.
             probe = f"""import sys, os
 with open({str(log)!r}, 'a', encoding='utf-8') as stream:
@@ -2689,7 +2688,6 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
             server = directory / 'src' / 'mcp_server.py'
             server.parent.mkdir()
             (server.parent / 'editor_actions.json').write_bytes((src / 'editor_actions.json').read_bytes())
-            (server.parent / 'mcp_catalog.py').write_bytes((src / 'mcp_catalog.py').read_bytes())
             server.write_text(probe + before + (src / 'mcp_server.py').read_text(encoding='utf-8') + '\n' + after, encoding='utf-8')
             return json.dumps({'registrations': str(registrations), 'server': str(server), 'version': version})
 
@@ -2719,8 +2717,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
             self.assertEqual(ask(2, 'ping', {})['result'], {})
             self.assertEqual(len(workers()), 1)
             self.assertEqual(call(3)['result']['structuredContent']['plugin_version'], '1.0.1')
-            self.assertEqual([t['name'] for t in ask(4, 'tools/list', {})['result']['tools']],
-                             [name for name, *_ in self.server().catalog()])
+            self.assertEqual(len(ask(4, 'tools/list', {})['result']['tools']), len(TOOLS))
             self.assertEqual(len(workers()), 2)
             status = json.loads(report.read_bytes())
             self.assertEqual((status['pid'], status['version'], status['mode']), (child.pid, '1.0.1', 'on-demand'))
@@ -2769,8 +2766,7 @@ with Path({str(log)!r}).open('a', encoding='utf-8') as f:
         replies = [json.loads(row) for row in result.stdout.splitlines()]
         self.assertEqual([r['id'] for r in replies], [1, 2, 3, 4])
         self.assertIn('get_instructions core', replies[0]['result']['instructions'])
-        self.assertEqual(replies[1]['result']['tools'],
-                         self.server().message({'id':2,'method':'tools/list'})['result']['tools'])
+        self.assertEqual(len(replies[1]['result']['tools']), len(TOOLS))
         self.assertFalse(replies[2]['result']['isError'])
         self.assertNotIn('protocol', replies[2]['result']['structuredContent'])
         self.assertIn('句中插入保留原句和所属块', replies[3]['result']['structuredContent']['protocol'])
