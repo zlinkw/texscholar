@@ -41,7 +41,7 @@ async function taskRequest(goal, roots, setup, connection, readRequest, taskKind
         ...(Array.isArray(materialOrder) && materialOrder.length ? ['', '材料顺序（对应首次 read_context 参数，索引从 1 开始）：', ...materialOrder.map((item,index)=>`${index+1}. ${item.kind}[${item.index}]`)] : []),
         '', '涉及 LaTeX 正文、作者回复或候选返修时，若当前环境安装了 sci-paper-writing，按其入口读取适用小节；插件 modules 和 rules_receipt 只覆盖工具协议，不代表已读本地写作规则。未安装时沿现有协议工作。',
         '结合作者当前要求、批注用途、已确认角色、实际位置、候选版本及依赖判断任务；“继续”衔接最近授权，讨论或诊断不自动改写。每次撰写或返修回复先用 read_review_question 找准实际问题和关联，再用 read_context 按真实来源和范围读取最新正文；区分现稿和待审方案，关联不足如实说明不猜测。读取不授权修改正文，生成候选不自动接收。需要处理审核决定时先读真实候选，单项调用 request_review_decision，批量接收调用 accept_options，均直接执行。',
-        '按需读取 read_feedback、read_personal_prompts 和 read_paper_background；查询当前论文要求可按 kinds=["constraints"] 筛选，历史资料按来源查询。作者约定按其来源及适用范围执行，待确认的候选意图不是已批准规则；写资料前读取完整内容。', rules].join('\n');
+        '按需读取 read_feedback、read_personal_prompts 和 read_paper_background（混合目录用 paper_info 组）；查询当前论文要求可按 kinds=["constraints"] 筛选，历史资料按来源查询。作者约定按其来源及适用范围执行，待确认的候选意图不是已批准规则；写资料前读取完整内容。', rules].join('\n');
 }
 const TASKS = [
     {id:'draft', label:'起稿', goal:'按模板起草一个新段落，保留现有正文。'},

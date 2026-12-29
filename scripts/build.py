@@ -23,7 +23,7 @@ RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', '
            'paper.code-snippets', 'document_roles.py', 'document_roles.js', 'project_reset.py', 'plugin_control.js', 'terminology.py', 'terminology.js', 'source_review.py', 'review_facts.py', 'review_checkpoint.py', 'review_archive.py', 'auto_backup.py',
            'review_blocks.py', 'review_color_marks.py', 'review_excerpts.py', 'texscholar-excerpt.sty', 'review_host_client.py', 'review_host_bridge.js', 'review_host_registry.js',
            'review_host_lifetime.js', 'review_host_transaction.js', 'review_host_edit.js',
-           'review.svg', 'review_math.js', 'bounded_select.js', 'agent_handoff.js', 'review_workbench.js', 'review_workbench_client.js', 'review_toolbar.js', 'review_workbench.css', 'review_atom.css', 'collaboration-guide.md', 'mcp_server.py', 'mcp_config.py', 'mcp_setup.js', 'preferences_ui.js',
+           'review.svg', 'review_math.js', 'bounded_select.js', 'agent_handoff.js', 'review_workbench.js', 'review_workbench_client.js', 'review_toolbar.js', 'review_workbench.css', 'review_atom.css', 'collaboration-guide.md', 'mcp_server.py', 'mcp_catalog.py', 'mcp_config.py', 'mcp_setup.js', 'preferences_ui.js',
            'mcp_launcher.py', 'mcp_session.py', 'mcp_runtime.py', 'mcp_clients.py', 'mcp_version.js', 'updates.js', 'update_check.py', 'ai_context.py', 'chapter_index.py', 'review_state_io.py', 'reference_context.py', 'paper_background.py', 'final_review.py', 'final_review_requirements.js')
 
 
@@ -110,7 +110,7 @@ def build(output):
     for name in ('test_root.js', 'test_paths.py', 'terminology.test.js', 'terminology_test.py', 'review_host_test_support.py', 'review_host_edit.test.js', 'review_host_registry.test.js',
                  'library_review.test.js', 'writing_tasks_test.py', 'writing_store_test.py', 'draft_engine_test.py',
                  'library_transfer_test.py', 'project_transfer_test.py', 'writing_transfer.test.js', 'writing_transfer_host.test.js',
-                 'review_host_transaction.test.js', 'native_review_test.py', 'source_review_test.py', 'review_color_marks_test.py', 'mcp_test.py', 'review_pdf_test.py', 'review_pdf_batch_test.py', 'review_translate_test.py',
+                 'review_host_transaction.test.js', 'native_review_test.py', 'source_review_test.py', 'review_color_marks_test.py', 'mcp_test.py', 'mcp_catalog_test.py', 'review_pdf_test.py', 'review_pdf_batch_test.py', 'review_translate_test.py',
                  'document_roles_test.py', 'review_facts_test.py', 'review_excerpts_test.py', 'document_roles.test.js', 'inline_review.test.js', 'agent_handoff.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'extension.test.js',
                  'core.test.js', 'backup.test.js', 'export_groups.test.js', 'preferences_ui.test.js', 'preferences_transfer.test.js', 'menu_commands.test.js', 'quick_actions.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'writing.test.js', 'pdf_navigation.test.js', 'review_list_view.test.js', 'final_review_requirements.test.js', 'final_review_test.py'):
         sources['src/' + name] = (ROOT / 'src' / name).read_bytes()

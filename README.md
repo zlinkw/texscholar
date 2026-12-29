@@ -243,6 +243,12 @@ The accepted source stays unchanged until the author accepts a candidate.
 
 **首次连接注意**：**AI 论文助手**已包含 MCP 连接配置，不需要另找“连接 Codex”。只有首次连接或配置变化时，仍可能需要重启 Codex，再在新会话核对 MCP 列表存在 texscholar；重启后用同一入口重新准备任务即可。已有连接不反复提示重启。连接只维护插件专属 MCP 项，不改全局 SKILL、AGENTS 或其他服务。配置存在不等于当前会话已经发现工具，插件不会冒充连接验证或自动发送消息。
 
+**可选的 MCP 混合目录**
+
+默认保留完整工具目录。若希望减少客户端列出的工具，可在 Codex 的 `config.toml` 已有的 `[mcp_servers.texscholar]` 下加入 `env = { TEXSCHOLAR_MCP_CATALOG = "compact" }`，然后重连 TeXScholar。已有 `env` 时只合并这个变量，保留其余设置。移除此变量或改为 `"full"` 并重连即可恢复。
+
+混合目录保留章节查询、起稿、改稿、批注、审核和资源库等常用入口，把低频操作按用途分组。工具列表更小，但查找分组或补查参数可能增加调用次数，实际 Token 消耗和耗时取决于任务及客户端。
+
 **随 VS Code 启动更新 MCP**
 
 在受信任的本地 LaTeX 项目中，VS Code 启动或重载窗口、激活 TeXScholar 时核对一次 MCP 启动指向。若 Codex 已启用匹配的 TeXScholar 连接，即使配置缺少插件标记，也会直接复用，无需确认或重写配置。插件不会自动启用已停用的连接，也不会覆盖自行配置的其他同名服务。

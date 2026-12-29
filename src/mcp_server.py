@@ -9,6 +9,7 @@ import time
 from source_review import Review, Conflict, FieldConflict, OverlapConflict, WriterBusy, EMBEDDED_REVIEW, PENDING, body, digest, feedback_notes, question_source
 from document_roles import scan as scan_roles, relative_file
 from ai_context import paragraph_context, source_scope, comment_context, SectionSelectionConflict
+import mcp_catalog
 
 HERE = Path(__file__).resolve().parent
 VERSION = json.loads((HERE.parent / 'package.json').read_text(encoding='utf-8'))['version']
@@ -41,6 +42,24 @@ INSTRUCTIONS = (
     'Scope reads with ids/scopes/files; get_instructions core covers stable blocks and insertion boundaries; request relevant modules and reuse rules_receipt as known_rules. Do not reread CLI help or run setup for ordinary revisions. '
     'Writes validate and save by default; chain returned sha256/version, rereading only on conflicts or new input. '
     'Use plugin tools for candidate groups. Unrelated code/Typst tasks are outside this server. ' + WRITING_GUIDANCE
+)
+
+COMPACT_INSTRUCTIONS = (
+    'TeXScholar edits local LaTeX papers and replies. For project tasks first call read_context. '
+    'Use confirmed file roles for writing. For a specified file call list_sections directly for the section index. '
+    'For personal preferences alone use read_personal_prompts, for global libraries use library_query without a paper. '
+    'Call listed tools directly. For grouped actions pass {action: original name, params: original arguments}. '
+    'Only if unclear, use find_action with query or names and full=true for exact schemas. '
+    'Pass expected_plugin_version from task packets. On mismatch follow recovery, never substitute the CLI. '
+    'Scope reads by ids/scopes/files, reuse known_rules and request relevant get_instructions modules. '
+    'Read exact feedback and versions. Never guess question links. '
+    'New paragraphs require mode=draft, an empty prepare_block slot, draft, context_revision and options[].sentences. '
+    'Do not improvise missing templates. For revisions and replies use mode=revise and options[].after. '
+    'Submit ranked A/B/C via propose_options or rework_options, batch via submit_options. '
+    'Never overwrite formal text. Writes save by default. Chain returned sha256/version. Never replay saved items. '
+    'No global SKILL edits without explicit approval of the specific change. '
+    'Acceptance, ending a round, Git checkpoint and scientific closure are separate. ' +
+    ACCEPTANCE_GUIDANCE + WRITING_GUIDANCE
 )
 
 def schema(properties, required=()):
@@ -688,6 +707,10 @@ class Server:
     def __init__(self, registrations):
         self.registrations = Path(registrations)
         self.pid, self.parent_pid = os.getpid(), os.getppid()
+        self.full_catalog = os.environ.get('TEXSCHOLAR_MCP_CATALOG') != 'compact'
+
+    def catalog(self):
+        return TOOLS if self.full_catalog else mcp_catalog.compact_tools(TOOLS)
 
     def project(self, requested):
         root = Path(requested).resolve(strict=True)
@@ -752,6 +775,10 @@ class Server:
         return reply
 
     def call(self, name, args):
+        if name in mcp_catalog.GROUPS:
+            name, args = mcp_catalog.resolve(TOOLS, name, args)
+        if name == 'find_action':
+            return {**mcp_catalog.lookup(TOOLS, args), 'plugin_version': VERSION}
         if name == 'get_instructions':
             return {**rule_packet(args), 'version': VERSION}
         if args.get('expected_plugin_version', VERSION) != VERSION:
@@ -1252,19 +1279,27 @@ class Server:
         if method == 'initialize':
             requested = request.get('params', {}).get('protocolVersion')
             return {'jsonrpc': '2.0', 'id': id_, 'result': {'protocolVersion': requested if requested in {'2024-11-05', '2025-03-26', '2025-06-18'} else '2025-03-26',
-                    'serverInfo': {'name': 'texscholar', 'version': VERSION}, 'capabilities': {'tools': {}}, 'instructions': INSTRUCTIONS}}
+                    'serverInfo': {'name': 'texscholar', 'version': VERSION}, 'capabilities': {'tools': {}},
+                    'instructions': INSTRUCTIONS if self.full_catalog else COMPACT_INSTRUCTIONS}}
         if method == 'ping':
             result = {}
         elif method == 'tools/list':
-            result = {'tools': [{'name': n, 'description': d, 'inputSchema': s, 'annotations': {'readOnlyHint': read, 'destructiveHint': not read, 'openWorldHint': False}} for n, d, s, read in TOOLS]}
+            result = {'tools': [{'name': n, 'description': d, 'inputSchema': s, 'annotations': {'readOnlyHint': read, 'destructiveHint': not read, 'openWorldHint': False}} for n, d, s, read in self.catalog()]}
         elif method == 'tools/call':
             params = request['params']
+            args = params.get('arguments', {})
             try:
-                value = self.call(params['name'], params.get('arguments', {}))
+                name = params['name']
+                if not isinstance(args, dict):
+                    raise Conflict('工具参数必须是对象。')
+                # Use the original request for error recovery and partial batch receipts.
+                if name in mcp_catalog.GROUPS:
+                    name, args = mcp_catalog.resolve(TOOLS, name, args)
+                value = self.call(name, args)
                 result = {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}], 'structuredContent': value,
-                          'isError': params['name'] in ('submit_options','accept_options') and not value['complete']}
+                          'isError': name in ('submit_options','accept_options') and not value['complete']}
             except (Conflict, OSError, ValueError, KeyError, TypeError) as error:
-                value = error_detail(error, params.get('arguments', {}))
+                value = error_detail(error, args if isinstance(args, dict) else {})
                 result = {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}], 'structuredContent': value, 'isError': True}
         else:
             return {'jsonrpc': '2.0', 'id': id_, 'error': {'code': -32601, 'message': 'Method not found'}}
