@@ -5,6 +5,11 @@ const path = require('node:path');
 
 const BACKGROUND = {background:'背景与目标',method:'方法与术语',data:'数据与实验口径',constraints:'作者约定与边界',other:'其他'};
 const PERSONAL = {writing:'论文写作',response:'回复审稿',review:'审核习惯',other:'其他'};
+const pages = new Map(); // One personal page per extension host, one background page per project.
+
+function refreshPreferences(project, data) {
+    pages.get(project)?.update(data);
+}
 
 async function personalPreferences(vscode, storage, action, input) {
     if ((vscode.workspace.workspaceFolders || []).length && !vscode.workspace.isTrusted)
@@ -32,6 +37,7 @@ function html(data, personal) {
 <label>内容<textarea id="text"></textarea></label><div id="backgroundFields"><label>信息来源<select id="evidence"><option value="author">作者明确说明</option><option value="source">可核对的来源</option><option value="unconfirmed">待确认或证据不足</option></select></label>
 <label>来源位置<input id="source"></label><label>适用范围<input id="entryScope" placeholder="留空表示本论文"></label></div>
 <label id="enabledLabel"><input id="enabled" type="checkbox" style="width:auto">启用</label>
+<div id="notice" role="status"></div>
 <button id="save">保存</button><button id="cancel">返回列表</button><button id="remove">删除此条</button></section>
 <script nonce="${nonce}">
 const vscode=acquireVsCodeApi(), model=${payload};
@@ -56,27 +62,53 @@ function edit(index){selected=index;const entry=model.data.entries[index] || {};
  byId('evidence').value=entry.evidence||'author';byId('source').value=entry.source||'';byId('entryScope').value=entry.scope||'';byId('enabled').checked=entry.enabled!==false;byId('remove').classList.toggle('hidden',index<0);baseline=JSON.stringify(entryValue());}
 byId('search').oninput=list;byId('filter').onchange=list;byId('add').onclick=()=>edit(-1);byId('link').onclick=()=>vscode.postMessage({type:'link'});
 byId('cancel').onclick=()=>vscode.postMessage({type:'cancel'});
-window.addEventListener('message',event=>{if(event.data.type==='cancelled'){byId('edit').classList.add('hidden');byId('list').classList.remove('hidden');}});
-byId('remove').onclick=()=>vscode.postMessage({type:'delete',index:selected});
+window.addEventListener('message',event=>{
+ if(event.data.type==='cancelled'){byId('edit').classList.add('hidden');byId('list').classList.remove('hidden');}
+ if(event.data.type==='changed'){
+  byId('notice').textContent='资料已更新。请先复制未保存的修改，再返回列表查看新内容。';
+  byId('save').disabled=byId('remove').disabled=true;
+ }
+});
+byId('remove').onclick=()=>vscode.postMessage({type:'delete',revision:model.data.revision,index:selected});
 byId('edit').addEventListener('input',()=>{const entry=entryValue();vscode.postMessage({type:'draft',entry:JSON.stringify(entry)===baseline?null:entry});});
-byId('save').onclick=()=>vscode.postMessage({type:'save',index:selected,entry:entryValue()});
+byId('save').onclick=()=>vscode.postMessage({type:'save',revision:model.data.revision,index:selected,entry:entryValue()});
 list();
 </script></body></html>`;
 }
 
 async function openPreferences(vscode, options) {
     const {personal,invoke,folder}=options;
-    let data=await invoke(personal?'read-personal':'read'),draft;
-    const panel=vscode.window.createWebviewPanel('texscholarPreferences',personal?'个人论文要求':'论文背景 · '+folder.name,vscode.ViewColumn.One,{enableScripts:true});
+    const project=personal?undefined:folder.uri.fsPath;
+    let data=await invoke(personal?'read-personal':'read'),draft,pending;
+    const existing=pages.get(project);
+    if (existing) {
+        existing.update(data);
+        existing.panel.reveal();
+        return existing.panel;
+    }
+    const panel=vscode.window.createWebviewPanel('texscholarPreferences',personal?'个人论文要求':'论文背景 · '+folder.name,vscode.ViewColumn.One,{enableScripts:true,retainContextWhenHidden:true});
     const refresh=()=>{panel.webview.html=html(data,personal);};refresh();
-    panel.onDidDispose(async()=>{if(draft?.text?.trim()){
+    pages.set(project,{panel,update(next){
+        const latest=pending||data;
+        if (next.profile_id===latest.profile_id && next.state===latest.state && next.revision<=latest.revision) return;
+        if (draft || pending) {
+            pending=next;
+            panel.webview.postMessage({type:'changed'});
+            return;
+        }
+        data=next;
+        refresh();
+    }});
+    panel.onDidDispose(async()=>{
+        pages.delete(project);
+        if (!draft?.text?.trim()) return;
         const fields=personal
             ? ['类别：'+PERSONAL[draft.category], '启用：'+(draft.enabled?'是':'否')]
             : ['类别：'+BACKGROUND[draft.kind], '信息来源：'+({author:'作者明确说明',source:'可核对的来源',unconfirmed:'待确认或证据不足'})[draft.evidence],
                 '来源位置：'+(draft.source || '（未填写）'), '适用范围：'+(draft.scope || '本论文')];
         const text=['未保存的资料草稿',...fields,'内容：\n'+draft.text].join('\n\n');
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({content:text,language:'plaintext'}));
-    }});
+    });
     panel.webview.onDidReceiveMessage(async message=>{
         try {
             if(message.type==='draft'){draft=message.entry;return;}
@@ -88,14 +120,18 @@ async function openPreferences(vscode, options) {
                 data=await invoke('read');refresh();return;
             }
             if(message.type==='cancel'){
-                draft=undefined;panel.webview.postMessage({type:'cancelled'});
+                draft=undefined;
+                if (pending) {data=pending;pending=undefined;refresh();}
+                else panel.webview.postMessage({type:'cancelled'});
                 return;
             }
             if(!['save','delete'].includes(message.type))return;
-            const index=message.index, entries=[...data.entries];
+            if(pending || message.revision!==data.revision)throw Error('资料已变化，请返回列表重新选择。');
+            const before=data, index=message.index, entries=[...before.entries];
             if(!Number.isInteger(index) || index < -1 || index>=entries.length || message.type==='delete' && index<0)throw Error('条目已变化，请重新选择。');
             if(message.type==='delete'){
                 if(await vscode.window.showWarningMessage('删除这条资料？',{modal:true,detail:entries[index].text},'删除此条')!=='删除此条')return;
+                if(pending || data!==before)throw Error('资料已变化，请重新选择。');
                 entries.splice(index,1);
             } else {
                 const entry=message.entry;
@@ -103,10 +139,14 @@ async function openPreferences(vscode, options) {
                 if(!personal && entry.evidence==='source' && !entry.source.trim())throw Error('请填写可核对的来源位置。');
                 if(index<0)entries.push(entry);else entries[index]=entry;
             }
-            data=await invoke(personal?'write-personal':'write',personal?{profile_id:data.profile_id,revision:data.revision,entries}:{state:data.state,revision:data.revision,entries});draft=undefined;
+            const saved=await invoke(personal?'write-personal':'write',personal?{profile_id:before.profile_id,revision:before.revision,entries}:{state:before.state,revision:before.revision,entries});
+            // A successful write can be followed by an import before its response arrives.
+            data=pending || (data===before?saved:data);
+            pending=undefined;
+            draft=undefined;
             refresh();
         } catch(error){vscode.window.showErrorMessage('资料未保存：'+error.message);}
     });
     return panel;
 }
-module.exports={openPreferences,personalPreferences,html};
+module.exports={openPreferences,refreshPreferences,personalPreferences,html};

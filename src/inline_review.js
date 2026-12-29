@@ -508,7 +508,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (!editor && workbench.active?.id) return workbench.active;
         if (!editor) throw new Error('请先选择论文审核编号。');
         const selected = sourceRecord(editor);
-        if (!selected) throw new Error('请点击要审核的原文位置，或使用该处的“接收并替换正文”按钮。');
+        if (!selected) throw new Error('请将光标放到待审原文位置，或在论文评论中打开审核项。');
         return selected.c;
     }
     function sourceRecord(editor) {
@@ -560,8 +560,13 @@ function createInlineReview(vscode, context, execute = run) {
         check(target,checked) {const key=checkedKey(target);if(checked)checkedReviewItems.set(key,{...target});else checkedReviewItems.delete(key);listCount();}
     });
     const reviewList=controlledList.list;
+    let hasCheckedItems = false;
     function listCount() {
         const count = checkedReviewItems.size;
+        if (hasCheckedItems !== (count > 0)) {
+            hasCheckedItems = count > 0;
+            vscode.commands.executeCommand('setContext', 'localLatex.hasCheckedItems', hasCheckedItems);
+        }
         reviewList.description = count ? `已勾选 ${count} 项` : undefined;
         reviewList.message = listBaseMessage + ` · 已勾选 ${count} 项`;
     }
@@ -3158,6 +3163,8 @@ function createInlineReview(vscode, context, execute = run) {
         context.subscriptions.push(vscode.commands.registerCommand(name, async (...args) => {
             if (['localLatex.inlineAccept', 'localLatex.inlineReject'].includes(name)) {
                 try {
+                    if (name === 'localLatex.inlineAccept' && args[0] === undefined && workbench.focused?.id)
+                        return await workbench.requestSelectedAcceptance();
                     const target = args[0] === undefined
                         ? await chooseDecisionTarget(name === 'localLatex.inlineReject' ? '拒绝' : '接收')
                         : decisionContext(args[0]);
@@ -3210,6 +3217,11 @@ function createInlineReview(vscode, context, execute = run) {
         if (workbench.navigationEpoch !== navigation + Number(switchItem)) throw new Error('审核导航已变化，请重新选择批注。');
         workbench.focusAdaptation({...record.c, session:state.session});
     }, true);
+    function feedbackVersion(edit, version) {
+        if (!version) return '版本未知';
+        if (edit?.versions.at(-1) === version) return '候选 v' + (edit.generation ?? edit.versions.length);
+        return '此前版本 ' + version.slice(0, 8);
+    }
     command('localLatex.manageReviewNotes', async () => {
         const folders = (vscode.workspace.workspaceFolders || []).filter(folder => folder.uri.scheme === 'file');
         const folder = folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({placeHolder:'选择要管理批注的论文项目'});
@@ -3221,7 +3233,7 @@ function createInlineReview(vscode, context, execute = run) {
             if (!rows.length) return noItems('该论文没有可管理的批注。');
             const stale = selected.filter(item => !rows.some(row => JSON.stringify(row) === JSON.stringify(item)));
             const chosen = await vscode.window.showQuickPick([...stale, ...rows].map(row => ({label:`${row.id} · ${row.file} · ${row.note.option ? '方案 ' + row.note.option : '整项／原文'}${row.note.held ? ' · 暂留' : ''}${stale.includes(row) ? ' · 已变化，请取消选择后重选' : ''}`,
-                description:row.note.text, detail:`选区：${row.note.display_context?.quote ?? row.note.quote} · 版本 ${row.note.version}`,
+                description:row.note.text, detail:`选区：${row.note.display_context?.quote ?? row.note.quote} · ${feedbackVersion(state.edits[row.id], row.note.version)}`,
                 row, picked:selected.some(item => JSON.stringify(item) === JSON.stringify(row))})),
             {canPickMany:true, title:'选择要管理的批注', placeHolder:'可多选；未选中的批注保持原样'});
             if (!chosen) return;
@@ -3323,22 +3335,24 @@ function createInlineReview(vscode, context, execute = run) {
     command('localLatex.inlineSelectCard', arg => openWorkbench(contextFor(arg)), true);
     command('localLatex.inlineAccept', enqueueAcceptance, true);
     command('localLatex.inlineReject', reject);
-    command('localLatex.reviewListAccept', (item, items) => {
+    function acceptFromList(item, items) {
         const captured=selectedReviewItems(item,items);
+        const follow=workbench.captureListAdvance(captured);
         const task=enqueueExplicitAcceptance(captured.map(c=>({...c,option:'A'})),captured[0].session);
-        void task.catch(error=>{if(!error.cancelled)vscode.window.showErrorMessage(error.decisionUnknown ? '批量接收结果未知，请在审核页点击“核对刚才这批”，不要重复接收：'+error.message : '批量未接收：'+error.message);});
+        void task.then(result=>{
+            if (follow && !result.refresh_error) return follow(result.accepted).catch(error=>
+                vscode.window.showErrorMessage('接收已保存，但审核页未能进入下一项：'+error.message));
+        },error=>{if(!error.cancelled)vscode.window.showErrorMessage(error.decisionUnknown ? '批量接收结果未知，请在审核页点击“核对刚才这批”，不要重复接收：'+error.message : '批量未接收：'+error.message);});
         return {queued:true};
-    }, true);
+    }
+    command('localLatex.reviewListAccept', acceptFromList, true);
     command('localLatex.reviewListPrepare', (item, items) => selectedBatch('prepare', item, items), true);
     command('localLatex.reviewListReject', (item, items) => selectedBatch('reject', item, items));
     command('localLatex.reviewListDelete', (item, items) => selectedBatch('delete', item, items));
     for (const [name, action] of [['Prepare','prepare'],['Accept','accept'],['Reject','reject'],['Delete','delete']])
         command('localLatex.reviewChecked' + name, () => {
             if (action !== 'accept') return selectedBatch(action);
-            const captured=selectedReviewItems();
-            const task=enqueueExplicitAcceptance(captured.map(c=>({...c,option:'A'})),captured[0].session);
-            void task.catch(error=>{if(!error.cancelled)vscode.window.showErrorMessage(error.decisionUnknown ? '批量接收结果未知，请在审核页点击“核对刚才这批”，不要重复接收：'+error.message : '批量未接收：'+error.message);});
-            return {queued:true};
+            return acceptFromList();
         }, action === 'prepare' || action === 'accept');
     command('localLatex.inlineAnnotate', annotate);
     function cardCommand(name, intent) {
@@ -3367,8 +3381,7 @@ function createInlineReview(vscode, context, execute = run) {
             {placeHolder: '选择审核块类型；选区应覆盖完整独立行'});
         if (!selected) return;
         const spec = {file: rel, kind: selected.kind,
-            start: positions.codePointOffset(text, editor.document.offsetAt(editor.selection.start)),
-            end: positions.codePointOffset(text, editor.document.offsetAt(editor.selection.end)),
+            ...positions.blockRange(text, editor.document.offsetAt(editor.selection.start), editor.document.offsetAt(editor.selection.end), selected.kind),
             source_revision: crypto.createHash('sha256').update(text, 'utf8').digest('hex')};
         const preview = await backend(c, ['prepare-block'], spec);
         await backend(c, ['prepare-block'], {...spec, block_id: preview.block_id}, preview.expected_sha256);

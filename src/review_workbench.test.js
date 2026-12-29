@@ -123,14 +123,20 @@ test('one click sends only the selected option or the current edited candidate',
     const vm=require('node:vm'),source=require('node:fs').readFileSync(require.resolve('./review_workbench_client'),'utf8');
     const messages=[],nodes={'edit-B':{value:'new draft'}};
     assert.doesNotMatch(source,/showModal|confirmChoice/);
-    const context={choice:undefined,current:{id:'2'},directoryItems:[],data:{original:'original',edit:{file:'main.tex'}},
+    const context={choice:undefined,current:{repo:'/paper',owner:'file',id:'2',version:'v1'},currentSession:'batch',instance:'page',directoryItems:[],data:{original:'original',edit:{file:'main.tex'}},
         options:[{label:'A',after:'first'},{label:'B',after:'second'}],colorRevisions:new Map(),$:id=>nodes[id],
         keepReading:f=>f(),renderReadings(){},buttons(){},status(){},send:(type,m)=>messages.push([type,m.option,m.value])};
     const start=source.indexOf('function chooseOption(');
     vm.runInNewContext(source.slice(start,source.indexOf("$('switchDraft').addEventListener",start)),context);
     const button={dataset:{action:'accept'},isConnected:true,title:'check'};
+    nodes.acceptChoice=button;
+    const command={instance:'page',session:'batch',c:{...context.current}};
+    context.acceptSelection(command);
     context.requestAcceptance(button);assert.equal(messages.length,0);
     context.chooseOption('B');assert.equal(messages.length,0);
+    for (const change of [{instance:'retired'},{session:'other'},{c:{...command.c,version:'v2'}},{c:{...command.c,id:'3'}}])
+        context.acceptSelection({...command,...change});
+    button.disabled=true;context.acceptSelection(command);button.disabled=false;
     context.requestAcceptance({...button,disabled:true});context.requestAcceptance({...button,isConnected:false});
     assert.equal(messages.length,0);
     context.requestAcceptance(button);
@@ -138,6 +144,10 @@ test('one click sends only the selected option or the current edited candidate',
     button.dataset={action:'saveAccept',option:'B'};
     nodes['edit-B'].value='changed';context.requestAcceptance(button);
     assert.deepEqual(messages[1],['saveAccept','B','changed']);
+    button.dataset={action:'accept'};
+    context.acceptSelection(command);
+    context.chooseOption(undefined);context.acceptSelection(command);
+    assert.deepEqual(messages.slice(2),[['accept','B',undefined]]);
 });
 
 test('same-point insertion ordering preserves other targets and exact selected text', () => {
@@ -1091,9 +1101,12 @@ test('a later explicit navigation wins over an in-flight automatic advance', asy
         directory:()=>[...records].map(([id,r])=>({id,version:r.c.version,...r.data.edit})),
         accept:async c=>{started();await new Promise(resolve=>{release=resolve;});records.delete(c.id);view.sync(records,c);}};
     view=createWorkbench(vscode,{subscriptions:[]},services);view.setRecords(records);await view.show(records.get('1').c);await receive({type:'ready',instance:'page'});
+    const followList=view.captureListAdvance([records.get('1').c]);
     const accepting=receive({type:'accept',instance:'page',id:'1',version:'v1',option:'A'});await begun;
     await view.show(records.get('3').c);release();await accepting;
     assert.equal(view.active.id,'3');assert(records.has('2')&&records.has('3'));
+    await followList(['1']);
+    assert.equal(view.active.id,'3','a late list result must not take over a manual switch');
 });
 
 test('a saved single decision reports a later navigation failure without repeating the write', async () => {
@@ -1358,6 +1371,8 @@ test('fixed workbench reuses one tab, retains precise B notes, unsaved drafts an
     assert.equal(records.get('1').data.edit.requests.length, 1);
     assert.equal(records.get('1').data.edit.requests[0].text, '修正后的要求');
     assert(messages.some(m => m.type === 'noteEdited'));
+    await send('note', {option:'C',side:'candidate',whole:true,text:'核对整个方案'});
+    assert.deepEqual(events.pop().selection, {side:'candidate',option:'C',start:0,end:23,quote:'The model is efficient.',purpose:'revision'});
     await send('dirty', {dirty: true, noteDirty: true});
     await send('source');
     assert.deepEqual(events.pop(), {type: 'source', c: view.active}, 'source navigation remains read-only with unsaved candidate and note inputs');

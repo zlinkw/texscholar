@@ -170,7 +170,7 @@ ${fs.readFileSync(path.join(__dirname,'review_workbench.css'),'utf8')}
 ${projectTools}</div></details><button class="secondary iconButton" data-action="appearance" aria-label="界面设置" title="界面设置"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z"/></svg></button><button class="customizeToolbar secondary" data-action="toolbarSettings" title="自定义常用按钮"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h9v4H4zM4 15h5v4H4zM15 14v6M12 17h6M17 5h3v4h-3z"/></svg>自定义常用</button>
 <details class="more"><summary title="更多审核操作" aria-label="更多审核操作">•••</summary><div class="menu" id="mainMenu"><button data-action="collapseTools" aria-expanded="true">收起工具</button><div id="overflowActions"><button data-action="previous" class="secondary" title="上一审核项（Alt+←）" aria-label="上一审核项"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg><span>上一项</span></button><button data-action="next" class="secondary" title="下一审核项（Alt+→）" aria-label="下一审核项"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg><span>下一项</span></button><button data-action="handoff" title="交接所选审核项当前版本的新增批注；请检查后自行发送">批注 → Agent</button><button id="sourceLocation" data-action="source" class="secondary" title="打开当前审核项的真实源文件并定位到原文；不保存、不接收、不编译">定位源文件</button><button data-action="mathMode" class="secondary" id="mathMode" aria-pressed="false" title="切换审核页公式预览／完整 LaTeX 源码，不保存、不编译">LaTeX 源码</button><button data-action="reopen" title="打开正文和回复的审核版及原版，缺失时生成">打开所有 PDF</button><button data-action="locate" title="定位到当前审核项">定位</button><button data-action="pdf" title="更新正文和回复的审核版及原版">更新所有 PDF</button><button data-action="sourcePDF" class="secondary" title="独立编译正式源码，不应用未接收候选">正式 PDF</button><button data-action="translate">翻译／重试当前项</button><button data-action="provider">切换翻译来源</button><button data-action="toggleChinese" title="显示／收起中文">译文</button><button data-action="paperBackground">当前论文背景</button><button data-action="personalPrompts">个人论文提示词</button><button id="configuration" data-action="configuration" class="secondary">检查配置</button><button data-action="start">AI 论文助手</button><button data-action="checkUpdates" title="立即检查 GitHub 正式版，发现新版后可下载并安装">检查插件更新</button><button data-action="finish">Git 备份已接收修改</button><button data-action="stashClose">暂存并关闭</button><button data-action="finalReview" title="审核最新已保存文件，不自动修改">最终审核</button><button data-action="editFinalRequirements" class="secondary">编辑审核要求</button><button id="rejectCurrent" data-action="reject" data-write class="secondary" title="仅拒绝当前审核项的全部候选">拒绝当前项全部候选</button><button data-action="adaptOldFeedback" title="选择当前审核项的具体批注，按现稿准备适配">适配旧批注</button><button data-action="manageNotes">批注管理</button></div><span id="pdfStatus" role="status">PDF 未核对</span><label><input type="checkbox" id="compare">PDF 对比本项全部方案</label></div></details></nav></div>
 <div id="toolbarEditor" hidden>编辑常用按钮 · 拖动排序或用右侧箭头调整</div>
-<div id="switchDraft" role="group" hidden>当前编辑未保存。<button data-switch="save">保存并切换</button><button class="secondary" data-switch="discard">放弃编辑并切换</button><button class="secondary" data-switch="stay">留在此项</button></div></header><div id="pdfError" role="alert" hidden></div><div id="pageFeedback"></div><details class="statusTools" id="statusTools"><summary>同步、备份与恢复 <small id="syncStatus" role="status"></small></summary><button data-action="checkLastBatch" class="secondary">核对刚才这批</button><pre id="batchCheck" role="status"></pre><details id="backupDetails"><summary>后台 Git 备份</summary><p id="backupStatus" role="status"></p><button data-action="retryBackup" class="secondary">重试后台备份／查看阻断</button></details>
+<div id="switchDraft" role="group" hidden>当前编辑未保存。<button data-switch="save">保存并切换</button><button class="secondary" data-switch="discard">放弃编辑并切换</button><button class="secondary" data-switch="stay">留在此项</button></div></header><div id="pdfError" role="alert" hidden></div><div id="pageFeedback"></div><details class="statusTools" id="statusTools"><summary>同步、备份与恢复 <small id="backupNotice" role="status"></small> <small id="syncStatus" role="status"></small></summary><button data-action="checkLastBatch" class="secondary">核对刚才这批</button><pre id="batchCheck" role="status"></pre><details id="backupDetails"><summary>后台 Git 备份</summary><p id="backupStatus" role="status"></p><button data-action="retryBackup" class="secondary">重试后台备份／查看阻断</button></details>
 <div id="syncLine"><button data-action="recoverReview" class="secondary">重新读取审核页</button> <button data-action="recoverPDF" class="secondary">更新受影响 PDF</button></div></details><div id="queueLine"><small id="queueStatus" role="status" aria-live="polite"></small> <button id="cancelQueuedAcceptances" data-action="cancelQueuedAcceptances" class="secondary" hidden>撤销待接收</button></div>
 <dialog class="settingsPane" id="toolbarDialog" aria-labelledby="toolbarTitle"><div class="dialogHeading"><strong id="toolbarTitle">自定义常用按钮</strong><button data-action="toolbarCancel" class="secondary">取消</button></div><p>已选 <b id="toolbarCount"></b> 个。勾选即可预览，拖动或用箭头排序。</p><input type="search" id="toolbarSearch" placeholder="搜索审核操作和项目工具" aria-label="查找可固定的按钮"><div id="toolbarChoices"></div><div class="toolbarSaveRow"><button data-action="toolbarReset" class="secondary">恢复默认</button><button data-action="toolbarSave">保存布局</button></div><span id="toolbarStatus" role="status"></span></dialog>
 <dialog class="settingsPane" id="appearanceDialog" aria-labelledby="appearanceTitle"><form method="dialog"><div class="dialogHeading"><strong id="appearanceTitle">界面设置</strong><button aria-label="关闭外观设置" class="secondary">关闭</button></div></form><div class="appearanceFields"><label>阅读字体<input id="style-fontFamily" data-style="fontFamily" list="fontChoices" placeholder="留空跟随 VS Code，或输入自定义字体"></label><button data-action="followFont" class="secondary">字体跟随 VS Code</button><datalist id="fontChoices"><option value="Microsoft YaHei, sans-serif"></option><option value="Arial, sans-serif"></option><option value="Georgia, serif"></option></datalist><label>阅读字号<input type="number" id="style-candidateFontSize" data-style="candidateFontSize" list="sizeChoices" min="10" max="32" step="1"></label><label>文字行高<input type="number" id="style-candidateLineHeight" data-style="candidateLineHeight" list="lineChoices" min="1" max="2.5" step="0.1"></label><label>面板控件字号<input type="number" id="style-controlFontSize" data-style="controlFontSize" list="sizeChoices" min="10" max="24" step="1"></label><label>中文字号<input type="number" id="style-translationFontSize" data-style="translationFontSize" list="sizeChoices" min="10" max="32" step="1"></label><datalist id="sizeChoices"><option value="12"></option><option value="14"></option><option value="16"></option><option value="18"></option><option value="20"></option></datalist><datalist id="lineChoices"><option value="1.2"></option><option value="1.5"></option><option value="1.8"></option><option value="2"></option></datalist><label>内容间距<select id="style-cardLayout" data-style="cardLayout"><option value="compact">紧凑</option><option value="comfortable">宽松</option></select></label></div><fieldset><legend>主要按钮 · 接收 / 上下项</legend><div class="buttonFields"><label>字号<input type="number" data-style="primaryButtonFontSize" min="10" max="24" step="1" aria-label="主要按钮 · 接收 / 上下项 字号"></label><label>高度<input type="number" data-style="primaryButtonHeight" min="22" max="52" step="1" aria-label="主要按钮 · 接收 / 上下项 高度"></label><label>左右留白<input type="number" data-style="primaryButtonPadding" min="2" max="24" step="1" aria-label="主要按钮 · 接收 / 上下项 左右留白"></label></div></fieldset><fieldset><legend>功能区按钮</legend><div class="buttonFields"><label>字号<input type="number" data-style="toolButtonFontSize" min="10" max="24" step="1" aria-label="功能区按钮 字号"></label><label>高度<input type="number" data-style="toolButtonHeight" min="22" max="52" step="1" aria-label="功能区按钮 高度"></label><label>左右留白<input type="number" data-style="toolButtonPadding" min="2" max="24" step="1" aria-label="功能区按钮 左右留白"></label></div></fieldset><fieldset><legend>内容区按钮</legend><div class="buttonFields"><label>字号<input type="number" data-style="cardButtonFontSize" min="10" max="24" step="1" aria-label="内容区按钮 字号"></label><label>高度<input type="number" data-style="cardButtonHeight" min="22" max="52" step="1" aria-label="内容区按钮 高度"></label><label>左右留白<input type="number" data-style="cardButtonPadding" min="2" max="24" step="1" aria-label="内容区按钮 左右留白"></label></div></fieldset><small>边看页面边调整；更改后即时生效并保存。仅影响审核页，不修改论文、PDF 字号或全局 SKILL。源码编辑保持等宽字体。</small><div><button data-action="resetAppearance" class="secondary">恢复默认外观</button><span id="appearanceStatus" role="status"></span></div></dialog>
@@ -549,10 +549,27 @@ function createWorkbench(vscode, context, services) {
             }};
         };
     }
+    function captureListAdvance(items) {
+        const c = items.find(item => valid(item));
+        if (!c || !panel?.visible || closedScope) return;
+        const ticket = captureAdvance(c);
+        return async accepted => {
+            if (!accepted.includes(c.id) || !valid(c) || ticket.request !== showRequest ||
+                services.session(c) !== c.session || lastRecords.has(c.id)) return;
+            const remaining = directory(c);
+            const available = item => !lastRecords.get(item.id).displayConflict;
+            const target = nextTarget(ticket, remaining, navigationFilter, available);
+            // The accepted item may have been the last row in the list.
+            target.next ??= filterItems(remaining, {...navigationFilter, queue:'active'})
+                .find(item => item.source_match !== false && available(item));
+            if (target.next) await advanceAfter(ticket, 'list', target);
+        };
+    }
     async function advanceAfter(ticket, action, target) {
         const {c,request} = ticket;
-        const linked = action==='pdf';
+        const linked = action==='pdf' || action==='list';
         const interrupted=()=>linked && (dirty || noteDirty || handling || !panel || closedScope ||
+            action==='list' && (!panel.visible || services.session(c)!==c.session) ||
             lastRecords.get(target.next.id)?.c.version!==target.next.version || services.acceptPending(c,target.next.id));
         if (request !== showRequest || interrupted()) return;
         const {next,following} = target || nextTarget(ticket,directory(c),navigationFilter,()=>true);
@@ -1269,6 +1286,8 @@ function createWorkbench(vscode, context, services) {
         if (message.type === 'accept' && services.acceptPending) {
             try {
                 if (handling) throw new Error('当前审核操作仍在完成；本次接收未执行。');
+                if (message.session !== undefined && message.session !== services.session(active))
+                    throw new Error('审核批次已变化，请重新选择方案。');
                 if (client !== undefined && message.instance !== client || message.repo !== undefined && message.repo !== active.repo || message.owner !== undefined && message.owner !== active.owner || message.version !== active.version || message.id !== active.id || !valid(active))
                     throw new Error('当前项已更新，旧操作已停止；请核对新版。');
                 if (dirty || noteDirty) throw new Error('请先保存候选和返修要求，再接收。');
@@ -1539,7 +1558,9 @@ function createWorkbench(vscode, context, services) {
                 if (message.questionSourceKey || ['question', 'translation'].includes(message.side)) selected = annotationSelection(message);
                 else if (message.side === 'candidate') {
                     if (!option) throw new Error('候选方案不存在。');
-                    selected = selection(option.after, message.value, message.start, message.end);
+                    selected = message.whole === true
+                        ? {side:'candidate', start:0, end:Array.from(option.after).length, quote:option.after}
+                        : selection(option.after, message.value, message.start, message.end);
                     selected.option = option.label;
                 } else {
                     const excerpt = loaded.original;
@@ -1757,7 +1778,17 @@ function createWorkbench(vscode, context, services) {
                 token.items.every(expected=>items.some(item=>item.id===expected.id && item.version===expected.version && item.option===expected.option))) releaseBatch(token);
         },
         captureAdvance(c) {return lastRecords.get(c.id) && key(lastRecords.get(c.id).c) === key(c) ? captureAdvance(c) : undefined;},
-        advanceAfter, capturePDFAdvance,
+        advanceAfter, capturePDFAdvance, captureListAdvance,
+        async requestSelectedAcceptance() {
+            if (!ready || !panel?.visible) throw new Error('审核页尚未就绪，请等方案显示后再接收。');
+            this.assertBatchSafe();
+            const session = services.session(active);
+            if (closedScope || !session || lastRecords.get(active.id)?.c.version !== active.version)
+                throw new Error('当前项已更新，请重新打开审核项。');
+            // Only the visible page knows the explicit choice. The preview can differ.
+            if (await post({type:'acceptSelection',instance:client,c:active,session}) === false)
+                throw new Error('审核页已关闭，请重新打开审核项。');
+        },
         coordinating(scope, busy) {
             if (busy) coordinatingScope = scope;
             else if (coordinatingScope === scope) coordinatingScope = undefined;

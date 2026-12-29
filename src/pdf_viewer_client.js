@@ -421,6 +421,13 @@ async function start() {
         return b;
     };
     const pair=tool('',()=>{notice.hidden=true;send({type:'switch'});});
+    const outdated=document.createElement('span');
+    outdated.setAttribute('role','status');
+    outdated.textContent='PDF 待更新';
+    outdated.title='审核结果已变化。请在论文审核页更新 PDF，核对最新正文。';
+    outdated.style.cssText='align-self:center;font:12px system-ui;color:var(--main-color);white-space:nowrap';
+    outdated.hidden=true;
+    byId('toolbarViewerRight').prepend(outdated);
     const compare=tool('方案',()=>sidebar.show(compare.dataset.id));
     const toggle=tool('批注',()=>{
         state.hidden=!state.hidden;
@@ -523,6 +530,7 @@ async function start() {
         const previous=closed.size;
         for(const id of ids) closed.add(id);
         if(closed.size===previous) return;
+        outdated.hidden=false;
         sidebar.finish(closed);
         const pin=container.querySelector('.ts-pin');
         if(pin && closed.has(pin.dataset.targetId)) {pin.remove();refining=undefined;}
@@ -607,6 +615,7 @@ async function start() {
         if(msg.restore && !state.page) Object.assign(state,{top:0,left:0,...msg.restore});
         refining=undefined;
         hash=msg.hash;generation=msg.generation;pages={};quotes=msg.quotes || {};closed=new Set(msg.closed);
+        outdated.hidden=!closed.size;
         sidebar.update(msg);
         sidebar.finish(closed);
         toggle.hidden=!msg.quotes; pair.hidden=!msg.paired;

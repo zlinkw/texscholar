@@ -611,11 +611,13 @@ with HostSession(sys.argv[3]) as host:
                     else {used.add(target.index);entries[target.index]=entry;}
                 }
             }
+            let imported;
             if (type.id==='background') {
                 const roles=await require('./document_roles').call(vscode,current.project,'scan',undefined,run,context.globalStorageUri.fsPath);
                 if (roles.review_owner!==current.state) throw new Error('论文状态归属已变化，请重新核对后导入。');
-                await paperBackground(current.project,'write',{state:current.state,revision:current.revision,entries});
-            } else await personalPreferences('write-personal',{profile_id:current.profile_id,revision:current.revision,entries});
+                imported=await paperBackground(current.project,'write',{state:current.state,revision:current.revision,entries});
+            } else imported=await personalPreferences('write-personal',{profile_id:current.profile_id,revision:current.revision,entries});
+            require('./preferences_ui').refreshPreferences(current.project,imported);
             if (await vscode.window.showInformationMessage('所选资料已导入；文件角色和审核决定未改变。','查看已导入资料')==='查看已导入资料')
                 await vscode.commands.executeCommand(type.id==='background'?'localLatex.paperBackground':'localLatex.personalPrompts');
         } catch(error) {vscode.window.showErrorMessage('资料迁移未完成：'+error.message);}

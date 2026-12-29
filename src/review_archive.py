@@ -109,7 +109,30 @@ def backup_files(r, output, extras):
             'source_modified': False, 'uploaded': False, 'git_required': False}
 
 
-def list_sources(repo):
+def mark_bibliographies(root, entries, groups):
+    """Resolve literal bibliography dependencies against the compilation directory."""
+    from document_roles import plain_tex
+    available = {Path(item['file']): item for item in entries}
+    for name, document in groups.items():
+        if not isinstance(document, str) or any(Path(p).suffix.lower() != '.tex' or Path(p) not in available
+                                                for p in (name, document)):
+            raise Conflict('所选文档不在可导出清单中，请重新选择。')
+        text = plain_tex(plain_file(root, name).read_text(encoding='utf-8-sig'))
+        for command, argument in re.findall(
+                r'\\(bibliography|bibliographystyle|addbibresource)\s*(?:\[[^]]*\]\s*)?\{([^{}\\%]+)\}', text):
+            suffix = '.bst' if command == 'bibliographystyle' else '.bib'
+            for value in argument.split(',') if command == 'bibliography' else [argument]:
+                value = value.strip().strip('"')
+                if not value:
+                    continue
+                if not value.lower().endswith(suffix):
+                    value += suffix
+                dependency = Path(os.path.normpath(Path(document).parent / value))
+                if dependency in available:
+                    available[dependency]['bibliography'] = True
+
+
+def list_sources(repo, groups=None):
     root = Path(repo).resolve(strict=True)
     result = []
     for folder, directories, leaves in os.walk(root, followlinks=False):
@@ -123,6 +146,10 @@ def list_sources(repo):
             if file.is_symlink() or file.is_junction() or not file.is_file():
                 continue
             result.append({'file':rel, 'suggested':file.suffix.lower() in PAPER_EXTENSIONS})
+    if groups is not None:
+        if not isinstance(groups, dict):
+            raise Conflict('请选择有效的投稿文档分组。')
+        mark_bibliographies(root, result, groups)
     return sorted(result, key=lambda item:item['file'].casefold())
 
 
@@ -233,6 +260,13 @@ def export_submission(repo, archive, documents, latexmk, selected=None):
         pdf = out / source.with_suffix('.pdf').name
         if proc.returncode or not pdf.is_file():
             raise Conflict('投稿 PDF 编译失败，未生成 ZIP；源码及编译日志保留在 ' + str(dest))
+        # Earlier passes normally report missing citations before BibTeX runs.
+        log = out / source.with_suffix('.log').name
+        final_log = log.read_bytes() if log.is_file() else b''
+        if (re.search(rb'(?m)^(?:LaTeX|Package \S+) Warning: There were undefined (?:references|citations)', final_log)
+                or re.search(rb'Latex failed to resolve \d+ (?:reference|citation)\(s\)', proc.stdout + proc.stderr)
+                or (b'Bib file(s) not found in search path:' in proc.stdout and not pdf.with_suffix('.bbl').is_file())):
+            raise Conflict(name + ' 有未解析的引用或缺少文献库，未生成 ZIP。请核对所选 .bib 文件和引用键。编译日志：' + str(out))
         pdf_name = Path(name).with_suffix('.pdf').as_posix()
         (dest / pdf_name).write_bytes(pdf.read_bytes())
         files.add(pdf_name)
@@ -310,6 +344,7 @@ def main():
     e.add_argument('--latexmk', default='latexmk')
     l = sub.add_parser('list-export')
     l.add_argument('--repo', required=True)
+    l.add_argument('--groups-stdin', action='store_true')
     a = p.parse_args()
     selected = json.load(sys.stdin) if a.action == 'export' and a.selection_stdin else None
     if selected is not None and (not isinstance(selected, list) or any(not isinstance(name, str) for name in selected)):
@@ -319,7 +354,7 @@ def main():
     elif a.action == 'restore':
         result = restore(a.archive, a.destination, a.git)
     elif a.action == 'list-export':
-        result = list_sources(a.repo)
+        result = list_sources(a.repo, json.load(sys.stdin) if a.groups_stdin else None)
     elif a.document:
         result = export_submission(a.repo, a.destination, a.document, a.latexmk, selected)
     else:

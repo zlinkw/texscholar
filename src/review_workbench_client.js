@@ -663,7 +663,7 @@ function selectedCount() {
     const inQuestion = questionItemIds();
     const scoped = [...batchSelection.values()].filter(item=>inQuestion.has(item.id));
     const shared=scoped.filter(item=>questionRows.filter(row=>row.entries.some(entry=>entry.id===item.id)).length>1).length;
-    $('questionSelectionScope').textContent='本题已选 '+scoped.length+' 项；其他项 '+(batchSelection.size-scoped.length)+' 项'+(shared?'；其中 '+shared+' 项与其他问题共享，取消也影响其他关联问题':'');
+    $('questionSelectionScope').textContent='本题已选 '+scoped.length+' 项，其他项 '+(batchSelection.size-scoped.length)+' 项（与底栏分别勾选）'+(shared?'；其中 '+shared+' 项与其他问题共享，取消也影响其他关联问题':'');
     const unsaved=options.some(hasDraft) || candidateDraftStale || sourceDraftStale || !!data?.block && $('blockSource').value!==data.block.text.replace(/\r\n/g,'\n') || noteChanged() || !!$('batchNote').value.trim();
     const currentButton = document.querySelector('[data-action="questionAccept"]'), allButton = document.querySelector('[data-action="questionAcceptAll"]');
     currentButton.textContent = '接收当前问题已选 ' + scoped.length + ' 项';
@@ -1538,6 +1538,14 @@ function chooseOption(label) {
     keepReading(renderReadings);
     buttons();
 }
+function acceptSelection(message) {
+    if (message.instance!==instance || !current || currentSession!==message.session ||
+        !['repo','owner','id','version'].every(k=>current[k]===message.c[k])) return;
+    const button=$('acceptChoice');
+    if (!choice) return status('请先选择要接收的方案。');
+    if (button.disabled) return status('当前方案暂不能接收，请核对审核状态。');
+    requestAcceptance(button);
+}
 function requestAcceptance(button) {
     const save=button.dataset.action==='saveAccept';
     const label=save ? button.dataset.option : choice;
@@ -1728,7 +1736,8 @@ document.addEventListener('click', event => {
         const handoff = type === 'noteHandoff';
         if (editingNote) {send('editNote', {request: editingNote.id, text: $('note').value, purpose:$('notePurpose').value, previousText: editingNote.previousText, previousPurpose:editingNote.previousPurpose || 'revision', handoff}); return;}
         const value = $('scopeChoice').value;
-        send('note', {...(selected || {side: 'original', option: 'ABC'.includes(value) && value.length === 1 ? value : undefined}), text: $('note').value, purpose:$('notePurpose').value, handoff}); return;
+        const scope = selected || (/^[ABC]$/.test(value) ? {side:'candidate', option:value, whole:true} : {side:'original'});
+        send('note', {...scope, text: $('note').value, purpose:$('notePurpose').value, handoff}); return;
     }
     const clicked = button.closest('article');
     send(type, {...(clicked ? {id:clicked.dataset.reviewId,version:clicked.dataset.reviewVersion} : {}), option, target: button.dataset.target, index: Number(button.dataset.index),
@@ -1806,6 +1815,7 @@ function focusSidebar(command) {
     showProjectTools(command);
 }
 window.addEventListener('message', ({data: message}) => {
+    if (message.type==='acceptSelection') return acceptSelection(message);
     if (message.type==='switchDraft') {
         const bar=$('switchDraft');
         bar.dataset.token=message.token;bar.hidden=false;return;
@@ -2016,7 +2026,11 @@ window.addEventListener('message', ({data: message}) => {
             '只读核对，不重发决定：\n' + message.rows.map(row => row.id + ' · ' + row.version + ' · ' + row.option + '：' + row.result).join('\n') : '没有结果不明的批量接收记录。';
         return;
     }
-    if (message.type === 'backupStatus') {$('backupStatus').textContent = message.message || '后台 Git 备份尚无任务'; if (['failed','local'].includes(message.status)) {$('backupDetails').open=true;$('statusTools').open=true;} return;}
+    if (message.type === 'backupStatus') {
+        $('backupStatus').textContent = message.message || '后台 Git 备份尚无任务';
+        $('backupNotice').textContent = message.status === 'failed' ? '备份失败' : message.status === 'local' ? '仅本地备份' : '';
+        return;
+    }
     if (message.type === 'directory') {renderDirectory(message.directory); return;}
     if (message.type === 'feedbackRows') {feedbackRows = message.rows; if (data) renderNotes(data.edit.requests || []); renderFeedbackManager(); return;}
     if (message.type === 'feedbackManaged') {if (message.items) {noteSelection.clear(); for (const item of message.items) noteSelection.set(noteKey(item),item);} if (message.rows) feedbackRows=message.rows; $('notesStatus').textContent=message.message || (message.cancelled ? '已取消，批注未改变。' : ''); renderFeedbackManager();}
@@ -2037,7 +2051,7 @@ window.addEventListener('message', ({data: message}) => {
         stashes = message.stashes || [];
         const priorStash = $('stashChoice').value;
         $('stashChoice').replaceChildren();
-        for (const item of stashes) {const option = document.createElement('option'); option.value=item.id; option.textContent='批次 ' + item.session.slice(0,8) + ' · 版本 ' + item.version + (item.exact ? '' : ' · 基准已变化'); $('stashChoice').appendChild(option);}
+        for (const item of stashes) {const option = document.createElement('option'); option.value=item.id; option.title=item.version; option.textContent='批次 ' + item.session.slice(0,8) + ' · 版本 ' + item.version.slice(0,8) + (item.exact ? '' : ' · 基准已变化'); $('stashChoice').appendChild(option);}
         if (stashes.some(item => item.id === priorStash)) $('stashChoice').value = priorStash;
         $('stashedDrafts').hidden = !stashes.length; if (stashes.length) renderStash();
         return;
@@ -2082,7 +2096,7 @@ window.addEventListener('message', ({data: message}) => {
         stashes = message.stashes || [];
         const priorStash = $('stashChoice').value;
         $('stashChoice').replaceChildren();
-        for (const item of stashes) {const option = document.createElement('option'); option.value=item.id; option.textContent='批次 ' + item.session.slice(0,8) + ' · 版本 ' + item.version + (item.exact ? '' : ' · 基准已变化'); $('stashChoice').appendChild(option);}
+        for (const item of stashes) {const option = document.createElement('option'); option.value=item.id; option.title=item.version; option.textContent='批次 ' + item.session.slice(0,8) + ' · 版本 ' + item.version.slice(0,8) + (item.exact ? '' : ' · 基准已变化'); $('stashChoice').appendChild(option);}
         if (stashes.some(item => item.id === priorStash)) $('stashChoice').value = priorStash;
         $('stashedDrafts').hidden = !stashes.length; if (stashes.length) renderStash();
         const resume = message.resume;
@@ -2171,7 +2185,8 @@ window.addEventListener('message', ({data: message}) => {
             note.tabIndex=-1;note.focus({preventScroll:true});note.scrollIntoView({block:'center'});
         }
     }
-    if (message.message) status(message.message, message.error, message.action);
+    if (message.message && !(message.type === 'feedbackManaged' && $('notesDialog').open))
+        status(message.message, message.error, message.action);
     buttons();
     activateCardAction();
 });

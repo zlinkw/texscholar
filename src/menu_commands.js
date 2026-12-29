@@ -11,7 +11,7 @@ const TARGETS = Object.freeze({
     formattedPaste: 'latex-utilities.formattedPaste',
     selectEnvironment: 'latex-workshop.select-env',
     wrapEnvironment: 'latex-workshop.wrap-env',
-    renameEnvironment: 'latex-workshop.multicursor-envname',
+    renameEnvironment: 'latex-workshop.select-envname',
     openVisual: 'latexVisualEditor.openVisual',
     selectSection: 'latex-workshop.select-section',
     foldSection: 'editor.foldRecursively',

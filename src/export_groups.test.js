@@ -11,6 +11,21 @@ test('final PDF selection only preselects confirmed paper and response roots onc
     assert.deepEqual(options.filter(row=>row.picked).map(row=>row.description),['论文正文','回复信']);
     assert(!finalPDFChoices({...roles,status:'changed'}).some(row=>row.picked));
 });
+function exportHost(t,root){
+    const uri=file=>({scheme:'file',fsPath:file,toString:()=>file}),folder={uri:uri(root)};
+    const subscriptions=[],disposable=()=>({dispose(){}}),commands=new Map(),errors=[];
+    const cfg={pythonPath:process.env.LOCAL_LATEX_PYTHON,gitPath:process.env.LOCAL_LATEX_GIT,
+        latexmkPath:path.join(process.env.LOCAL_LATEX_TEXBIN,process.platform==='win32'?'latexmk.exe':'latexmk')};
+    const vscode={Uri:{file:uri},QuickPickItemKind:{Separator:-1},commands:{registerCommand:(name,fn)=>{commands.set(name,fn);return disposable();}},
+        ProgressLocation:{Notification:15},window:{createOutputChannel:()=>({appendLine(){},dispose(){}}),withProgress:(_,fn)=>fn(),
+            showErrorMessage:text=>errors.push(text),showInformationMessage:()=>undefined},
+        workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder:()=>folder,textDocuments:[],
+            getConfiguration:()=>({get:(key,fallback)=>cfg[key]??fallback}),
+            onDidSaveTextDocument:disposable,onDidChangeWorkspaceFolders:disposable,onDidGrantWorkspaceTrust:disposable}};
+    activate({subscriptions},vscode);
+    t.after(()=>subscriptions.forEach(s=>s.dispose()));
+    return {vscode,commands,uri,errors};
+}
 test('export final PDFs compiles selected saved documents without a review session or ZIP',async t=>{
     const base=fs.mkdtempSync(path.join(testRoot,'pdf-')),root=path.join(base,'p');
     const entries=['paper/main.tex','reply/main.tex','extra.tex'];
@@ -18,21 +33,11 @@ test('export final PDFs compiles selected saved documents without a review sessi
         fs.mkdirSync(path.dirname(path.join(root,name)),{recursive:true});
         fs.writeFileSync(path.join(root,name),'\\documentclass{article}\n\\begin{document}\nFinal text '+i+'.\n\\end{document}\n','utf8');
     }
-    const uri=file=>({scheme:'file',fsPath:file,toString:()=>file}),folder={uri:uri(root)};
-    const subscriptions=[],disposable=()=>({dispose(){}}),commands=new Map(),errors=[];
-    const cfg={pythonPath:process.env.LOCAL_LATEX_PYTHON,gitPath:process.env.LOCAL_LATEX_GIT,
-        latexmkPath:path.join(process.env.LOCAL_LATEX_TEXBIN,process.platform==='win32'?'latexmk.exe':'latexmk')};
+    const {vscode,commands,uri,errors}=exportHost(t,root);
     let selection=[],destination=path.join(base,'自选.pdf');
-    const vscode={Uri:{file:uri},commands:{registerCommand:(name,fn)=>{commands.set(name,fn);return disposable();}},
-        ProgressLocation:{Notification:15},window:{createOutputChannel:()=>({appendLine(){},dispose(){}}),withProgress:(_,fn)=>fn(),
-            showQuickPick:(items,opts)=>{assert(opts.canPickMany);return items.filter(row=>selection.includes(row.label));},
-            showOpenDialog:()=>[uri(base)],showSaveDialog:()=>destination && uri(destination),
-            showErrorMessage:text=>errors.push(text),showInformationMessage:()=>undefined},
-        workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder:()=>folder,textDocuments:[],
-            getConfiguration:()=>({get:(key,fallback)=>cfg[key]??fallback}),
-            onDidSaveTextDocument:disposable,onDidChangeWorkspaceFolders:disposable,onDidGrantWorkspaceTrust:disposable}};
-    activate({subscriptions},vscode);
-    t.after(()=>subscriptions.forEach(s=>s.dispose()));
+    vscode.window.showQuickPick=(items,opts)=>{assert(opts.canPickMany);return items.filter(row=>selection.includes(row.label));};
+    vscode.window.showOpenDialog=()=>[uri(base)];
+    vscode.window.showSaveDialog=()=>destination && uri(destination);
     const invoke=commands.get('localLatex.exportFinalPDF');
     assert.equal((await invoke()).status,'cancelled');
     selection=entries.slice(0,2);
@@ -80,4 +85,36 @@ test('confirmed document groups export the selected source and explicitly chosen
     assert.equal(result.status,0,result.stderr);const output=JSON.parse(result.stdout);assert.deepEqual([...output.files].sort(),[...selected].sort());
     assert.equal(fs.readFileSync(path.join(dest,'fig/shared.png'),'utf8'),'fictional resource');assert(!fs.existsSync(path.join(dest,'reply.tex')));
     for(const [name,contents] of Object.entries(files))assert.equal(fs.readFileSync(path.join(root,name),'utf8'),contents);
+});
+test('submission selects only referenced local bibliography files and blocks unresolved citations',async t=>{
+    const base=fs.mkdtempSync(path.join(testRoot,'export-bib-')),root=path.join(base,'paper');
+    fs.mkdirSync(path.join(root,'fig'),{recursive:true});
+    const source='\\documentclass{article}\n\\begin{document}\nSee \\cite{sample}.\n'+
+        '% \\bibliography{private}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n';
+    const files={'main.tex':source,'refs.bib':'@misc{sample,author={A. Example},title={Sample},year={2025}}\n',
+        'reply.tex':'\\bibliography{private}', 'private.bib':'',
+        'fig/chapter.tex':'\\addbibresource[location=local]{other.bib}\n\\bibliography{refs,shared}\n',
+        'other.bib':'','shared.bib':'','fig/other.bib':''};
+    for(const [name,contents] of Object.entries(files))fs.writeFileSync(path.join(root,name),contents,'utf8');
+    const {vscode,commands,uri,errors}=exportHost(t,root);
+    t.mock.method(require('./document_roles'),'call',async()=>({status:'confirmed',files:[
+        {file:'main.tex',root:'main.tex'},{file:'fig/chapter.tex',root:'main.tex'},{file:'reply.tex',root:'reply.tex'}]}));
+    const submit=commands.get('localLatex.exportCleanSource');
+    for(const scenario of ['complete','omitted','missing-key']){
+        if(scenario==='missing-key')fs.writeFileSync(path.join(root,'main.tex'),source.replace('{sample}','{absent}'),'utf8');
+        const destination=path.join(base,scenario+'.zip');
+        vscode.window.showSaveDialog=()=>uri(destination);
+        vscode.window.showQuickPick=items=>items.some(x=>x.kind===-1)
+            ?items.filter(x=>x.picked && !(scenario==='omitted' && x.label==='refs.bib'))
+            :items.filter(x=>x.label==='main.tex');
+        const result=await submit();
+        if(scenario==='complete'){
+            assert.equal(result.status,'completed',errors.join('\n'));
+            assert.deepEqual(result.files,['fig/chapter.tex','main.pdf','main.tex','other.bib','refs.bib','shared.bib']);
+        }else{
+            assert.equal(result.status,'failed');
+            assert.match(errors.at(-1),/^投稿源码导出失败：main\.tex.*引用.*未生成 ZIP/);
+            assert(!fs.existsSync(destination));
+        }
+    }
 });

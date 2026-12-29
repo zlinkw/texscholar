@@ -17,6 +17,8 @@ test('Chinese menu aliases retain original targets, URI arguments, results and f
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'menu_commands.js'), 'utf8'), sandbox);
     const {activate, TARGETS} = sandbox.module.exports;
     activate({subscriptions: disposables});
+    // Workshop's multicursor command places two empty cursors before the old names.
+    assert.equal(TARGETS.renameEnvironment, 'latex-workshop.select-envname');
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
     const definitions = new Map(pkg.contributes.commands.map(x => [x.command, x]));
     assert(![...definitions.keys()].some(id => /bookmark/i.test(id)));

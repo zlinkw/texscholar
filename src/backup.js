@@ -616,8 +616,9 @@ function groupedExportChoices(list, roles, selectedRoots, separator) {
     for (const file of list) {
         const role=roles.files.find(item=>item.file===file.file);
         const group=groups.find(item=>item.root===role?.root) || unknown;
-        group.files.push({label:file.file,picked:group.root ? selectedRoots.includes(group.root) : false,
-            description:group.root ? (selectedRoots.includes(group.root)?'所选文档':'其他文档') : '需明确选择'});
+        const picked=group.root ? selectedRoots.includes(group.root) : !!file.bibliography;
+        group.files.push({label:file.file,picked,
+            description:group.root ? (picked?'所选文档':'其他文档') : picked?'所选文档的参考文献依赖':'需明确选择'});
     }
     return [...groups,unknown].filter(group=>group.files.length).flatMap(group=>[{label:group.label,kind:separator},...group.files]);
 }
@@ -752,21 +753,27 @@ function activate(context, vscode = require('vscode')) {
                 defaultUri:vscode.Uri.file(path.join(path.dirname(root), path.basename(root) + '-submission.zip'))});
             if (!destination) return {status:'cancelled'};
             const python = vscode.workspace.getConfiguration('localLatex',folder.uri).get('pythonPath','python');
-            const list = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'list-export','--repo',root], root));
             const roles=await require('./document_roles').call(vscode,root,'scan',undefined,run,context.globalStorageUri?.fsPath);
-            let choices=list.map(item=>({label:item.file,picked:item.suggested,description:item.suggested ? '常见论文文件' : '其他文件，仅明确选择时导出'}));
             const roots=roles.status==='confirmed' ? [...new Set(roles.files.map(item=>item.root).filter(Boolean))] : [];
-            let documents;
+            let documents,groups;
+            if (!request && roots.length) {
+                documents=await vscode.window.showQuickPick(roots.map(root=>({label:root,picked:true})),{canPickMany:true,title:'选择要投稿的已确认编译文档',placeHolder:'随后逐项核对文件和共享资源'});
+                if (!documents?.length) return {status:'cancelled'};
+                const selectedRoots=new Set(documents.map(item=>item.label));
+                groups=Object.fromEntries(roles.files.filter(row=>selectedRoots.has(row.root)).map(row=>[row.file,row.root]));
+            }
+            const list = JSON.parse(await run(python, ['-X','utf8',path.join(__dirname,'review_archive.py'),'list-export','--repo',root,
+                ...(groups?['--groups-stdin']:[])],root,groups && JSON.stringify(groups)));
+            let choices;
             if (request) {
                 if (!Array.isArray(request.documents) || !request.documents.length || !Array.isArray(request.files)) throw new Error('需明确指定编译入口和导出文件。');
                 const names=new Set(list.map(item=>item.file));
                 if (request.documents.some(name=>typeof name!=='string' || !name.endsWith('.tex') || !names.has(name)) || request.files.some(name=>!names.has(name))) throw new Error('所选文件不在当前可导出清单中。');
                 documents=request.documents.map(label=>({label}));
-            } else if (roots.length) {
-                documents=await vscode.window.showQuickPick(roots.map(root=>({label:root,picked:true})),{canPickMany:true,title:'选择要投稿的已确认编译文档',placeHolder:'随后逐项核对文件和共享资源'});
-                if (!documents?.length) return {status:'cancelled'};
+            } else if (groups) {
                 choices=groupedExportChoices(list,roles,documents.map(item=>item.label),vscode.QuickPickItemKind.Separator);
             } else {
+                choices=list.map(item=>({label:item.file,picked:item.suggested,description:item.suggested ? '常见论文文件' : '其他文件，仅明确选择时导出'}));
                 documents=await vscode.window.showQuickPick(list.filter(item=>item.file.endsWith('.tex')).map(item=>({label:item.file})),
                     {canPickMany:true,title:'选择本次投稿 PDF 的编译入口',placeHolder:'请选择完整文档的入口文件'});
                 if (!documents?.length) return {status:'cancelled'};
@@ -789,7 +796,14 @@ function activate(context, vscode = require('vscode')) {
             const result=await exportCleanSource(target);
             if (result.status==='source_changed') await vscode.window.showWarningMessage('导出期间论文发生变化，请核对并重新导出到新文件：'+result.exported);
             return result;
-        } catch(error) {vscode.window.showErrorMessage('投稿源码导出失败：'+error.message);return {status:'failed',error:error.message};}
+        } catch(error) {
+            let message=error.message;
+            if (error.code===2) {
+                try {message=JSON.parse(message).error || message;} catch { /* Keep plain-text diagnostics. */ }
+            }
+            vscode.window.showErrorMessage('投稿源码导出失败：'+message);
+            return {status:'failed',error:message};
+        }
     }));
     require('./plugin_control').registerArchive(context,async (root,operation)=>{
         if (operation.method==='backup_project') return backupProjectFromMcp(root, operation);

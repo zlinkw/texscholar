@@ -28,6 +28,21 @@ async function waitUntil(predicate) {
     assert(predicate());
 }
 const {view, locateDisplay} = require('./review_positions');
+test('whole lines include only their own line ending and keep Unicode block offsets', () => {
+    const {blockRange} = require('./review_positions');
+    for (const newline of ['\n','\r\n']) {
+        const text = '😀' + newline + '甲😀' + newline + newline + '末';
+        const start = text.indexOf('甲'), next = start + 3 + newline.length;
+        const expected = {start:start - 1, end:next - 2};
+        assert.deepEqual(blockRange(text,start,start+3,'paragraph'),expected);
+        assert.deepEqual(blockRange(text,start,next,'paragraph'),expected);
+        assert.throws(()=>blockRange(text,start,start+1,'paragraph'),/行尾/);
+        assert.throws(()=>blockRange(text,start+1,next,'paragraph'),/行首/);
+        assert.throws(()=>blockRange(text,start,start,'paragraph'),/完整行/);
+        assert.deepEqual(blockRange(text,next,next,'slot'),{start:expected.end,end:expected.end});
+        assert.equal(blockRange(text,text.length-1,text.length,'paragraph').end,Array.from(text).length);
+    }
+});
 
 test('mapRange tracks edits before and inside a block and rejects boundary crossings', () => {
     const {mapRange} = require('./review_positions');
@@ -705,6 +720,23 @@ test('a hidden pending active item no longer leaves a stale list highlight',asyn
     assert(f.listPackets.some(p=>p.type==='selection' && p.id===undefined));f.context.subscriptions.forEach(item=>item.dispose());
 });
 
+for (const command of ['reviewCheckedAccept','reviewListAccept']) test(command+' advances from a completed last row to the remaining review', async () => {
+    const f=hostFixture({autoPDF:false,questionStore:true}); await f.ui.ready;
+    try {
+        f.allCards.a=structuredClone(f.data); f.allCards.a.edit.kind='response';
+        await f.ui.refresh({repo:f.root,owner:'.codex-review/state.json'});
+        const row=f.rows()[0].children.find(item=>item.reviewTarget?.id==='a');
+        await f.ui.open(row.reviewTarget); await f.receive({type:'ready',instance:'page'});
+        f.check([[row,1]]);
+        await f.handlers.get('localLatex.'+command)();
+        await waitUntil(()=>f.ui.workbench.active?.id==='1');
+        await waitUntil(()=>f.ui.reviewList.current===f.rows()[0].children[0].id);
+        assert.equal(f.packets.findLast(m=>m.type==='content').c.id,'1');
+        assert.equal(f.edit.status,'pending');
+        assert.equal(f.allCards.a.edit.status,'accepted');
+    } finally {f.context.subscriptions.forEach(item=>item.dispose());}
+});
+
 test('multi-selection survives page reveal and passes all exact targets in one batch', async () => {
     const f=hostFixture({autoPDF:false}); await f.ui.ready;
     f.allCards['2']=structuredClone(f.data); f.allCards['2'].version='v2'; f.allCards['2'].edit.versions=['v2'];
@@ -734,12 +766,15 @@ test('checkboxes and explicit multi-selection retain exact targets while browsin
     rows=f.rows()[0].children.filter(row=>row.reviewTarget);
     f.navigate(rows[3]);
     assert.match(f.ui.reviewList.message,/已勾选 2 项/);
+    const checkedContext=()=>f.calls.findLast(([cmd,key])=>cmd==='setContext' && key==='localLatex.hasCheckedItems')?.[2];
+    assert.equal(checkedContext(),true);
     f.batchHook=async()=>{throw Error('decision boundary');};
     await f.handlers.get('localLatex.reviewCheckedAccept')(rows[3]);
     await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('decide-batch')));
     assert.deepEqual(f.backendCalls.findLast(c=>c.args.includes('decide-batch')).input.items.map(item=>item.id).sort(),['1','2']);
     rows=f.rows()[0].children.filter(row=>row.reviewTarget);
     f.check([[rows[0],0],[rows[1],0]]);
+    assert.equal(checkedContext(),false);
     const calls=f.backendCalls.length;
     await f.handlers.get('localLatex.reviewCheckedAccept')(rows[3]);
     assert.equal(f.backendCalls.length,calls);
@@ -4050,6 +4085,9 @@ test('hidden workbench decisions require a choice when the cursor points elsewhe
         editor.selection.start=0;
         await reject();
         assert.match(f.notices.at(-1),/原文位置/);
+        await f.handlers.get('localLatex.inlineTranslationSource')();
+        assert.match(f.notices.at(-1),/原文位置/);
+        assert.doesNotMatch(f.notices.at(-1),/接收/);
         assert(!f.backendCalls.some(c=>c.args.includes('decide')||c.args.includes('decide-batch')));
         editor.selection.start=f.ui.records.get('1').range.start;
         f.vscode.window.showQuickPick=async choices=>choices[1];
@@ -4070,7 +4108,16 @@ test('accept shortcut binds the visible card instead of an unrelated editor curs
     // The source editor still points at item 1; it must not choose the decision.
     await f.handlers.get('localLatex.inlineAccept')();
     assert.equal(f.ui.workbench.active.id,'ds','shortcut may reopen the choice, never the cursor target');
-    await f.receive({type:'accept',id:'ds',version:'v1',option:'B'});
+    await f.receive({type:'ready',instance:'page'});
+    await f.handlers.get('localLatex.inlineAccept')();
+    const request=f.packets.findLast(m=>m.type==='acceptSelection');
+    assert.equal(request.c.id,'ds');
+    assert.equal(request.instance,'page');
+    assert.equal(request.session,'batch');
+    assert(!f.backendCalls.some(c=>c.args.includes('decide-batch')));
+    await f.receive({type:'accept',instance:'page',id:'ds',version:'v1',option:'B',session:'retired'});
+    assert.match(f.packets.findLast(m=>m.error).message,/批次/);
+    await f.receive({type:'accept',instance:'page',id:'ds',version:'v1',option:'B',session:request.session});
     t.mock.timers.tick(0);await waitUntil(()=>f.backendCalls.some(c=>c.args.includes('decide-batch')));
     const call = f.backendCalls.findLast(c=>c.args.includes('decide-batch'));
     assert.deepEqual(call.input.items.map(({id,version,option})=>({id,version,option})),[{id:'ds',version:'v1',option:'B'}]);

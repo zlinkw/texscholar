@@ -68,4 +68,16 @@ function locateDisplay(data, current, previous = view(data.source.text)) {
     if (current.start !== undefined && (result.start === result.end ? result.start >= current.start && result.start < current.end : result.start < current.end && result.end > current.start)) return;
     return result;
 }
-module.exports = {view, locateDisplay, nativeOffset, codePointOffset, mapRange, trackChanges};
+function blockRange(text, start, end, kind) {
+    if (start === end && kind !== 'slot') throw new Error('请先选择要审核的完整行。');
+    // A selection ending at the last visible character covers that line's EOL.
+    if (start !== end && text[end - 1] !== '\n') {
+        if (text.startsWith('\r\n', end)) end += 2;
+        else if (text[end] === '\n') end++;
+    }
+    const boundary = offset => offset === 0 || offset === text.length || text[offset - 1] === '\n';
+    if (!boundary(start) || !boundary(end))
+        throw new Error(start === end ? '请把插入点放在行首或文件末尾。' : '请从行首选到行尾，或选到下一行行首。');
+    return {start: codePointOffset(text, start), end: codePointOffset(text, end)};
+}
+module.exports = {view, locateDisplay, nativeOffset, codePointOffset, mapRange, trackChanges, blockRange};

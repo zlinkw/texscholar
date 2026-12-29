@@ -152,6 +152,7 @@ body.translation-parallel .reference>h4,body.translation-parallel .reference>det
 .translationControl{font-size:12px;display:flex;align-items:center;gap:4px}
 .statusTools{font-size:11px;padding:2px 10px;border-bottom:1px solid var(--vscode-panel-border)}
 .statusTools>summary{cursor:pointer;color:var(--vscode-descriptionForeground)}
+#backupNotice{color:var(--vscode-editorWarning-foreground);font-weight:600}
 .statusTools button{font-size:11px;min-height:22px;padding:2px 5px}
 #batchCheck:empty,#queueLine:has(#queueStatus:empty):has(button[hidden]){display:none}
 #requirementsSection:has(#questions:empty){display:none}
