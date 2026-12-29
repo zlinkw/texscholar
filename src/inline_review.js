@@ -247,17 +247,18 @@ function createInlineReview(vscode, context, execute = run) {
     const diagnostics = vscode.window.createOutputChannel?.('TeXScholar 接收与备份');
     if (diagnostics) context.subscriptions.push(diagnostics);
     const acceptanceStatus = vscode.window.createStatusBarItem?.();
-    let acceptanceScope, acceptanceRows = [];
+    const acceptanceRows = [];
     if (acceptanceStatus) {
         acceptanceStatus.command='localLatex.reviewAcceptedDetails';
-        context.subscriptions.push(acceptanceStatus, vscode.commands.registerCommand('localLatex.reviewAcceptedDetails', () =>
-            vscode.window.showQuickPick(acceptanceRows.map(row=>({label:row.id+' · '+row.option,description:row.file})),
-                {title:'本批已接收并保存',placeHolder:'已保存的审核项；点击以关闭明细'})));
+        context.subscriptions.push(acceptanceStatus, vscode.commands.registerCommand('localLatex.reviewAcceptedDetails', () => {
+            if (!acceptanceRows.length) return;
+            return vscode.window.showQuickPick(acceptanceRows.map(row=>({label:row.id+' · '+row.option,description:row.file})),
+                {title:'本批已接收并保存',placeHolder:'已保存的审核项；点击以关闭明细'});
+        }));
     }
     function acceptedNotice(c, session, rows) {
-        if (!acceptanceStatus) return;
-        const scope=JSON.stringify([c.repo,c.owner,session]);
-        if (scope!==acceptanceScope) {acceptanceScope=scope;acceptanceRows=[];}
+        if (!acceptanceStatus || !rows.length || !activeScope || !sameFile(activeScope.repo,c.repo) ||
+            activeScope.owner!==c.owner || batch!==session) return;
         acceptanceRows.push(...rows);
         acceptanceStatus.text='$(check) 已接收 '+acceptanceRows.length+' 项';
         acceptanceStatus.tooltip='已接收并保存；点击查看编号、方案和文件。Git 备份已在后台排队。';
@@ -293,6 +294,15 @@ function createInlineReview(vscode, context, execute = run) {
     const changedFiles = new Set(), reviewFiles = new Set(), deferredFiles = new Set();
     const pendingSync = new Set(), dueSync = new Map(), seenSources = new Map();
     const completedDecisions = new Map();let decisionSequence=0;
+    function clearDecisions() {
+        completedDecisions.clear();
+        acceptanceRows.length=0;
+        if (acceptanceStatus) {
+            acceptanceStatus.hide();
+            acceptanceStatus.text='';
+            acceptanceStatus.tooltip=undefined;
+        }
+    }
     const decisionKey=(c,session)=>JSON.stringify([c.repo,c.owner,session,c.id,c.version]);
     function rememberDecisions(items, session) {
         for (const item of items) completedDecisions.set(decisionKey(item,session),++decisionSequence);
@@ -705,7 +715,7 @@ function createInlineReview(vscode, context, execute = run) {
         const closed=activeScope;activeScope=undefined;latestReviewState=latestReviewScope=undefined;batch=undefined;queueChanged();
         clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined;
         clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
-        completedDecisions.clear();
+        clearDecisions();
         watcher?.dispose();stateWatcher?.dispose();watchedScope=undefined;
         for(const item of evidenceWatchers.values())item.dispose();evidenceWatchers.clear();
         changedFiles.clear();reviewFiles.clear();deferredFiles.clear();records.clear();
@@ -966,7 +976,7 @@ function createInlineReview(vscode, context, execute = run) {
         if (watchedScope && sameFile(watchedScope.repo, c.repo) && watchedScope.owner === c.owner) return;
         clearTimeout(retryTimer); retryTimer=retryInvalidated=retryReason=undefined;
         clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
-        completedDecisions.clear();
+        clearDecisions();
         for (const item of evidenceWatchers.values()) item.dispose();
         evidenceWatchers.clear();
         watcher?.dispose(); stateWatcher?.dispose(); changedFiles.clear(); reviewFiles.clear(); deferredFiles.clear(); renderedOwnerHash = undefined; ownerAfterWrite = undefined;
@@ -1080,7 +1090,7 @@ function createInlineReview(vscode, context, execute = run) {
             await invalidateAutomaticPDF(c.repo);
             if (retryTimer || retryInvalidated) {clearTimeout(retryTimer); retryTimer=retryInvalidated=undefined; changedFiles.clear();}
             clearTimeout(syncTimer);syncTimer=syncDeadline=undefined;pendingSync.clear();dueSync.clear();seenSources.clear();
-            completedDecisions.clear();
+            clearDecisions();
             pdfMetadata.clear(); previewChoices.clear(); workbenchPDFStatus.clear(); records.clear();
         }
         batch = state.session;queueChanged();

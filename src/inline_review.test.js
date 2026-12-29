@@ -183,7 +183,8 @@ function hostFixture({tex = true, state = true, sidecar = state, autoPDF = true,
     fs.writeFileSync(file, value, 'utf8');
     if (state) fs.writeFileSync(owner, '\\documentclass{article}\n', 'utf8');
     if (sidecar) {fs.mkdirSync(path.join(root,'.codex-review')); fs.writeFileSync(path.join(root,'.codex-review','state.json'),'{}','utf8');}
-    const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [], acceptedStatus = {show() {}, hide() {}, dispose() {}}, queueStatus = {show() {}, hide() {}, dispose() {}};
+    const calls = [], notices = [], backendCalls = [], handlers = new Map(), packets = [], trees = [], listPackets = [], reveals = [];
+    const acceptedStatus = {visible:false, show() {this.visible=true;}, hide() {this.visible=false;}, dispose() {}}, queueStatus = {show() {}, hide() {}, dispose() {}};
     let statusItems=0;
     let receive, panelDispose, panelObject, panels = 0, provider, viewReceive, fileChanged, texChanged, saveHandler, documentChanged, configurationChanged, selectionHandler, activeEditorHandler, workspaceChanged, sourceValue, cardsHook, cardsTransform, indexHook, inspectHook, pdfHook, batchPDFHook, rolesHook, manualHook, syncHook, saveSourceHook, batchHook, decideHook, revealHook, statusHook, relocationHook, finalHook, statusSession = 'batch';
     const original = value, edit = {file: path.basename(file), kind: 'manuscript', deferred: true, status: 'pending', versions: ['v1'], requests: [], questions: []};
@@ -462,7 +463,9 @@ test('closing a project invalidates the running accepted PDF publication intent'
     await f.ui.open(c);await f.receive({type:'ready',instance:'page'});
     await f.receive({type:'accept',id:'1',version:'v1',option:'A',instance:'page'});t.mock.timers.tick(0);
     const intent=await waiting;assert.equal(JSON.parse(fs.readFileSync(intent.file,'utf8')).token,intent.token);
+    assert.equal(f.acceptedStatus.visible,true);
     f.workspaceChanged({removed:[{uri:{fsPath:f.root}}]});
+    assert.equal(f.acceptedStatus.visible,false);
     try {await waitUntil(()=>fs.readFileSync(intent.file,'utf8').includes('"token":null'));}
     catch (error) {throw new Error('publication intent was not invalidated: '+JSON.stringify(f.notices),{cause:error});}
     release();await f.ui.whenPDFIdle();
@@ -498,9 +501,20 @@ test('successful decisions accumulate one expandable saved summary with exact ch
     await f.handlers.get('localLatex.reviewListAccept')();
     await waitUntil(()=>f.acceptedStatus.text?.includes('2 项'));
     assert.match(f.acceptedStatus.text,/已接收 2 项/);assert(!f.notices.some(message=>/已接收并保存/.test(message)));
+    const suspend=f.handlers.get('localLatex.suspendProjectReviewForReset'), reset=f.handlers.get('localLatex.resetProjectReviewMemory');
+    const other=path.join(f.root,'other');
+    await suspend(other);await reset(other);
+    assert.equal(f.acceptedStatus.visible,true);
     let details;f.vscode.window.showQuickPick=async choices=>{details=choices;};
     await f.handlers.get('localLatex.reviewAcceptedDetails')();
     assert.deepEqual(details.map(row=>[row.label,row.description]),[['1 · B','paper.tex'],['2 · A','paper.tex']]);
+    await suspend(f.root);await reset(f.root);
+    assert.equal(f.acceptedStatus.visible,false);
+    assert.equal(f.acceptedStatus.text,'');
+    assert.equal(f.acceptedStatus.tooltip,undefined);
+    details=undefined;
+    await f.handlers.get('localLatex.reviewAcceptedDetails')();
+    assert.equal(details,undefined,'a stale click must not open details after the reset');
     for(const item of f.context.subscriptions)item.dispose();
 });
 
@@ -1503,6 +1517,12 @@ test('MCP review decisions validate exact targets without prompting and return t
         const saved=await execute(f.vscode,f.context,f.root,operation,()=>true);
         assert.equal(saved.decision,method==='accept'?'accepted':'rejected');
         assert.equal(f.edit.status,saved.decision);
+        if(method==='accept'){
+            assert.equal(f.acceptedStatus.visible,true);
+            f.cardsTransform=packet=>({...packet,session:'next-batch'});
+            await f.ui.refresh({repo:f.root,owner:listed.owner});
+            assert.equal(f.acceptedStatus.visible,false,'a new batch must not show the old count');
+        }
     }
 });
 

@@ -556,6 +556,52 @@ test('translation shows restoration warnings and supplier failure', async () => 
     assert(messages.some(m=>m.type==='translation'&&m.key==='A'&&m.error==='供应商不可用'));
 });
 
+test('whole-card translation toggles insertions, original text and linked questions without re-requesting on hide', () => {
+    const source=require('node:fs').readFileSync(require.resolve('./review_workbench_client'),'utf8');
+    const current={repo:'/fixture',owner:'state',id:'7',version:'v1'};
+    const action={c:current,session:'batch',intent:'translate',token:'command'};
+    const calls=[], nodes={translationLayout:{},originalZh:{},'zh-A':{},'zh-B':{},'zh-C':{},'zh-question0':{}};
+    const client={current,currentSession:'batch',waiting:false,reviewMode:'paragraph',chinese:true,
+        data:{original:'',edit:{questions:[{quote:'How many?'}]}},options:['A','B','C'].map(label=>({label,after:'Insert '+label})),
+        translatedText:new Map(),paragraphClosed:new Set(),questionNodes:new Map(),send:type=>calls.push(type),
+        $:id=>nodes[id],document:{body:{classList:{toggle(){}}},querySelectorAll:()=>Object.values(nodes).slice(1)},
+        renderReadings(){},remember(){},observeQuestionTranslations(){}};
+    const functions=source.match(/^function (?:translationSource|translationNode|setTranslationLayout|executeCardAction)\([^]*?^\}/gm);
+    require('node:vm').runInNewContext(functions.join('\n'),client);
+    const toggle=()=>{client.consumedCardAction=action.token;client.executeCardAction(action);};
+    toggle();
+    assert.deepEqual(calls,['translate']);
+    for(const o of client.options) client.translatedText.set(o.label,{source:o.after,text:'译文 '+o.label});
+    toggle();
+    assert.equal(nodes.translationLayout.value,'hidden');
+    assert(['A','B','C'].every(label=>nodes['zh-'+label].hidden));
+    assert.deepEqual(calls,['translate']);
+    toggle();
+    assert(['A','B','C'].every(label=>!nodes['zh-'+label].hidden));
+    assert.deepEqual(calls,['translate','translate']);
+    for(const [key,text] of [['original','Existing text'],['question0','How many?']]) {
+        client.data.original=key==='original'?text:'';
+        client.translatedText.clear();
+        client.translatedText.set(key,{source:text,text:'译文'});
+        toggle();
+        assert.equal(nodes.translationLayout.value,'hidden');
+        toggle();
+        assert.equal(nodes.translationLayout.value,'below');
+    }
+    assert.equal(calls.length,4);
+    const closed=JSON.stringify([current.id,current.version,'A']);
+    client.translatedText.clear();
+    client.translatedText.set('A',{source:'Insert A',text:'译文 A'});
+    client.paragraphClosed.add(closed);
+    nodes['zh-A'].hidden=true;
+    toggle();
+    assert(!client.paragraphClosed.has(closed) && !nodes['zh-A'].hidden);
+    client.translatedText.set('A',{source:'Previous A',text:'过期译文'});
+    toggle();
+    assert.equal(nodes.translationLayout.value,'below');
+    assert.equal(calls.length,6);
+});
+
 test('automatic paragraph translation only requests visible source areas', async () => {
     let receive;const calls=[];
     const c={repo:'/visible',owner:'state',id:'1',version:'v1'},data={version:'v1',original:'Old text',source_match:true,edit:{file:'main.tex',kind:'manuscript',versions:['v1'],requests:[],questions:[]},options:[{label:'A',after:'Visible text',reason:'A',changes:[]},{label:'B',after:'Hidden text',reason:'B',changes:[]}]};

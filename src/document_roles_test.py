@@ -280,6 +280,27 @@ class FileRoles(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
         self.assertFalse((self.root / '.codex-review').exists())
 
+    def test_initial_suggestions_distinguish_author_rules_and_addressed_reviewer(self):
+        header = '% !TeX program = pdflatex\n% CODEX-RULES-BEGIN\n% 保留数值。\n% CODEX-RULES-END\n'
+        article = '\\documentclass{article}\n\\begin{document}\n\\section{Methods}\nWe measured the control.\n\\end{document}\n'
+        self.write('sample.tex', header + article)
+        self.write('example.tex', article)
+        self.write('reference_template.tex', header + article)
+        self.write('reply.tex', '\\documentclass{article}\n\\begin{document}\n\\section{Response to Reviewer 1}\n'
+                                'Thank you for the question.\nWe measured the control twice.\n\\end{document}\n')
+        self.write('combined.tex', '\\section*{Response to the Reviewer \\#2}\n% CODEX-QUESTION R2-Q1\n')
+        self.write('questions.tex', '\\section{Reviewer 1}\nHow is the control measured?\n')
+        data = scan(self.root, self.profile)
+        self.assertEqual(data['status'], 'unconfirmed')
+        self.assertEqual(data['files'], [])
+        suggestions = {row['file']: row['roles'] for row in data['suggested']}
+        self.assertEqual(suggestions['sample.tex'], ['manuscript'])
+        self.assertEqual(suggestions['example.tex'], ['template'])
+        self.assertEqual(suggestions['reference_template.tex'], ['template'])
+        self.assertEqual(suggestions['reply.tex'], ['response'])
+        self.assertEqual(suggestions['combined.tex'], ['response', 'review'])
+        self.assertEqual(suggestions['questions.tex'], ['review'])
+
     def test_confirmation_preserves_bom_crlf_magic_body_and_no_ordinary_reconfirmation(self):
         file = self.root / '任意名称.tex'
         raw = b'\xef\xbb\xbf' + file.read_text(encoding='utf-8').replace('\n', '\r\n').encode('utf-8')
@@ -291,7 +312,11 @@ class FileRoles(unittest.TestCase):
         self.assertEqual(updated, raw)
         self.assertEqual(scan(self.root,self.profile)['status'], 'confirmed')
         self.write('章节/method.tex', '\\section{Method}\nA revised factual sentence.\n')
-        self.assertEqual(scan(self.root,self.profile)['status'], 'confirmed')
+        self.write('letter.tex', '\\documentclass{letter}\n\\section{Response to Reviewer 1}\n')
+        current = scan(self.root, self.profile)
+        self.assertEqual(current['status'], 'confirmed')
+        self.assertEqual(next(row['roles'] for row in current['files'] if row['file'] == 'letter.tex'), ['response', 'review'])
+        self.assertEqual(next(row['roles'] for row in current['suggested'] if row['file'] == 'letter.tex'), ['response'])
         self.assertEqual(selected_root(self.root, '章节/method.tex', self.profile)['root'], '任意名称.tex')
         self.assertFalse((self.root / '.codex-review/objects').exists())
 

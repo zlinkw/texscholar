@@ -454,6 +454,9 @@ function renderExcerptViews(container, views, conflict) {
 function translationSource(key) {
     return key === 'original' ? data.original : key.startsWith('question') ? data.edit.questions?.[Number(key.slice(8))]?.quote : options.find(o => o.label === key)?.after;
 }
+function translationNode(key) {
+    return key === 'original' ? $('originalZh') : $('zh-' + key);
+}
 function translationComparison(key, entry, node) {
     if (key.startsWith('question')) return {changes: [], side: 'readonly'};
     const pair = comparison === 'original' ? [] : comparison.split(':');
@@ -469,7 +472,7 @@ function translationComparison(key, entry, node) {
     return {changes: textChanges(node, before.text, after.text, true), side: key === oldKey ? 'original' : 'candidate'};
 }
 function renderTranslation(key, entry) {
-    const node = key === 'original' ? $('originalZh') : $('zh-' + key);
+    const node = translationNode(key);
     if (!node || entry.source !== translationSource(key)) return;
     if (options.some(o => o.label === key && hasDraft(o))) {node.hidden = true; return;}
     const {changes, side} = translationComparison(key, entry, node);
@@ -1764,7 +1767,11 @@ function executeCardAction(action) {
         return;
     }
     if (action.intent==='translate') {
-        const visible=chinese && translatedText.has('original');
+        const visible=chinese && [...translatedText].some(([key,entry])=>
+            entry.source===translationSource(key) && translationNode(key)?.hidden===false);
+        if (chinese && !visible) {
+            for (const key of translatedText.keys()) paragraphClosed.delete(JSON.stringify([current.id,current.version,key]));
+        }
         setTranslationLayout(visible?'hidden':'below');
         if(!visible)send('translate',{},false);
         return;

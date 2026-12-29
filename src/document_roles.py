@@ -111,11 +111,18 @@ def structure(root, rel, text, names):
 def infer(text, rel, fact, parents):
     plain = plain_tex(text)
     reasons = []
-    response = bool(re.search(r'\\(?:response|Qmixed)\b|(?:we\s+)?thank(?:s)?\s+(?:the\s+)?reviewer|thank\s+you\s+for\s+(?:the\s+)?(?:comment|suggestion)|response\s+to\s+(?:the\s+)?reviewers|回复审稿', plain, re.I)
-                    or re.search(r'^\s*%\s*CODEX-RESPONSE\b', text, re.M))
-    review = bool(re.search(r'reviewer\s*(?:#?\s*\d|comments)|审稿(?:意见|人)|major\s+comments|minor\s+comments', plain, re.I)
+    # A reviewer addressed in a reply is not itself evidence of quoted comments.
+    remaining, replies = re.subn(
+        r'\\(?:response|Qmixed)\b|(?:thanks?|responses?\s+to)\s+(?:the\s+)?reviewers?\b'
+        r'|thank\s+you\s+for\s+(?:the\s+)?(?:comment|suggestion|question)s?\b|回复审稿(?:意见|人)?',
+        ' ', plain, flags=re.I)
+    response = bool(replies or re.search(r'^\s*%\s*CODEX-RESPONSE\b', text, re.M))
+    review = bool(re.search(r'reviewer\s*(?:#?\s*\d|comments)|审稿(?:意见|人)|major\s+comments|minor\s+comments', remaining, re.I)
                   or re.search(r'^\s*%\s*CODEX-QUESTION\b', text, re.M))
-    template = bool(re.search(r'(?:template|example|sample|模板)', rel, re.I))
+    # A standalone paper with author rules may still have the publisher's example name.
+    paper_header = fact['documentclass'] and re.match(
+        r'(?:[ \t]*(?:%[^\n]*)?\n)*[ \t]*%[ \t]*CODEX-(?:RULES|WRITING-PROFILE)\b', text)
+    template = re.search(r'template|模板', rel, re.I) or (not paper_header and re.search(r'example|sample', rel, re.I))
     if template:
         roles = ['template']; reasons.append('文件名有模板／示例线索，需确认是否只是参考资料')
     elif response:
