@@ -80,10 +80,15 @@ async function viewerHTML(vscode, panel, workshop) {
 }
 
 function groupFor(groups, known, layout) {
-    if (known && groups.includes(known)) return known;
-    // VS Code numbers editor groups in grid order, main window first.
+    // VS Code can still list the old window while closing its last tab.
+    if (known && groups.includes(known) && known.tabs.length) return known;
+    if (!layout?.groups) return;
+    // Columns span all windows, main first, but the layout is for the active
+    // window only. A column beyond that layout proves the active group floats.
     function leaves(node) {return node.groups?.reduce((n,g)=>n+leaves(g),0) || 1;}
-    if (layout?.groups) return groups.find(g=>g.viewColumn>leaves(layout));
+    const count=leaves(layout), active=groups.find(g=>g.isActive);
+    if (active?.viewColumn>count) return active===known ? undefined : active;
+    return groups.find(g=>g!==known && g.viewColumn>count);
 }
 
 function reviewPoint(pages, id) {
@@ -132,7 +137,10 @@ function activate(context, vscode) {
         const matches=[...entries].filter(e=>samePath(e.file,file));
         return matches.find(e=>e.panel.visible) || matches.at(-1);
     };
-    const target = async () => groupFor(groups.all, floatingGroup, await command('vscode.getEditorLayout'));
+    const target = async () => {
+        const layout=await command('vscode.getEditorLayout');
+        return groupFor(groups.all,floatingGroup,layout);
+    };
     function rememberViews() {
         if (!context.workspaceState) return;
         const views=[...entries].filter(e=>e.ready && !e.draft && !e.writing && e.view)
@@ -162,7 +170,11 @@ function activate(context, vscode) {
     }
     async function place(file, group) {
         const tab = tabFor(file);
-        if (!tab || tab.group===group) return;
+        if (!tab) return;
+        if (tab.group===group) {
+            floatingGroup=group;
+            return;
+        }
         if (groups.activeTabGroup.activeTab !== tab) throw new Error('活动标签已变化，未移动其他编辑器。');
         if (group) await command('moveActiveEditor',{to:'position',by:'group',value:group.viewColumn});
         else await command('workbench.action.moveEditorToNewWindow');
@@ -189,7 +201,7 @@ function activate(context, vscode) {
                 const uri = vscode.Uri.file(file);
                 opening.add(uri.fsPath);
                 try {
-                    const fallback = previousGroup && detach ? groups.all[0] : groups.activeTabGroup;
+                    const fallback = detach && (previousGroup || groups.activeTabGroup===floatingGroup) ? groups.all[0] : groups.activeTabGroup;
                     await command('vscode.openWith',uri,TYPE,{viewColumn:existing?.group.viewColumn ?? anchor?.viewColumn ?? fallback.viewColumn,preview:false});
                     check();
                     if (detach && (!existing || force)) {

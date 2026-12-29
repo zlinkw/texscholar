@@ -892,6 +892,8 @@ AI 可在当前任务、论文和审核批次内直接处理审核决定，无�
 
 **你操作**：把浮动 PDF 窗口拖到第二块屏幕，主屏保留审核页。设置 `localLatex.pdf.openLocation` 默认为 `floating`，后续 PDF 复用已有浮动窗口。选择 `current` 后，新打开的 PDF 留在当前窗口。
 
+恢复工作区后，已有的 PDF 浮窗可以继续使用。关闭最后一个浮动标签后立即重开，插件会避开正在关闭的窗口。若使用隐藏窗口的 VS Code 扩展测试宿主，辅助窗口可能创建后仍不可见。此时可选 `current` 在主窗口查看。
+
 普通正文或回复信 PDF 也可以在主窗口文件树中右键，选择 **在双屏浮动窗口打开 PDF（与主窗口共享定位）**。
 
 不要为了双屏重新打开一套相同论文工作区。使用浮动编辑器窗口即可共享当前项目；需要移回主屏时使用 VS Code 原生标签／窗口操作。
@@ -1118,6 +1120,10 @@ Google 两个入口默认读取当前 Windows／macOS 系统的静态 HTTP／HTT
 | 转换粘贴表格／图片 | Ctrl+Shift+V | Cmd+Shift+V |
 | 切换公式预览 | Ctrl+Alt+Shift+M | Cmd+Option+Shift+M |
 | 刷新公式预览 | Ctrl+Alt+Shift+P | Cmd+Option+Shift+P |
+
+在本地 LaTeX 文件中，复制已有 PNG、JPG、JPEG、EPS 或 PDF 的完整路径或相对路径，执行 **粘贴并转换为 LaTeX（表格或图片）**。TeXScholar 按图片模板插入一次引用。未选中文字时直接引用原文件，选中文字时可用它命名副本。
+
+在 Windows 本地工作区，复制截图后用同一命令，核对保存目录和文件名再按回车。插件用 PowerShell 7 读取位图并保存为 PNG，需能从 PATH 找到 `pwsh.exe`。按 Esc 取消不会创建图片或插入引用。表格转换和其他平台的剪贴板位图处理沿用 LaTeX Utilities。若已安装该扩展并开启 `latex-utilities.formattedPaste.useAsDefault`，转换粘贴随之改用 Ctrl+V 或 Cmd+V。
 
 公式预览和可视化编辑需要安装相应配套扩展。编辑器焦点不在 LaTeX 中时，一些键不会生效。审核快捷键作用于当前定位项，不确定时优先点卡片上的按钮。Mac 组合仍需实机核对。
 

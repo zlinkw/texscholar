@@ -46,11 +46,20 @@ test('PDF warm order uses physical pages and counts each spanning marker once',(
 });
 test('reuse floating groups without mistaking nested main-window splits for windows',()=>{
     const {groupFor}=require('./pdf_viewer');
-    const groups=[1,2,3,4].map(viewColumn=>({viewColumn}));
+    const groups=[1,2,3,4].map(viewColumn=>({viewColumn,tabs:[{}]}));
     const layout={groups:[{}, {groups:[{},{}]}]};
     assert.equal(groupFor(groups,undefined,layout),groups[3]);
     assert.equal(groupFor(groups.slice(0,3),groups[3],layout),undefined);
     assert.equal(groupFor(groups,groups[3],{groups:[{}]}),groups[3]);
+    groups[3].isActive=true;
+    assert.equal(groupFor(groups,undefined,{groups:[{}]}),groups[3],
+        'after a restart the layout describes the active floating window, not the three main columns');
+    groups[3].tabs=[];
+    assert.equal(groupFor(groups,groups[3],{groups:[{}]}),undefined,
+        'do not reopen a PDF in a floating group still listed after its last tab closed');
+    groups[3].isActive=false;
+    groups[1].isActive=true;
+    assert.equal(groupFor(groups,groups[3],layout),undefined);
 });
 test('SyncTeX overlays distinguish input files, zero-height deletion rows and multiple boxes',()=>{
     const {rectangles}=require('./pdf_marks');
@@ -128,6 +137,46 @@ test('floating PDF opening shares the source workbench and refuses to move an un
     assert.equal(calls.at(-1)[3].viewColumn, 2);
     await openFloating(vscode, uri, true);
     assert.equal(calls.filter(x => x[0] === 'workbench.action.moveEditorToNewWindow').length, 2, 'explicit detach also moves a PDF already open in the source workbench');
+});
+test('explicit floating reuses a restored viewer and avoids its closing window on reopen',async()=>{
+    const fs=require('node:fs/promises'),path=require('node:path');
+    const {openFloating}=require('./pdf_navigation');
+    const file=path.join(await fs.mkdtemp(path.join(testRoot,'reopen-')),'paper.pdf');
+    await fs.writeFile(file,'fixture');
+    const uri={scheme:'file',fsPath:file},input={viewType:'texscholar.pdf',uri};
+    const [main,split,old]=[1,2,3].map(viewColumn=>({viewColumn,tabs:[]}));
+    const groups={all:[main,split,old],activeTabGroup:old,onDidChangeTabs(){}},opened=[];
+    function show(group) {
+        groups.activeTabGroup.isActive=false;
+        groups.activeTabGroup=group;
+        group.isActive=true;
+        group.activeTab={input,group};
+        group.tabs=[group.activeTab];
+    }
+    show(old);
+    const vscode={window:{tabGroups:groups,registerCustomEditorProvider(){}},extensions:{getExtension(){}},
+        workspace:{isTrusted:true},Uri:{file:()=>uri},commands:{registerCommand(){},async executeCommand(id,_,type,options){
+            if(id==='vscode.getEditorLayout') return {groups:[{}]};
+            if(id==='vscode.openWith'){
+                const group=groups.all.find(g=>g.viewColumn===options.viewColumn);
+                opened.push(group);
+                return show(group);
+            }
+            assert.equal(id,'workbench.action.moveEditorToNewWindow');
+            const next={viewColumn:3};
+            main.tabs=[];
+            groups.all=[main,split,next];
+            show(next);
+        }}};
+    require('./pdf_viewer').activate({subscriptions:[]},vscode);
+    await openFloating(vscode,uri,true);
+    assert.deepEqual(opened,[old]);
+    old.tabs=[];old.activeTab=undefined;
+    await openFloating(vscode,uri,true);
+    assert.deepEqual(opened,[old,main]);
+    assert.equal(groups.activeTabGroup.viewColumn,3);
+    assert.notEqual(groups.activeTabGroup,old);
+    assert.equal(groups.activeTabGroup.activeTab.input, input);
 });
 test('two PDF tabs route review snapshots and normal replies to the original source window', async () => {
     const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');

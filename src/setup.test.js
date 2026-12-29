@@ -261,6 +261,21 @@ test('MCP setup handler is registered and reports direct configuration, restore 
         assert.equal(installed.status,'command_returned');assert.deepEqual(installed.install_commands_returned,['james-yu.latex-workshop']);
         assert.equal(commands[0][0],'workbench.extensions.installExtension');
         assert.equal(confirmations.length,0);
+        const install=handlers.get('localLatex.installRecommended');
+        f.vscode.extensions.getExtension=id=>id==='james-yu.latex-workshop' ? {} : undefined;
+        f.vscode.window.showQuickPick=async()=>undefined;
+        await install();
+        assert.equal(commands.length,1);
+        f.vscode.window.showQuickPick=async rows=>{
+            assert(!rows.some(row=>row.label==='james-yu.latex-workshop'));
+            return rows.filter(row=>row.label==='usernamehw.errorlens');
+        };
+        const errors=[];
+        f.vscode.window.showErrorMessage=message=>errors.push(message);
+        f.vscode.commands.executeCommand=async(...args)=>{commands.push(args);throw Error('publisher trust required');};
+        await install();
+        assert.deepEqual(commands.slice(1),[['workbench.extensions.installExtension','usernamehw.errorlens']]);
+        assert.deepEqual(errors,['publisher trust required']);
         assert.equal(setupRegistrations,1,'one complete MCP handler owns environment, extension and configuration operations');
         assert.equal(handlers.has('localLatex.setupWriting'),true);
     } finally {tools.discover=old.discover;tools.configureEnvironment=old.configureEnvironment;plugin.registerSetup=registerSetup;}
