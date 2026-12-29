@@ -279,6 +279,16 @@ def ask_host(root, operation):
 
 
 def dispatch(server, name, args, version):
+    if name == 'library_transfer':
+        if args['action'] not in ('catalog','export','compare','preview','import'):
+            raise Conflict('未知资源库导入导出操作。')
+        if args['scope'] == 'project':
+            from project_transfer import transfer
+        elif args['scope'] in ('personal','source'):
+            from library_transfer import transfer
+        else:
+            raise Conflict('未知库作用域。')
+        return transfer(server, args)
     if name == 'render_draft':
         root, _ = server.project(args['project'])
         _, (result,) = render_options(server, root, terminology.read(root), version, args, [args['sentences']])
@@ -329,7 +339,7 @@ def host_command(storage, args):
     # Only the local editor invokes apply, after showing an immutable diff.
     if args['action'] == 'tool':
         from mcp_server import Server
-        if args['name'] not in ('library_query','library_change','read_context','render_draft',
+        if args['name'] not in ('library_query','library_change','library_transfer','read_context','render_draft',
                                 'prepare_block','propose_options','rework_options'):
             raise Conflict('不支持的写作面板操作。')
         return Server(Path(storage)/'mcp-workspaces').call(args['name'], args['params'])

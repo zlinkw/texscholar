@@ -43,6 +43,7 @@ const groups = {
         ['当前论文术语库','localLatex.projectTerminology'],
         ['个人论文提示词','localLatex.personalPrompts'],
         ['确认论文文件角色','localLatex.confirmFileRoles'],
+        declared('localLatex.writingLibraryTransfer'),
         ['应用资源库变更','localLatex.confirmLibraryChange'],
         ['将规则和源文件加入 Agent','localLatex.addWritingContext'],
         ['添加本次任务材料','localLatex.addTaskMaterial'],

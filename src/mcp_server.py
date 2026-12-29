@@ -113,6 +113,12 @@ SPEC = {'file': STRING, 'kind': {'type': 'string', 'enum': ['manuscript', 'respo
         'protected_terms': {'type':'array', 'items':STRING, 'description':'Only exact terms the author explicitly requires to preserve.'},
         'fact_evidence': {'type':'array', 'items':FACT_EVIDENCE}}
 LIBRARY = {key:STRING for key in ('project','expected_plugin_version','scope','operation_id','proposal_id')}
+TRANSFER_KEYS = {'type':'array','items':schema({'kind':STRING, 'id':STRING}, ['kind','id'])}
+TRANSFER_SCOPE = {'type':'string','enum':['personal','source','project']}
+TRANSFER_DOCUMENT = schema({'format':{'type':'string','enum':['texscholar-library']},
+                            'version':{'type':'integer','enum':[1]},'scope':TRANSFER_SCOPE,
+                            'items':{'type':'array','items':{'type':'object'}}},
+                           ['format','version','scope','items'])
 EDITOR_ACTIONS = json.loads((HERE/'editor_actions.json').read_text(encoding='utf-8'))
 REVIEW_TARGET = schema({key:STRING for key in ('owner','session','id','version')}, ['owner','session','id','version'])
 NOTE = schema({'side':{'type':'string','enum':['original','candidate']}, 'option':{'type':'string','enum':['A','B','C']},
@@ -136,6 +142,12 @@ TOOLS = [
     ('library_change', 'Propose changes with operation_id and expected_revision. request_apply and project patch apply directly. Deletions require confirmation.',
      schema({**LIBRARY,'action':STRING, 'expected_revision':STRING,'changes_file':STRING,'changes':{'type':'array','items':{'type':'object'}},
              'include_groups':STRINGS,'exclude_ids':STRINGS}, ['action','scope']), False),
+    ('library_transfer', 'Catalog or export selected records and dependencies as JSON. Compare document against other offline. Preview before import, then provide expected_revision. Keep conflicts unless the author explicitly selects replacements. No file paths or deletions. Personal/source import needs operation_id and creates a proposal. Project terms use {kind:"term",id,term}, a registered project and the editor writer.',
+     schema({'project':STRING,'expected_plugin_version':STRING,'scope':TRANSFER_SCOPE,
+             'action':{'type':'string','enum':['catalog','export','compare','preview','import']},
+             'selection':{**TRANSFER_KEYS,'minItems':1},'document':TRANSFER_DOCUMENT,'other':TRANSFER_DOCUMENT,
+             'strategy':{'type':'string','enum':['keep','replace'],'default':'keep'},'replace':TRANSFER_KEYS,
+             'expected_revision':STRING,'operation_id':STRING}, ['scope','action']), False),
     ('render_draft', 'Preview one candidate using read_context draft and context_revision. Submit the same JSON as options[].sentences.',
      schema({**BASE, 'draft':DRAFT, 'context_revision':STRING, 'sentences':SENTENCES}, ['project','draft','context_revision','sentences']), True),
     ('read_editor_host', 'Read editor host ownership and recovery/reset status without acquiring a source writer reservation.', schema(BASE, ['project']), True),
@@ -752,7 +764,7 @@ class Server:
                                'plugin_version_mismatch', {'action': 'restart_mcp', 'actual_version': VERSION,
                                                            'expected_version': args['expected_plugin_version'], 'server_pid': self.pid,
                                                            'parent_pid': self.parent_pid, 'automatic_retry': False})
-        if name in ('library_query','library_change','render_draft'):
+        if name in ('library_query','library_change','library_transfer','render_draft'):
             from writing_tasks import dispatch
             contract = next(tool[2] for tool in TOOLS if tool[0] == name)
             if set(args) - contract['properties'].keys() or set(contract['required']) - args.keys():

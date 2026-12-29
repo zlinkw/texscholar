@@ -12,6 +12,8 @@
 
 - **选择写作任务** 对应 `prepare_writing_task`。按模式传入精确范围或建库作用域。默认仅预览，选择交接目的地须经作者确认，不自动发送。
 - **资源库与逐句起稿** 复用 `library_query`、`library_change`、`read_context`、`render_draft`、`prepare_block` 和 `propose_options`。用 `kind=proposal` 列出待审及过期提案，按操作 ID 查询结果。确认时重新核对版本。
+- **资源库导入与导出** 通过 `request_editor_action` 的 `library_transfer` 操作打开面板。MCP 工具 `library_transfer` 的 `scope` 可为 `personal`、`source` 或 `project`。用 `action=catalog` 获取条目与版本，`export` 可传 `expected_revision` 和 `selection=[{"kind":"variant","id":"example"}]`。省略选择表示全部。客户端自行读写完整的 `document`，格式为 `{"format":"texscholar-library","version":1,"scope":"personal","items":[]}`。文件路径不传给 MCP。离线 `compare` 用 `other` 作为旧文件，`document` 作为新文件。
+- 导入先执行 `preview`，检查 `errors`、`changes` 和 `dependencies`。默认 `strategy=keep`，可用 `replace` 指定覆盖的冲突键，或用 `strategy=replace` 覆盖全部冲突。按确认后的相同参数执行 `import`，传入预览返回的 `expected_revision`（取值为 `revision`）。全局库还要提供唯一的 `operation_id`，随后通过提案管理或 `library_change` 的 `request_apply` 应用。项目术语为 `{kind:"term",id,term}`，读写需要已登记的绝对项目路径 `project`，写入仍通过编辑器完成。
 - **审核页批注** 对应 `request_review_feedback`。按 `read_editor_review` 的批次、编号和版本定位，编辑时携带旧批注 ID 与原文。按作者确认结果核对 `read_feedback`。
 - **本次任务材料** 与 `manage_task_materials` 共用当前项目的内存清单。用 `list` 返回的编号移动或移除条目。添加选区时按 Unicode 码点计数，起点从 0 开始，终点不包含在选区内，传入当前编辑器版本和内容摘要。
 - 其余依赖当前选区或勾选项的按钮见 [受限操作清单](src/editor_actions.json)。`request_editor_action` 只允许清单中的操作，经作者确认后调用现有入口。`command_returned` 仅表示命令返回，须另行读取实际结果。

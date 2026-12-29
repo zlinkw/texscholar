@@ -1,5 +1,6 @@
 {
   "writing_library": "writingLibrary",
+  "library_transfer": "writingLibraryTransfer",
   "writing_assistant": "startPaperTask",
   "review_workbench": "reviewWorkbench",
   "review_card": "inlineSelectCard",

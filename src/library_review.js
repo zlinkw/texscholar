@@ -35,6 +35,8 @@ async function confirm(vscode, context, id, hasAuthority = () => true) {
 function register(vscode, context) {
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.writingLibrary', () =>
         require('./writing_panel').open(vscode,context)));
+    context.subscriptions.push(vscode.commands.registerCommand('localLatex.writingLibraryTransfer', () =>
+        require('./writing_panel').open(vscode,context,'transfer')));
     context.subscriptions.push(vscode.commands.registerCommand('localLatex.confirmLibraryChange', async () => {
         try {
             const id = vscode.window.showQuickPick ? await require('./writing_panel').pickProposal(vscode,context)

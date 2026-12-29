@@ -16,6 +16,7 @@ from test_paths import check_path, run_directory
 RUNTIME = ('main.js', 'extension.js', 'core.js', 'backup.js', 'navigation.js', 'menu_commands.js', 'quick_actions.js',
            'library_review.js', 'writing_panel.js', 'writing_panel_client.js', 'editor_actions.json',
            'writing_tasks.py', 'writing_store.py', 'draft_engine.py',
+           'library_transfer.py', 'project_transfer.py', 'writing_transfer.js',
            'pdf_viewer.js', 'pdf_viewer_client.js', 'pdf_marks.js', 'pdf_text_marks.js',
            'chktex_actions.js', 'chktex_messages.js', 'chktex_filter.py', 'inline_review.js', 'review_list_view.js', 'review_positions.js', 'review_pdf.py', 'review_translate.py', 'review_translation.js', 'tools.js',
            'setup.js', 'questions.js', 'writing.js', 'ai_setup.js', 'review_style.js', 'pdf_navigation.js', 'writing-guide.md', 'question-linking-guide.md', 'writing-presets.json',
@@ -108,6 +109,7 @@ def build(output):
     sources.update({'src/' + name: (ROOT / 'src' / name).read_bytes() for name in RUNTIME})
     for name in ('test_root.js', 'test_paths.py', 'terminology.test.js', 'terminology_test.py', 'review_host_test_support.py', 'review_host_edit.test.js', 'review_host_registry.test.js',
                  'library_review.test.js', 'writing_tasks_test.py', 'writing_store_test.py', 'draft_engine_test.py',
+                 'library_transfer_test.py', 'project_transfer_test.py', 'writing_transfer.test.js', 'writing_transfer_host.test.js',
                  'review_host_transaction.test.js', 'native_review_test.py', 'source_review_test.py', 'review_color_marks_test.py', 'mcp_test.py', 'review_pdf_test.py', 'review_pdf_batch_test.py', 'review_translate_test.py',
                  'document_roles_test.py', 'review_facts_test.py', 'review_excerpts_test.py', 'document_roles.test.js', 'inline_review.test.js', 'agent_handoff.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'extension.test.js',
                  'core.test.js', 'backup.test.js', 'export_groups.test.js', 'preferences_ui.test.js', 'preferences_transfer.test.js', 'menu_commands.test.js', 'quick_actions.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'writing.test.js', 'pdf_navigation.test.js', 'review_list_view.test.js', 'final_review_requirements.test.js', 'final_review_test.py'):

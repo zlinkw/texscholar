@@ -12,10 +12,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'src'))
 from test_paths import prepare, run_directory
 GROUPS = {
-    'editor': ['library_review.test.js', 'terminology.test.js', 'review_host_edit.test.js', 'review_host_registry.test.js', 'review_host_transaction.test.js', 'core.test.js', 'extension.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'quick_actions.test.js',
+    'editor': ['writing_transfer.test.js', 'writing_transfer_host.test.js', 'library_review.test.js', 'terminology.test.js', 'review_host_edit.test.js', 'review_host_registry.test.js', 'review_host_transaction.test.js', 'core.test.js', 'extension.test.js', 'navigation.test.js', 'chktex_actions.test.js', 'quick_actions.test.js',
                'document_roles.test.js', 'inline_review.test.js', 'agent_handoff.test.js', 'review_workbench.test.js', 'review_math.test.js', 'setup.test.js', 'questions.test.js', 'writing.test.js', 'preferences_ui.test.js', 'preferences_transfer.test.js', 'pdf_navigation.test.js', 'menu_commands.test.js', 'final_review_requirements.test.js', 'review_list_view.test.js'],
     'backup': ['backup.test.js', 'export_groups.test.js'],
-    'backend': ['writing_store_test', 'draft_engine_test', 'writing_tasks_test', 'terminology_test', 'document_roles_test', 'native_review_test', 'source_review_test', 'mcp_test', 'review_facts_test', 'review_excerpts_test', 'final_review_test', 'review_color_marks_test'],
+    'backend': ['library_transfer_test', 'project_transfer_test', 'writing_store_test', 'draft_engine_test', 'writing_tasks_test', 'terminology_test', 'document_roles_test', 'native_review_test', 'source_review_test', 'mcp_test', 'review_facts_test', 'review_excerpts_test', 'final_review_test', 'review_color_marks_test'],
     'pdf': ['review_pdf_test.ReviewUnits', 'review_pdf_test.ReviewPDF', 'review_pdf_batch_test'],
     'translation': ['review_translate_test'],
     'publish': ['publish_release_test', 'check_test'],

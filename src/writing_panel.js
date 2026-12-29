@@ -44,13 +44,14 @@ function insertion(vscode,root) {
             start,end:start,source_revision:createHash('sha256').update(text).digest('hex')}};
 }
 
-async function open(vscode,context) {
+async function open(vscode,context,initialPage='browse') {
     if (!vscode.workspace.isTrusted) throw new Error('请先信任本地工作区。');
     const folders=(vscode.workspace.workspaceFolders||[]).filter(f=>f.uri.scheme==='file');
     const folder=folders.length>1 ? await vscode.window.showWorkspaceFolderPick({placeHolder:'选择论文项目'}) : folders[0];
     if (folders.length>1 && !folder) return {status:'cancelled'};
     const root=folder?.uri.fsPath, anchor=insertion(vscode,root);
-    const panel=vscode.window.createWebviewPanel('texscholar.library','资源库与逐句起稿',vscode.ViewColumn.Active,
+    const title=initialPage==='transfer'?'资源库导入与导出':'资源库与逐句起稿';
+    const panel=vscode.window.createWebviewPanel('texscholar.library',title,vscode.ViewColumn.Active,
         {enableScripts:true,retainContextWhenHidden:true,localResourceRoots:[]});
     context.subscriptions.push(panel);
     const web=panel.webview;
@@ -62,11 +63,14 @@ async function open(vscode,context) {
     };
     let preview, slot, candidate, busy=false, closed=false;
     panel.onDidDispose(()=>{closed=true;});
+    const transfer=require('./writing_transfer').create(vscode,context,call,project,()=>!closed);
     async function handle(m) {
         if (!vscode.workspace.isTrusted || closed) throw new Error('当前工作区已变化。');
         const scope=m.scope;
         switch (m.action) {
-        case 'init': return {root,location:anchor && (anchor.spec.file+' · 第 '+anchor.line+' 行，第 '+anchor.column+' 列')};
+        case 'init': return {root,initialPage,location:anchor && (anchor.spec.file+' · 第 '+anchor.line+' 行，第 '+anchor.column+' 列')};
+        case 'catalog': case 'export': case 'loadImport': case 'compare': case 'preview': case 'import':
+            return transfer(m);
         case 'query': return call('library_query',{...m.query,scope,project:scope==='project'?project():undefined});
         case 'propose': {
             if (scope==='project') return call('library_change',{project:project(),scope,action:'patch',
@@ -154,6 +158,15 @@ section{padding:12px 0;border-bottom:1px solid var(--vscode-panel-border)}
 small,#project{color:var(--vscode-descriptionForeground)}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #status{position:sticky;top:0;background:var(--vscode-editor-background);padding:8px 0;z-index:1;overflow-wrap:anywhere}
 .error{color:var(--vscode-errorForeground)}.preview{padding:10px;background:var(--vscode-textCodeBlock-background)}
+.transfer{overflow-wrap:anywhere}.transfer summary{cursor:pointer;padding:4px 0}
+.transfer-filters label{flex:1 1 145px}.transfer-groups .group-check{min-width:0}
+.transfer-list{max-height:34vh;overflow:auto;border:1px solid var(--vscode-panel-border);border-radius:5px}
+.transfer-item,.transfer-change{padding:7px 10px;border-bottom:1px solid var(--vscode-panel-border)}
+.transfer-item:last-child{border:0}.transfer-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;align-items:start}
+.transfer-item details[open]{grid-column:1/-1}.transfer-item .group-check{min-width:0}
+.transfer-change.conflict{border-left:3px solid var(--vscode-editorWarning-foreground)}
+.transfer-diff{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:10px}
+.transfer-diff>div{min-width:0}.transfer-actions{align-items:center}
 </style></head><body><header><h1>资源库与逐句起稿</h1><div id="project"></div><nav id="nav"></nav></header>
 <div id="status" role="status"></div><main></main><script nonce="${nonce}">${client}</script></body></html>`;
 }

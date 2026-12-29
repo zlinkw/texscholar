@@ -53,7 +53,7 @@ function detail(p,data,label='查看详情') {
 function words(text) {return text.split(/[,，\n]/).map(v=>v.trim()).filter(Boolean);}
 const scopes={personal:'个人资源库',project:'当前论文术语库',source:'预制资源发布源'};
 const kinds={slot:'句位',variant:'句式',link:'衔接',concept:'概念',expression:'表达',profile:'结构类型'};
-const modes={browse:'资源查询',edit:'建库与术语',review:'提案管理',draft:'逐句起稿'};
+const modes={browse:'资源查询',edit:'建库与术语',review:'提案管理',transfer:'导入与导出',draft:'逐句起稿'};
 const pages={}, tabs={};
 const batches=new Map();
 function page(name) {
@@ -282,6 +282,241 @@ pages.review=async()=>{
         },true);
     }
 };
+const transferKinds={...kinds,term:'论文术语'};
+const transferRef=({kind,id})=>({kind,id});
+const transferKey=item=>JSON.stringify([item.kind,item.id]);
+const transferKind=kind=>Object.hasOwn(transferKinds,kind)?transferKinds[kind]:kind;
+const transferLabel=item=>transferKind(item.kind)+' · '+item.id;
+function transferName(item) {
+    const data=item.term || item;
+    return data.text || data.preferred || data.name || data.role ||
+        (item.kind==='link' ? item.from_slot+' → '+item.to_slot : data.parent);
+}
+function transferPicker(parent,items,changed) {
+    const chosen=new Set(items), groups=new Map(), slots=new Map(), sections=new Set();
+    for (const item of items) {
+        if (!groups.has(item.kind)) groups.set(item.kind,[]);
+        groups.get(item.kind).push(item);
+        if (item.kind==='slot') slots.set(item.id,item.section);
+    }
+    const rows=items.map(item=>{
+        const chapters=[...new Set([item.section,slots.get(item.slot),slots.get(item.from_slot),slots.get(item.to_slot)].filter(Boolean))];
+        for (const chapter of chapters) sections.add(chapter);
+        return {item,chapters,title:transferName(item),search:JSON.stringify(item.term||item).toLowerCase()};
+    });
+    const filters=el(parent,'div','','row transfer-filters');
+    const chapter=sections.size ? select(filters,'章节',{'':'全部章节',...Object.fromEntries([...sections].map(s=>[s,s]))},'') : null;
+    const kind=groups.size>1 ? select(filters,'类型',{'':'全部类型',...Object.fromEntries([...groups.keys()].map(k=>[k,transferKind(k)]))}) : null;
+    const keyword=input(filters,'关键词','','名称、内容或别名'), ids=input(filters,'指定 ID','','多个 ID 用逗号分隔');
+    button(filters,'清除筛选',()=>{for(const field of [chapter,kind,keyword,ids])if(field)field.value='';filter();});
+    const categories=el(parent,'div','','row transfer-groups'), controls=[];
+    for (const [key,group] of groups) {
+        const box=check(categories,transferKind(key)), count=el(box.parentElement,'small');
+        box.onchange=()=>update(group,box.checked);
+        controls.push({box,count,group});
+    }
+    const bar=row(parent);
+    button(bar,'全选',()=>update(items,true));
+    button(bar,'全部取消',()=>update(items,false));
+    const only=button(bar,'仅选筛选结果',()=>{chosen.clear();update(matches.map(r=>r.item),true);});
+    const total=el(bar,'strong'), list=el(parent,'div','','transfer-list');
+    total.setAttribute('aria-live','polite');
+    let matches;
+    function update(group,on) {
+        for(const item of group) on?chosen.add(item):chosen.delete(item);
+        sync();changed(chosen.size);
+    }
+    function sync() {
+        for(const {box,count,group} of controls) {
+            const n=group.filter(item=>chosen.has(item)).length;
+            box.checked=n===group.length;box.indeterminate=n>0 && !box.checked;
+            count.textContent=n+' / '+group.length;
+        }
+        let hidden=chosen.size;
+        for(const r of matches) {
+            r.box.checked=chosen.has(r.item);
+            if(r.box.checked)hidden--;
+        }
+        total.textContent='已选 '+chosen.size+' / '+items.length+' 条 · 匹配 '+matches.length+' 条'+(hidden?' · 另有 '+hidden+' 条已选但未显示':'');
+        only.disabled=!matches.length;
+    }
+    function filter() {
+        const query=keyword.value.trim().toLowerCase(), exact=new Set(words(ids.value));
+        matches=rows.filter(({item,chapters,search})=>(!kind?.value || kind.value===item.kind)
+            && (!chapter?.value || chapters.includes(chapter.value)) && (!query || search.includes(query))
+            && (!exact.size || exact.has(item.id)));
+        list.replaceChildren();
+        if (!matches.length) el(list,'p','没有匹配的条目，请调整筛选条件。');
+        for (const r of matches) {
+            const line=el(list,'div','','transfer-item');
+            r.box=check(line,r.title || r.item.id);
+            el(r.box.parentElement,'small',[transferLabel(r.item),...r.chapters].join(' · '));
+            r.box.onchange=()=>update([r.item],r.box.checked);
+            detail(line,r.item);
+        }
+        sync();
+    }
+    if(chapter)chapter.onchange=filter;
+    if(kind)kind.onchange=filter;
+    keyword.oninput=ids.oninput=filter;
+    filter();
+    return ()=>items.filter(item=>chosen.has(item)).map(transferRef);
+}
+
+function transferDependencies(parent,dependencies) {
+    if(!dependencies?.length)return;
+    const box=el(parent,'details');
+    el(box,'summary','自动补齐的依赖 · '+dependencies.length+' 条');
+    for(const entry of dependencies)el(box,'div',transferLabel(entry));
+}
+function differenceText(value,other) {
+    if(!value)return '无此条目';
+    const data=value.term||value, previous=other?.term||other;
+    const names={...labels,when:'条件',rule:'连接规则',forms:'词形',fields:'空位'};
+    const keys=Object.keys({...data,...previous}).filter(k=>k!=='kind' && k!=='id').sort();
+    const changed=previous?keys.filter(k=>JSON.stringify(data[k])!==JSON.stringify(previous[k])):[];
+    return (changed.length?changed:keys).map(k=>{
+        const shown=typeof data[k]==='string' && data[k] ? data[k] : JSON.stringify(data[k],null,2);
+        return (names[k]||k)+'　'+(shown??'未设置');
+    }).join('\n');
+}
+function transferDiff(parent,result,plan) {
+    const {changes,dependencies,errors}=result;
+    const labels=plan ? {conflict:'冲突',new:'新增',same:'相同'} :
+        {conflict:'内容不同',only_before:'仅第一个文件',new:'仅第二个文件',same:'相同'};
+    const counts=Object.entries(labels).map(([key,label])=>label+' '+changes.filter(c=>c.status===key).length);
+    el(parent,'h2',counts.join(' · '));
+    transferDependencies(parent,dependencies);
+    for(const error of errors)el(parent,'p',error,'error');
+    const bar=row(parent), list=el(parent,'div','','transfer-list');
+    const show=select(bar,'显示条目',{'':'全部',different:'仅看差异',...labels},plan?.filter||'');
+    if(plan && (changes.some(c=>c.status==='conflict') || plan.strategy!=='keep')) {
+        const strategy=select(bar,'冲突处理',{keep:'全部保留本地',replace:'全部用文件覆盖',manual:'逐条选择'},plan.strategy);
+        strategy.onchange=()=>run(()=>{
+            plan.strategy=strategy.value;
+            plan.replace.clear();plan.filter=plan.strategy==='manual'?'conflict':'';
+            return plan.changed();
+        });
+    }
+    function render() {
+        list.replaceChildren();
+        const visible=changes.filter(c=>!show.value || (show.value==='different'?c.status!=='same':c.status===show.value));
+        if(!visible.length)el(list,'p','没有符合条件的条目。');
+        for(const change of visible) {
+            const conflict=change.status==='conflict';
+            const item=el(list,'details',undefined,'transfer-change'+(conflict?' conflict':''));
+            const title=transferName(change.after||change.before);
+            el(item,'summary',[labels[change.status],title,transferLabel(change)].filter(Boolean).join(' · '));
+            if(conflict && plan?.strategy==='manual') {
+                item.open=true;
+                const key=transferKey(change), choice=check(item,'用文件内容覆盖这条本地记录');
+                choice.checked=plan.replace.has(key);
+                choice.onchange=()=>run(()=>{
+                    if(choice.checked)plan.replace.set(key,transferRef(change));else plan.replace.delete(key);
+                    return plan.changed(list.scrollTop);
+                });
+            }
+            const diff=el(item,'div','','transfer-diff');
+            for(const [label,value,other] of [[plan?'当前库':'第一个文件',change.before,change.after],[plan?'导入文件':'第二个文件',change.after,change.before]]) {
+                const col=el(diff,'div');
+                el(col,'small',label);
+                el(col,'pre',differenceText(value,other),'preview');
+            }
+        }
+    }
+    show.onchange=()=>{if(plan)plan.filter=show.value;render();};
+    render();
+    return list;
+}
+
+function transferSelection(parent,source,importing) {
+    const {items,revision}=source;
+    if(!items.length)return el(parent,'p',importing?'文件中没有可导入的条目。':'当前范围没有可导出的条目。');
+    el(parent,'p','默认选中全部。筛选只改变列表显示，分类勾选对该类全部条目生效。需要的依赖会自动补齐。');
+    const plan={strategy:'keep',replace:new Map(),changed:preview};
+    function reset() {
+        plan.strategy='keep';plan.replace.clear();plan.filter='';plan.apply=undefined;
+        output.replaceChildren();
+    }
+    const selection=transferPicker(parent,items,count=>{
+        action.disabled=!count;
+        reset();
+    });
+    const bar=el(parent,'div','','row transfer-actions');
+    const action=button(bar,importing?'预览导入':'导出已选条目',importing?preview:save,true);
+    const output=el(parent,'section');
+    async function save() {
+        const result=await apiCall('export',{selection:selection(),revision});
+        if(result.status==='cancelled')return message('已取消导出。');
+        output.replaceChildren();
+        el(output,'strong','已导出 '+result.count+' 条 · '+result.file);
+        transferDependencies(output,result.dependencies);
+        message('导出完成。');
+    }
+    async function preview(scrollTop) {
+        if(plan.apply)plan.apply.disabled=true;
+        const request={selection:selection(),strategy:plan.strategy==='replace'?'replace':'keep',replace:[...plan.replace.values()]};
+        const result=await apiCall('preview',request);
+        output.replaceChildren();
+        const list=transferDiff(output,result,plan);
+        const buttons=el(output,'div','','row transfer-actions');
+        button(buttons,'重新预览',preview);
+        const apply=button(buttons,'确认导入',async()=>{
+            apply.disabled=true;
+            const done=await apiCall('import',{...request,revision:result.revision});
+            if(done.status==='cancelled')return message(done.proposal_id?'未应用，请在提案管理中核对 '+done.proposal_id:'已取消导入，重新预览后可再试。');
+            reset();
+            if(done.status==='unchanged')message('没有需要导入的变化。');
+            else if(done.status==='applied'||done.status==='completed')message('已导入至'+scopes[scope]+'。新增 '+added+' 条，覆盖 '+replaced+' 条。');
+            else throw Error('导入状态未知，请先核对当前资源。');
+        },true);
+        const hint=el(buttons,'small');
+        const added=result.changes.filter(c=>c.status==='new').length;
+        const replaced=request.strategy==='replace'?result.changes.filter(c=>c.status==='conflict').length:request.replace.length;
+        apply.disabled=!!result.errors.length || !(added+replaced);
+        hint.textContent=result.errors.length?'请先解决上述问题。':added+replaced?'将新增 '+added+' 条，覆盖 '+replaced+' 条。':'当前方案没有改动。';
+        plan.apply=apply;
+        if(scrollTop!==undefined)list.scrollTop=scrollTop;
+        else output.scrollIntoView({block:'nearest'});
+    }
+}
+
+let transferMode='export';
+pages.transfer=async()=>{
+    const panel=el(main,'div','','transfer'), modes=el(panel,'div','','row transfer-modes'), body=el(panel,'div');
+    const controls={};
+    for(const [name,label] of Object.entries({export:'导出资源',import:'导入文件',compare:'比较文件'})) {
+        controls[name]=button(modes,label,()=>show(name));
+    }
+    async function show(name) {
+        transferMode=name;
+        for(const [key,b] of Object.entries(controls))b.setAttribute('aria-pressed',String(key===name));
+        body.replaceChildren();
+        if(name==='export') {
+            el(body,'h2','从'+scopes[scope]+'导出');
+            transferSelection(body,await apiCall('catalog'),false);
+            return;
+        }
+        const importing=name==='import';
+        el(body,'h2',importing?'导入到'+scopes[scope]:'比较两个资源文件');
+        el(body,'p',importing?'先核对条目和差异，确认后才会写入。冲突默认保留本地内容。':'依次选择两个文件，按类型和 ID 比较。不会改动任何资源。');
+        const bar=row(body), result=el(body,'div');
+        button(bar,importing?'选择导入文件':'选择两个文件',async()=>{
+            const data=await apiCall(importing?'loadImport':'compare');
+            if(data.status==='cancelled')return message('已取消选择。');
+            result.replaceChildren();
+            if(importing) {
+                el(result,'strong',data.file);
+                transferSelection(result,data,true);
+            } else {
+                el(result,'strong','第一个文件 · '+data.file+'　第二个文件 · '+data.file2);
+                transferDiff(result,data);
+            }
+        },true);
+    }
+    await show(transferMode);
+};
+
 pages.draft=async()=>{
     if(!project.root)throw Error('逐句起稿需要本地论文项目。');
     scope='personal';
@@ -402,5 +637,5 @@ pages.draft=async()=>{
 run(async()=>{
     project=await apiCall('init');
     document.getElementById('project').textContent=project.root||'未打开本地论文 · 可维护个人资源库和预制资源发布源';
-    await page('browse');
+    await page(project.initialPage==='transfer'?'transfer':'browse');
 });
